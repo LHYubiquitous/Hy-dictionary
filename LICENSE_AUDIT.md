@@ -4,7 +4,7 @@ No third-party source code or dictionary data has been imported. This ledger rec
 
 | Component | Upstream license claim | Intended mode | Gate |
 | --- | --- | --- | --- |
-| [mdictlib](https://github.com/lonelam/mdictlib) | MIT | Candidate Rust library | Pin revision, inspect LICENSE/dependencies and sample tests |
+| [mdictlib 0.2.8](https://github.com/lonelam/mdictlib) | MIT per crate manifest | Local Rust interoperability comparator | Cargo.lock pins dependencies; audit their licenses and implementation before shipped use |
 | [rs-mdict](https://github.com/unico-serein/rs-mdict) | MIT | Alternative library | Same audit and sample tests |
 | [mdict-parser](https://github.com/eatgrass/mdict-parser) | MIT | Research only | MDD support missing upstream |
 | [mdict-rs](https://github.com/Initsnow/mdict-rs) | AGPL-3.0-only | Alternative under license review | Decide compatibility before any embedding |

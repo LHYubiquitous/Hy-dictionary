@@ -6,7 +6,7 @@ Status: preliminary source review plus Windows real-file header and streaming pr
 
 | Candidate | Observed from upstream | Next verification |
 | --- | --- | --- |
-| [mdictlib](https://github.com/lonelam/mdictlib) | MIT, Rust library, lazy file-backed MDX/MDD reads, distinct key ordinals, finite limits and persistent-key-index claims | Pin a release and run this sample's exact/duplicate/redirect/resource matrix; audit implementation and benchmark |
+| [mdictlib](https://github.com/lonelam/mdictlib) | MIT, Rust library, lazy file-backed MDX/MDD reads, distinct key ordinals and finite limits; pinned 0.2.8 passed a partial Windows real-sample matrix below | Audit implementation and dependencies; test persistent index reopen, deeper corruption and macOS |
 | [rs-mdict](https://github.com/unico-serein/rs-mdict) | MIT, Rust MDX/MDD lookup and resource APIs | Test malformed blocks, memory bounds, large-file indexing, supported variants |
 | [mdict-parser](https://github.com/eatgrass/mdict-parser) | MIT, Rust MDX parsing; upstream lists MDD as unimplemented | Not sufficient alone for paired-resource requirement |
 | [mdict-rs](https://github.com/Initsnow/mdict-rs) | AGPL-3.0-only, conservative v2.0 coverage and lazy access claims | License decision before embedding; test sample and feature flags |
@@ -36,12 +36,12 @@ Run the header probe with `python probes/mdict_header.py <local-mdx> <local-mdd>
 | Check | Expected recorded result | Current |
 | --- | --- | --- |
 | Header/checksum | Both valid, size and version | Pass, header-only |
-| Exact `run`, `went`, `back out of` | Match count, redirect status, sanitized field shapes | Windows streaming scan: `run` 1, `went` 1, `back out of` 0; shapes and random lookup pending |
-| Duplicate headwords | Count and distinct ordinal IDs | 1,228 duplicate headword groups; ordinal identity pending |
-| `@@@LINK` | Cycle/depth behavior and target resolution | 150,260 redirect records counted; resolution/cycle/depth pending |
-| CSS/image/audio via MDD | Resource keys, bytes, MIME and blocked traversal | 1 CSS and 1,385 images decoded; no audio extension observed; MIME/traversal pending |
-| Cold/warm open, 100 lookups | Times and peak process memory | Pending parser |
-| Corrupt/truncated copies | Scoped error, no crash or excessive allocation | Pending parser |
+| Exact `run`, `went`, `back out of` | Match count, redirect status, sanitized field shapes | Rust indexed lookup agrees with Python counts; structured shapes pending |
+| Duplicate headwords | Count and distinct ordinal IDs | 1,228 duplicate groups in Python scan; Rust located one group with 2 distinct ordinals |
+| `@@@LINK` | Cycle/depth behavior and target resolution | 150,260 redirect records in Python scan; Rust resolved one target; cycle/depth pending |
+| CSS/image/audio via MDD | Resource keys, bytes, MIME and blocked traversal | Rust read one CSS and one image; no audio extension observed; MIME/traversal pending |
+| Cold/warm open, 100 lookups | Times and peak process memory | Rust 100/100 found on two passes; first/second times below; process RSS and persistent reopen pending |
+| Corrupt/truncated copies | Scoped error, no crash or excessive allocation | Rust rejected 32-byte truncation and a modified header; deeper malformed blocks pending |
 | Windows/macOS repeat | Toolchain, OS and same checks | Windows streaming comparator partial; macOS `NOT_RUN` |
 
 ### Windows streaming experiment, 2026-11-29
@@ -55,6 +55,22 @@ Host: Windows, Python 3.14.4, `mdtta==2.0.2` installed from official PyPI into i
 | Full MDD stream | 1,388 resources in 0.887 s: 1 CSS, 1,385 image extensions, 2 other; first CSS payload 5,096 bytes and first image payload 143,189 bytes |
 
 These are one-run wall times, not a benchmark. Peak RSS is unknown. The scanner decodes every record sequentially and classifies MDD keys by extension; it does not prove indexed lookup, redirect resolution, MIME correctness, duplicate ordinal identity, safe HTML rendering, corrupted-input behavior, or macOS compatibility. The sample has no observed audio extension, so audio retrieval remains `NOT_RUN` for this corpus. The Python parser is a comparator, not the selected application core.
+
+### Windows Rust parser experiment, 2026-11-29
+
+Toolchain: project-local Rust 1.97.1 (`x86_64-pc-windows-gnu`, minimal profile), GCC from Strawberry Perl, `mdictlib==0.2.8` with `lzo`, Cargo dependencies pinned in `probes/rust_mdict_probe/Cargo.lock`. The official Rustup installer was checked against its published SHA-256 (`38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db`) before installation into ignored `.tools`. Commands: `cargo build --manifest-path probes/rust_mdict_probe/Cargo.toml --release --locked` with local `RUSTUP_HOME`, `CARGO_HOME`, and `CARGO_TARGET_DIR`; then `.tools/target/release/rust_mdict_probe.exe <local-sample-dir> .tools`. The probe uses `ChecksumPolicy::Verify`, reports only sanitized counts/byte lengths, and writes only short-lived damaged header fragments into ignored `.tools` for rejection checks.
+
+| Measure | Observed, one Windows run |
+| --- | --- |
+| MDX metadata open | 205,027 entries; 0.001 s |
+| Exact indexed lookup | `run`: 1, 287,656 bytes, 0.1490 s including initial locator work; `went`: 1, 1,392 bytes, 0.0011 s; `back out of`: 0 |
+| Duplicate identity and redirects | One duplicate headword gave 2 matches with 2 distinct ordinals; one redirect in the first 2,000 physical entries had a resolvable target |
+| 100 distinct lookup batch | First pass 100/100 in 0.0010 s; second pass 100/100 in 0.0009 s, after locator creation |
+| Parser accounting | Peak accounted allocation at the measurement point: 6,146,833 bytes; external peak RSS unknown |
+| Damaged inputs | 32-byte truncated MDX header and a header with one modified byte both rejected without a process crash; exact error categories and deeper malformed blocks not measured |
+| MDD metadata and resources | 1,388 resources; metadata open <0.001 s; one CSS 5,096 bytes and one image 143,189 bytes read successfully |
+
+These results support partial v2 MDX/MDD compatibility on Windows for this one local pair. The 100 queries were drawn from the first 100 distinct physical keys, so they are not a representative latency sample. A single resolved redirect does not establish cycle handling. Persistent index build/reopen, full resource MIME checks, bounded hostile record blocks, external RSS, and macOS remain `NOT_RUN`. No framework or parser has been selected for the app.
 
 Two other pinned Python candidates failed before any real-file record result: `readmdict==0.1.1` imported with a mandatory `python-lzo` error on Python 3.14; `mdict-mquery==2.1.0` raised `NameError` during the first MDX index build. The latter also loads a local pickle cache on warm open, which requires a separate security decision before using it with untrusted dictionary-derived files. No result from either failure is counted as parser support.
 

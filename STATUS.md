@@ -16,10 +16,11 @@ Updated: 2026-11-29 (Australia/Sydney). Phase 0 in progress. No Desktop MVP exis
 - Re-ran `python -m unittest -v test_mdict_header.py` on Windows: 3/3 passed. `git check-ignore -v` confirmed the commercial sample directory is excluded by `.gitignore` line 30.
 - Committed 16 Phase 0 files as `65c9518` (`docs: establish Phase 0 baseline and header probe`) and the publication log as `5e79945` on `hy/phase0-baseline`. `git ls-remote` confirmed the remote branch at `5e79945` and `main` still at `1df496c`. No force push was used.
 - On `hy/phase0-parser-probe`, installed `readmdict==0.1.1`, `mdict-mquery==2.1.0`, and `mdtta==2.0.2` from official PyPI into ignored `.venv` on Windows/Python 3.14.4. The first required unavailable `python-lzo`; the second failed with `NameError` during index creation. `python probes/local_mdtta_probe.py <local-sample-dir>` completed a sanitized MDX/MDD scan: 205,027 entries, 1,228 duplicate headword groups, 150,260 redirects, and 1,388 resources. Details and limitations are in `RESEARCH.md`.
+- Installed project-local Rust 1.97.1 GNU toolchain under ignored `.tools` after checking the official Rustup installer SHA-256. Built the locked `mdictlib 0.2.8` probe on Windows and ran it against the same local pair: exact `run`/`went` lookup, one distinct-ordinal duplicate group, one redirect target, 100/100 queries on two passes, CSS/image retrieval, and two damaged-header rejections passed. See `RESEARCH.md` for measurements and limits.
 
 ## Open gates and blockers
 
-- A Python comparator has streamed the real MDX/MDD pair; indexed lookup, redirect resolution, corruption/limits, and production-core validation remain open. No Rust toolchain or Flutter SDK was found on this Windows host.
+- Python and Rust comparators have exercised the real MDX/MDD pair on Windows. Persistent index reopen, redirect cycles, malformed blocks and complete security limits remain open. Flutter SDK is absent; no production core is selected.
 - No macOS host/build result. Dual-platform gate remains open.
 - SSH fetch failed with `Permission denied (publickey)`; `gh auth status` reported an invalid GitHub token. HTTPS fetch and push succeeded with elevated filesystem/network access. No PR has been opened.
 - The default sandbox rejected `.git/FETCH_HEAD` writes; approved elevated Git commands completed fetch, branch creation, staging, commit and push.
@@ -29,7 +30,7 @@ Updated: 2026-11-29 (Australia/Sydney). Phase 0 in progress. No Desktop MVP exis
 ## Next exact tasks
 
 1. Open a reviewable PR for `hy/phase0-baseline` when requested; keep the commercial sample excluded.
-2. Install a pinned Rust parser in a project-local toolchain and run indexed lookup, redirect resolution, corruption/limits and resource tests on the real sample, recording only sanitized measurements. Repeat the matrix on macOS when a host is available.
+2. Extend the pinned Rust parser matrix with persistent index build/reopen, redirect cycle/depth, deeper malformed blocks, resource MIME and external RSS. Repeat on macOS when a host is available.
 3. Run Windows and macOS framework smoke builds with versioned toolchains. Record versions and output, then decide in `DECISIONS.md`.
 4. Implement and validate a secure raw-entry renderer prototype, then translation provider prototype.
 

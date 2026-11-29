@@ -1,0 +1,172 @@
+use mdictlib::{ChecksumPolicy, MddFile, MdxFile, OpenOptions};
+use std::collections::HashSet;
+use std::error::Error;
+use std::fs::File;
+use std::io::Read;
+use std::path::PathBuf;
+use std::time::Instant;
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let directory = PathBuf::from(std::env::args().nth(1).ok_or("missing sample directory")?);
+    let scratch = PathBuf::from(
+        std::env::args()
+            .nth(2)
+            .ok_or("missing ignored scratch directory")?,
+    );
+    std::fs::create_dir_all(&scratch)?;
+    let mdx = std::fs::read_dir(&directory)?
+        .filter_map(|entry| entry.ok().map(|item| item.path()))
+        .find(|path| {
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("mdx"))
+        })
+        .ok_or("no MDX found")?;
+    let mdd = mdx.with_extension("mdd");
+    if !mdd.is_file() {
+        return Err("paired MDD missing".into());
+    }
+
+    let options = OpenOptions::new().with_checksum_policy(ChecksumPolicy::Verify);
+    let started = Instant::now();
+    let dictionary = MdxFile::open_with_options(&mdx, &options)?;
+    println!(
+        "mdx_entries={} open_seconds={:.3}",
+        dictionary.len(),
+        started.elapsed().as_secs_f64()
+    );
+    for word in ["run", "went", "back out of"] {
+        let started = Instant::now();
+        if let Some(matches) = dictionary.locate(word)? {
+            let mut lengths = Vec::new();
+            let mut redirects = 0;
+            for ordinal in matches.iter() {
+                if let Some(entry) = dictionary.entry_at(ordinal)? {
+                    let text = entry.text();
+                    redirects += usize::from(text.trim_start().starts_with("@@@LINK"));
+                    lengths.push(text.len());
+                }
+            }
+            println!(
+                "lookup={word:?} count={} redirects={} bytes={lengths:?} seconds={:.4}",
+                matches.len(),
+                redirects,
+                started.elapsed().as_secs_f64()
+            );
+        } else {
+            println!(
+                "lookup={word:?} count=0 redirects=0 bytes=[] seconds={:.4}",
+                started.elapsed().as_secs_f64()
+            );
+        }
+    }
+    let usage = dictionary.memory_usage()?;
+    println!("accounted_peak_bytes={}", usage.peak_bytes());
+
+    let mut seen = HashSet::new();
+    let mut duplicate = None;
+    let mut queries = Vec::new();
+    for key in dictionary.keys() {
+        let key = key?;
+        if queries.len() < 100 && !queries.iter().any(|query| query == key.key()) {
+            queries.push(key.key().to_owned());
+        }
+        if !seen.insert(key.key().to_owned()) && duplicate.is_none() {
+            duplicate = Some(key.key().to_owned());
+        }
+    }
+    if let Some(key) = duplicate {
+        let matches = dictionary
+            .locate(&key)?
+            .ok_or("duplicate key missing from locator")?;
+        let ordinals: HashSet<_> = matches.iter().map(|ordinal| ordinal.get()).collect();
+        println!(
+            "duplicate_lookup_count={} distinct_ordinals={}",
+            matches.len(),
+            ordinals.len()
+        );
+    }
+    for pass in 1..=2 {
+        let started = Instant::now();
+        let mut found = 0;
+        for key in &queries {
+            found += usize::from(dictionary.lookup(key)?.is_some());
+        }
+        println!(
+            "batch_pass={pass} queries={} found={found} seconds={:.4}",
+            queries.len(),
+            started.elapsed().as_secs_f64()
+        );
+    }
+    let mut redirect_found = false;
+    let mut redirect_target_found = false;
+    for key in dictionary.keys().take(2_000) {
+        let key = key?;
+        if let Some(entry) = dictionary.entry_at(key.ordinal())? {
+            if let Some(target) = entry.text().trim().strip_prefix("@@@LINK=") {
+                redirect_found = true;
+                redirect_target_found = dictionary.locate(target.trim())?.is_some();
+                break;
+            }
+        }
+    }
+    println!("redirect_found_in_first_2000={redirect_found} target_found={redirect_target_found}");
+
+    let mut header = vec![0_u8; 4096];
+    let header_size = File::open(&mdx)?.read(&mut header)?;
+    header.truncate(header_size);
+    let truncated = scratch.join("truncated_header.mdx");
+    std::fs::write(&truncated, &header[..32.min(header.len())])?;
+    let truncated_rejected = MdxFile::open_with_options(&truncated, &options).is_err();
+    std::fs::remove_file(&truncated)?;
+    if header.len() > 16 {
+        header[12] ^= 1;
+    }
+    let corrupt = scratch.join("corrupt_header.mdx");
+    std::fs::write(&corrupt, header)?;
+    let corrupt_rejected = MdxFile::open_with_options(&corrupt, &options).is_err();
+    std::fs::remove_file(&corrupt)?;
+    println!(
+        "truncated_header_rejected={truncated_rejected} corrupt_header_rejected={corrupt_rejected}"
+    );
+
+    let started = Instant::now();
+    let resources = MddFile::open_with_options(&mdd, &options)?;
+    println!(
+        "mdd_resources={} open_seconds={:.3}",
+        resources.len(),
+        started.elapsed().as_secs_f64()
+    );
+    let mut first_image = None;
+    let mut first_css = None;
+    for key in resources.keys() {
+        let key = key?;
+        let lower = key.key().to_ascii_lowercase();
+        if first_css.is_none() && lower.ends_with(".css") {
+            first_css = Some(key.key().to_owned());
+        }
+        if first_image.is_none()
+            && [".png", ".jpg", ".jpeg", ".gif", ".svg"]
+                .iter()
+                .any(|ext| lower.ends_with(ext))
+        {
+            first_image = Some(key.key().to_owned());
+        }
+        if first_css.is_some() && first_image.is_some() {
+            break;
+        }
+    }
+    for (kind, key) in [("css", first_css), ("image", first_image)] {
+        if let Some(key) = key {
+            let started = Instant::now();
+            let record = resources.lookup(&key)?;
+            println!(
+                "resource={kind} found={} bytes={} seconds={:.4}",
+                record.is_some(),
+                record.as_ref().map_or(0, |item| item.bytes().len()),
+                started.elapsed().as_secs_f64()
+            );
+        }
+    }
+    Ok(())
+}
