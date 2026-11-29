@@ -1,0 +1,21 @@
+name: Phase 0 header probe
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  header-probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Run synthetic fixture tests
+        working-directory: probes
+        run: python -m unittest -v test_mdict_header.py

@@ -1,0 +1,30 @@
+# Locally supplied dictionaries and their companion resources are never redistributed.
+*.mdx
+*.mdd
+*.cdx
+*.sdict
+*.dsl
+*.ifo
+*.idx
+*.dict
+*.dict.dz
+*.argosmodel
+*.sqlite
+*.sqlite3
+*.db
+*.log
+*.tmp
+*.bak
+__pycache__/
+.pytest_cache/
+.venv/
+node_modules/
+target/
+dist/
+build/
+.env
+.env.*
+!.env.example
+
+# The user-supplied Oxford sample remains local only.
+/牛津高阶英汉双解词典(第9版)/
