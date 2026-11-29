@@ -42,7 +42,9 @@ Run the header probe with `python probes/mdict_header.py <local-mdx> <local-mdd>
 | CSS/image/audio via MDD | Resource keys, bytes, MIME and blocked traversal | Rust read one CSS and one image; CSS decoded as UTF-8 and one JPEG signature matched its extension; broader MIME/traversal pending; no audio extension observed |
 | Cold/warm open, 100 lookups | Times and peak process memory | Rust 100/100 found on two passes; persistent sidecar reopened in a second process; external RSS pending |
 | Corrupt/truncated copies | Scoped error, no crash or excessive allocation | Rust rejected 32-byte truncation and a modified header; deeper malformed blocks pending |
-| Windows/macOS repeat | Toolchain, OS and same checks | Windows streaming comparator partial; macOS `NOT_RUN` |
+| Windows/macOS repeat | Toolchain, OS and same checks | Windows real sample partial; macOS real sample `NOT_RUN`; synthetic CI passed on both runners |
+
+CI scope: [run 46263650776](https://github.com/LHYubiquitous/Hy-dictionary/actions/runs/46263650776) passed on `windows-latest` and `macos-latest` with Python 3.13 header fixtures and Rust 1.97.1 synthetic parser boundary checks. The commercial sample stayed local. Thus macOS synthetic parser checks passed, while macOS real-sample interoperability and framework builds remain `NOT_RUN` without a real test machine.
 
 ### Windows streaming experiment, 2026-11-29
 

@@ -10,7 +10,7 @@ Updated: 2026-11-29 (Australia/Sydney). Phase 0 in progress. No Desktop MVP exis
 - Private dictionary directory and common derivative file types ignored by Git.
 - `python -m unittest -v test_mdict_header.py`: 3/3 passed on Windows with Python 3.14.
 - `python probes/mdict_header.py <local-mdd> <local-mdx>`: both checksum-valid; MDD header 2,324 bytes, MDX header 2,502 bytes; both engine 2.0 and unencrypted. No entry or resource decoded.
-- Added `.github/workflows/phase0.yml` to run the redistributable synthetic header tests on Windows and macOS. The workflow has not run remotely.
+- Added `.github/workflows/phase0.yml` for redistributable Python header and Rust parser boundary checks on Windows and macOS CI runners.
 - Local Git repository initialized with `origin` set to the private SSH URL. `git status --ignored` confirms the entire commercial sample folder is ignored.
 - On 2026-11-29 (Windows), `git ls-remote https://github.com/LHYubiquitous/Hy-dictionary.git HEAD refs/heads/main` and `git fetch https://github.com/LHYubiquitous/Hy-dictionary.git main` succeeded. Remote `main` was `1df496c` (`Initial commit`) and contained only `LICENSE`. Created `hy/phase0-baseline` from that commit.
 - Re-ran `python -m unittest -v test_mdict_header.py` on Windows: 3/3 passed. `git check-ignore -v` confirmed the commercial sample directory is excluded by `.gitignore` line 30.
@@ -18,16 +18,19 @@ Updated: 2026-11-29 (Australia/Sydney). Phase 0 in progress. No Desktop MVP exis
 - On `hy/phase0-parser-probe`, installed `readmdict==0.1.1`, `mdict-mquery==2.1.0`, and `mdtta==2.0.2` from official PyPI into ignored `.venv` on Windows/Python 3.14.4. The first required unavailable `python-lzo`; the second failed with `NameError` during index creation. `python probes/local_mdtta_probe.py <local-sample-dir>` completed a sanitized MDX/MDD scan: 205,027 entries, 1,228 duplicate headword groups, 150,260 redirects, and 1,388 resources. Details and limitations are in `RESEARCH.md`.
 - Installed project-local Rust 1.97.1 GNU toolchain under ignored `.tools` after checking the official Rustup installer SHA-256. Built the locked `mdictlib 0.2.8` probe on Windows and ran it against the same local pair: exact `run`/`went` lookup, one distinct-ordinal duplicate group, one redirect target, 100/100 queries on two passes, CSS/image retrieval, and two damaged-header rejections passed. See `RESEARCH.md` for measurements and limits.
 - Committed and pushed the first Rust probe as `c0f7b8a` on `hy/phase0-parser-probe`; remote `ls-remote` verified the commit. Extended the probe to build a private persistent key index and reopen it in a separate process: `run` matched once in 0.0021 s; the ignored sidecar was removed after verification.
-- Pushed cross-process index evidence as `ea3f67b` and verified the remote branch. Added original synthetic Rust boundary checks: source-length change, corrupted zlib record, and 64-byte materialization ceiling all returned their expected structured errors on Windows. Spot-checked one MDD CSS resource as UTF-8 and one image as JPEG matching its extension. Added synthetic Rust checks to the Windows/macOS CI matrix; remote CI outcome is `NOT_RUN` until observed.
+- Pushed cross-process index evidence as `ea3f67b` and verified the remote branch. Added original synthetic Rust boundary checks: source-length change, corrupted zlib record, and 64-byte materialization ceiling all returned their expected structured errors on Windows. Spot-checked one MDD CSS resource as UTF-8 and one image as JPEG matching its extension. Added synthetic Rust checks to the Windows/macOS CI matrix.
+- Pushed the synthetic checks as `d64414e`. [GitHub Actions run 46263650776](https://github.com/LHYubiquitous/Hy-dictionary/actions/runs/46263650776) completed successfully: Windows runner 49 s and macOS runner 28 s; both ran Python header fixtures and Rust synthetic parser boundaries. No private dictionary was sent to CI. This is synthetic macOS evidence only, not a real-dictionary or application build result.
+- Fetched the complete locked Rust probe dependency graph into ignored `.tools` and audited Cargo manifest license expressions with offline `cargo metadata` and the normal dependency tree with `cargo tree`; findings and unresolved exact-license checks are in `LICENSE_AUDIT.md`.
 
 ## Open gates and blockers
 
 - Python and Rust comparators have exercised the real MDX/MDD pair on Windows. Redirect cycles, source-change cache invalidation, malformed blocks and complete security limits remain open. Flutter SDK is absent; no production core is selected.
-- The user confirmed no real macOS test machine is currently available. Local macOS real-dictionary and framework tests remain `NOT_RUN`; the dual-platform gate remains open. CI synthetic checks, if they run, have narrower scope.
+- The user confirmed no real macOS test machine is currently available. Local macOS real-dictionary and framework tests remain `NOT_RUN`; the dual-platform gate remains open. The successful macOS CI run covers synthetic parser checks only.
 - SSH fetch failed with `Permission denied (publickey)`; `gh auth status` reported an invalid GitHub token. HTTPS fetch and push succeeded with elevated filesystem/network access. No PR has been opened.
 - The default sandbox rejected `.git/FETCH_HEAD` writes; approved elevated Git commands completed fetch, branch creation, staging, commit and push.
 - Codex usage API returned 46% used (54% remaining) in the 5-hour window at the start of this continuation.
 - Translation providers and candidate projects require deeper code-level and executable review. Research notes state verified facts and unresolved checks separately.
+- Windows framework smoke build is `NOT_RUN`. The official Tauri prerequisites require Microsoft C++ Build Tools and WebView2; `cl.exe` was not in PATH and the standard `vswhere.exe` location was absent on this host. This does not prove all Build Tools components are absent. No system-level installer was run; WebView2 availability remains unknown.
 
 ## Next exact tasks
 
