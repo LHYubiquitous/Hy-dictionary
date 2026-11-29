@@ -1,10 +1,86 @@
-use mdictlib::{ChecksumPolicy, KeyIndexOptions, MddFile, MdxFile, OpenOptions};
+use mdictlib::{
+    ChecksumPolicy, Error as MdictError, KeyIndexOptions, KeyIndexRejection, Limits, MddFile,
+    MdxBuilder, MdxFile, OpenOptions,
+};
 use std::collections::HashSet;
 use std::error::Error;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Instant;
+
+fn synthetic_checks(scratch: &PathBuf) -> Result<(), Box<dyn Error>> {
+    let mut builder = MdxBuilder::new();
+    builder.add_entry("alpha", "A")?;
+    builder.add_entry("beta", &"B".repeat(4096))?;
+    let mut bytes = Vec::new();
+    builder.finish(&mut bytes)?;
+    let source = scratch.join("synthetic_source.mdx");
+    let sidecar = scratch.join("synthetic_index.aaidx");
+    std::fs::write(&source, &bytes)?;
+    let options = OpenOptions::new().with_checksum_policy(ChecksumPolicy::Verify);
+    let dictionary = MdxFile::open_with_options(&source, &options)?;
+    let index_options = KeyIndexOptions::new().with_scratch_directory(scratch);
+    let build = dictionary.build_key_index_to_path(&sidecar, &index_options, || false)?;
+    File::options()
+        .append(true)
+        .open(&source)?
+        .write_all(&[0])?;
+    let source_change_rejected = matches!(
+        dictionary.open_key_index(&sidecar, &build.source_identity(), &index_options),
+        Err(MdictError::KeyIndexRejected(
+            KeyIndexRejection::SourceLengthMismatch { .. }
+        ))
+    );
+    drop(dictionary);
+    std::fs::remove_file(&sidecar)?;
+    std::fs::remove_file(&source)?;
+
+    let corrupt = scratch.join("synthetic_corrupt_record.mdx");
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    std::fs::write(&corrupt, &bytes)?;
+    let corrupt_record_rejected = match MdxFile::open_with_options(&corrupt, &options) {
+        Ok(file) => matches!(file.lookup("beta"), Err(MdictError::InvalidData(_))),
+        Err(error) => matches!(error, MdictError::InvalidData(_)),
+    };
+    std::fs::remove_file(&corrupt)?;
+
+    let limited = scratch.join("synthetic_limited_record.mdx");
+    bytes[last] ^= 1;
+    std::fs::write(&limited, &bytes)?;
+    let limited_options = OpenOptions::new()
+        .with_checksum_policy(ChecksumPolicy::Verify)
+        .with_limits(Limits::new().with_materialized_record_bytes(64));
+    let record_limit_rejected = match MdxFile::open_with_options(&limited, &limited_options) {
+        Ok(file) => matches!(file.lookup("beta"), Err(MdictError::LimitExceeded { .. })),
+        Err(error) => matches!(error, MdictError::LimitExceeded { .. }),
+    };
+    std::fs::remove_file(&limited)?;
+    println!(
+        "synthetic_source_change_rejected={source_change_rejected} \
+         corrupt_record_rejected={corrupt_record_rejected} \
+         record_limit_rejected={record_limit_rejected}"
+    );
+    if !(source_change_rejected && corrupt_record_rejected && record_limit_rejected) {
+        return Err("synthetic parser boundary check failed".into());
+    }
+    Ok(())
+}
+
+fn image_signature(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "png"
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        "jpeg"
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        "gif"
+    } else if std::str::from_utf8(bytes).is_ok_and(|text| text.trim_start().starts_with("<svg")) {
+        "svg"
+    } else {
+        "unknown"
+    }
+}
 
 fn main() -> Result<(), Box<dyn Error>> {
     let directory = PathBuf::from(std::env::args().nth(1).ok_or("missing sample directory")?);
@@ -17,6 +93,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         .nth(3)
         .unwrap_or_else(|| "build".to_owned());
     std::fs::create_dir_all(&scratch)?;
+    if mode == "synthetic" {
+        return synthetic_checks(&scratch);
+    }
     let sidecar = scratch.join("probe-key-index.aaidx");
     let mdx = std::fs::read_dir(&directory)?
         .filter_map(|entry| entry.ok().map(|item| item.path()))
@@ -213,6 +292,27 @@ fn main() -> Result<(), Box<dyn Error>> {
                 record.as_ref().map_or(0, |item| item.bytes().len()),
                 started.elapsed().as_secs_f64()
             );
+            if let Some(record) = record {
+                if kind == "css" {
+                    println!(
+                        "resource_css_utf8={}",
+                        std::str::from_utf8(record.bytes()).is_ok()
+                    );
+                } else {
+                    let signature = image_signature(record.bytes());
+                    let lower = key.to_ascii_lowercase();
+                    let extension_match = match signature {
+                        "png" => lower.ends_with(".png"),
+                        "jpeg" => lower.ends_with(".jpg") || lower.ends_with(".jpeg"),
+                        "gif" => lower.ends_with(".gif"),
+                        "svg" => lower.ends_with(".svg"),
+                        _ => false,
+                    };
+                    println!(
+                        "resource_image_signature={signature} extension_match={extension_match}"
+                    );
+                }
+            }
         }
     }
     Ok(())

@@ -39,7 +39,7 @@ Run the header probe with `python probes/mdict_header.py <local-mdx> <local-mdd>
 | Exact `run`, `went`, `back out of` | Match count, redirect status, sanitized field shapes | Rust indexed lookup agrees with Python counts; structured shapes pending |
 | Duplicate headwords | Count and distinct ordinal IDs | 1,228 duplicate groups in Python scan; Rust located one group with 2 distinct ordinals |
 | `@@@LINK` | Cycle/depth behavior and target resolution | 150,260 redirect records in Python scan; Rust resolved one target; cycle/depth pending |
-| CSS/image/audio via MDD | Resource keys, bytes, MIME and blocked traversal | Rust read one CSS and one image; no audio extension observed; MIME/traversal pending |
+| CSS/image/audio via MDD | Resource keys, bytes, MIME and blocked traversal | Rust read one CSS and one image; CSS decoded as UTF-8 and one JPEG signature matched its extension; broader MIME/traversal pending; no audio extension observed |
 | Cold/warm open, 100 lookups | Times and peak process memory | Rust 100/100 found on two passes; persistent sidecar reopened in a second process; external RSS pending |
 | Corrupt/truncated copies | Scoped error, no crash or excessive allocation | Rust rejected 32-byte truncation and a modified header; deeper malformed blocks pending |
 | Windows/macOS repeat | Toolchain, OS and same checks | Windows streaming comparator partial; macOS `NOT_RUN` |
@@ -70,8 +70,13 @@ Toolchain: project-local Rust 1.97.1 (`x86_64-pc-windows-gnu`, minimal profile),
 | Damaged inputs | 32-byte truncated MDX header and a header with one modified byte both rejected without a process crash; exact error categories and deeper malformed blocks not measured |
 | MDD metadata and resources | 1,388 resources; metadata open <0.001 s; one CSS 5,096 bytes and one image 143,189 bytes read successfully |
 | Persistent key index | Built an ignored sidecar in 0.099 s, reopened twice in the build process with `run` count 1, then reopened in a separate process in 0.0021 s with the same count; the sidecar was deleted after verification |
+| Resource signature spot check | One CSS resource was valid UTF-8; one image had a JPEG magic signature matching its filename extension. This is not a full MDD MIME audit. |
 
-These results support partial v2 MDX/MDD compatibility on Windows for this one local pair. The 100 queries were drawn from the first 100 distinct physical keys, so they are not a representative latency sample. A single resolved redirect does not establish cycle handling. Cache invalidation after source edits, full resource MIME checks, bounded hostile record blocks, external RSS, and macOS remain `NOT_RUN`. No framework or parser has been selected for the app.
+These results support partial v2 MDX/MDD compatibility on Windows for this one local pair. The 100 queries were drawn from the first 100 distinct physical keys, so they are not a representative latency sample. A single resolved redirect does not establish cycle handling. Real-sample source edits were not attempted; the synthetic source-length check is below. Full resource MIME checks, broader hostile record blocks, external RSS, and macOS remain `NOT_RUN`. No framework or parser has been selected for the app.
+
+### Redistributable parser boundary experiment, Windows, 2026-11-29
+
+Command: `.tools/target/release/rust_mdict_probe.exe . .tools synthetic` after the locked Rust build above. The probe generates two original synthetic MDX entries locally, builds a key-index sidecar, appends one byte to the source, flips one byte in a zlib record block, and requests a 4,096-byte entry with a 64-byte materialization limit. Observed: source-length change rejected with `KeyIndexRejection::SourceLengthMismatch`; corrupted record rejected as `InvalidData` (zlib Adler-32 mismatch); oversized materialization rejected as `LimitExceeded`. All three booleans were `true`, and the command exited 0. Only generated synthetic files were modified; the commercial sample was not mutated. This checks specific parser boundaries, not all hostile inputs.
 
 Two other pinned Python candidates failed before any real-file record result: `readmdict==0.1.1` imported with a mandatory `python-lzo` error on Python 3.14; `mdict-mquery==2.1.0` raised `NameError` during the first MDX index build. The latter also loads a local pickle cache on warm open, which requires a separate security decision before using it with untrusted dictionary-derived files. No result from either failure is counted as parser support.
 

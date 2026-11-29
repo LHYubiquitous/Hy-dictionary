@@ -18,21 +18,22 @@ Updated: 2026-11-29 (Australia/Sydney). Phase 0 in progress. No Desktop MVP exis
 - On `hy/phase0-parser-probe`, installed `readmdict==0.1.1`, `mdict-mquery==2.1.0`, and `mdtta==2.0.2` from official PyPI into ignored `.venv` on Windows/Python 3.14.4. The first required unavailable `python-lzo`; the second failed with `NameError` during index creation. `python probes/local_mdtta_probe.py <local-sample-dir>` completed a sanitized MDX/MDD scan: 205,027 entries, 1,228 duplicate headword groups, 150,260 redirects, and 1,388 resources. Details and limitations are in `RESEARCH.md`.
 - Installed project-local Rust 1.97.1 GNU toolchain under ignored `.tools` after checking the official Rustup installer SHA-256. Built the locked `mdictlib 0.2.8` probe on Windows and ran it against the same local pair: exact `run`/`went` lookup, one distinct-ordinal duplicate group, one redirect target, 100/100 queries on two passes, CSS/image retrieval, and two damaged-header rejections passed. See `RESEARCH.md` for measurements and limits.
 - Committed and pushed the first Rust probe as `c0f7b8a` on `hy/phase0-parser-probe`; remote `ls-remote` verified the commit. Extended the probe to build a private persistent key index and reopen it in a separate process: `run` matched once in 0.0021 s; the ignored sidecar was removed after verification.
+- Pushed cross-process index evidence as `ea3f67b` and verified the remote branch. Added original synthetic Rust boundary checks: source-length change, corrupted zlib record, and 64-byte materialization ceiling all returned their expected structured errors on Windows. Spot-checked one MDD CSS resource as UTF-8 and one image as JPEG matching its extension. Added synthetic Rust checks to the Windows/macOS CI matrix; remote CI outcome is `NOT_RUN` until observed.
 
 ## Open gates and blockers
 
 - Python and Rust comparators have exercised the real MDX/MDD pair on Windows. Redirect cycles, source-change cache invalidation, malformed blocks and complete security limits remain open. Flutter SDK is absent; no production core is selected.
-- No macOS host/build result. Dual-platform gate remains open.
+- The user confirmed no real macOS test machine is currently available. Local macOS real-dictionary and framework tests remain `NOT_RUN`; the dual-platform gate remains open. CI synthetic checks, if they run, have narrower scope.
 - SSH fetch failed with `Permission denied (publickey)`; `gh auth status` reported an invalid GitHub token. HTTPS fetch and push succeeded with elevated filesystem/network access. No PR has been opened.
 - The default sandbox rejected `.git/FETCH_HEAD` writes; approved elevated Git commands completed fetch, branch creation, staging, commit and push.
-- Codex usage API returned 23% used (77% remaining) in the 5-hour window at the start of this continuation.
+- Codex usage API returned 46% used (54% remaining) in the 5-hour window at the start of this continuation.
 - Translation providers and candidate projects require deeper code-level and executable review. Research notes state verified facts and unresolved checks separately.
 
 ## Next exact tasks
 
 1. Open a reviewable PR for `hy/phase0-baseline` when requested; keep the commercial sample excluded.
-2. Extend the pinned Rust parser matrix with source-change cache invalidation, redirect cycle/depth, deeper malformed blocks, resource MIME and external RSS. Repeat on macOS when a host is available.
-3. Run Windows and macOS framework smoke builds with versioned toolchains. Record versions and output, then decide in `DECISIONS.md`.
+2. Extend the pinned Rust parser matrix with redirect cycle/depth, more hostile blocks, broader resource MIME and external RSS. Repeat the real-sample matrix on macOS when a machine is available.
+3. Run a Windows framework smoke build with a versioned toolchain. Keep macOS framework verification `NOT_RUN` until a Mac is available; defer the stack decision in `DECISIONS.md`.
 4. Implement and validate a secure raw-entry renderer prototype, then translation provider prototype.
 
 ## Handoff protocol

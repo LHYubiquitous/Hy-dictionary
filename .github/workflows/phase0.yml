@@ -1,4 +1,4 @@
-name: Phase 0 header probe
+name: Phase 0 probes
 
 on:
   push:
@@ -19,3 +19,7 @@ jobs:
       - name: Run synthetic fixture tests
         working-directory: probes
         run: python -m unittest -v test_mdict_header.py
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.97.1 --profile minimal
+      - name: Run synthetic parser boundaries
+        run: cargo +1.97.1 run --release --locked --manifest-path probes/rust_mdict_probe/Cargo.toml -- . .tools synthetic
