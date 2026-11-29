@@ -1,4 +1,4 @@
-use mdictlib::{ChecksumPolicy, MddFile, MdxFile, OpenOptions};
+use mdictlib::{ChecksumPolicy, KeyIndexOptions, MddFile, MdxFile, OpenOptions};
 use std::collections::HashSet;
 use std::error::Error;
 use std::fs::File;
@@ -13,7 +13,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             .nth(2)
             .ok_or("missing ignored scratch directory")?,
     );
+    let mode = std::env::args()
+        .nth(3)
+        .unwrap_or_else(|| "build".to_owned());
     std::fs::create_dir_all(&scratch)?;
+    let sidecar = scratch.join("probe-key-index.aaidx");
     let mdx = std::fs::read_dir(&directory)?
         .filter_map(|entry| entry.ok().map(|item| item.path()))
         .find(|path| {
@@ -35,6 +39,25 @@ fn main() -> Result<(), Box<dyn Error>> {
         dictionary.len(),
         started.elapsed().as_secs_f64()
     );
+    if mode == "verify" {
+        let index_options = KeyIndexOptions::new().with_scratch_directory(&scratch);
+        let identity = dictionary.key_index_source_identity()?;
+        let started = Instant::now();
+        let index = dictionary.open_key_index(&sidecar, &identity, &index_options)?;
+        let count = dictionary
+            .locate_with_key_index(&index, "run")?
+            .map_or(0, |matches| matches.len());
+        println!(
+            "cross_process_reopen_count={count} seconds={:.4}",
+            started.elapsed().as_secs_f64()
+        );
+        drop(index);
+        std::fs::remove_file(&sidecar)?;
+        return Ok(());
+    }
+    if mode != "build" || sidecar.exists() {
+        return Err("expected build mode and no existing sidecar".into());
+    }
     for word in ["run", "went", "back out of"] {
         let started = Instant::now();
         if let Some(matches) = dictionary.locate(word)? {
@@ -111,6 +134,30 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     println!("redirect_found_in_first_2000={redirect_found} target_found={redirect_target_found}");
+
+    let index_options = KeyIndexOptions::new().with_scratch_directory(&scratch);
+    let started = Instant::now();
+    let build = dictionary.build_key_index_to_path(&sidecar, &index_options, || false)?;
+    println!(
+        "sidecar_build_seconds={:.3}",
+        started.elapsed().as_secs_f64()
+    );
+    let expected_source = build.source_identity();
+    let started = Instant::now();
+    let reopened = dictionary.open_key_index(&sidecar, &expected_source, &index_options)?;
+    let first_count = dictionary
+        .locate_with_key_index(&reopened, "run")?
+        .map_or(0, |matches| matches.len());
+    drop(reopened);
+    let reopened = dictionary.open_key_index(&sidecar, &expected_source, &index_options)?;
+    let second_count = dictionary
+        .locate_with_key_index(&reopened, "run")?
+        .map_or(0, |matches| matches.len());
+    println!(
+        "sidecar_reopen_seconds={:.4} first_count={first_count} second_count={second_count}",
+        started.elapsed().as_secs_f64()
+    );
+    drop(reopened);
 
     let mut header = vec![0_u8; 4096];
     let header_size = File::open(&mdx)?.read(&mut header)?;

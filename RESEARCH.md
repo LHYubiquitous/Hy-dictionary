@@ -40,7 +40,7 @@ Run the header probe with `python probes/mdict_header.py <local-mdx> <local-mdd>
 | Duplicate headwords | Count and distinct ordinal IDs | 1,228 duplicate groups in Python scan; Rust located one group with 2 distinct ordinals |
 | `@@@LINK` | Cycle/depth behavior and target resolution | 150,260 redirect records in Python scan; Rust resolved one target; cycle/depth pending |
 | CSS/image/audio via MDD | Resource keys, bytes, MIME and blocked traversal | Rust read one CSS and one image; no audio extension observed; MIME/traversal pending |
-| Cold/warm open, 100 lookups | Times and peak process memory | Rust 100/100 found on two passes; first/second times below; process RSS and persistent reopen pending |
+| Cold/warm open, 100 lookups | Times and peak process memory | Rust 100/100 found on two passes; persistent sidecar reopened in a second process; external RSS pending |
 | Corrupt/truncated copies | Scoped error, no crash or excessive allocation | Rust rejected 32-byte truncation and a modified header; deeper malformed blocks pending |
 | Windows/macOS repeat | Toolchain, OS and same checks | Windows streaming comparator partial; macOS `NOT_RUN` |
 
@@ -69,8 +69,9 @@ Toolchain: project-local Rust 1.97.1 (`x86_64-pc-windows-gnu`, minimal profile),
 | Parser accounting | Peak accounted allocation at the measurement point: 6,146,833 bytes; external peak RSS unknown |
 | Damaged inputs | 32-byte truncated MDX header and a header with one modified byte both rejected without a process crash; exact error categories and deeper malformed blocks not measured |
 | MDD metadata and resources | 1,388 resources; metadata open <0.001 s; one CSS 5,096 bytes and one image 143,189 bytes read successfully |
+| Persistent key index | Built an ignored sidecar in 0.099 s, reopened twice in the build process with `run` count 1, then reopened in a separate process in 0.0021 s with the same count; the sidecar was deleted after verification |
 
-These results support partial v2 MDX/MDD compatibility on Windows for this one local pair. The 100 queries were drawn from the first 100 distinct physical keys, so they are not a representative latency sample. A single resolved redirect does not establish cycle handling. Persistent index build/reopen, full resource MIME checks, bounded hostile record blocks, external RSS, and macOS remain `NOT_RUN`. No framework or parser has been selected for the app.
+These results support partial v2 MDX/MDD compatibility on Windows for this one local pair. The 100 queries were drawn from the first 100 distinct physical keys, so they are not a representative latency sample. A single resolved redirect does not establish cycle handling. Cache invalidation after source edits, full resource MIME checks, bounded hostile record blocks, external RSS, and macOS remain `NOT_RUN`. No framework or parser has been selected for the app.
 
 Two other pinned Python candidates failed before any real-file record result: `readmdict==0.1.1` imported with a mandatory `python-lzo` error on Python 3.14; `mdict-mquery==2.1.0` raised `NameError` during the first MDX index build. The latter also loads a local pickle cache on warm open, which requires a separate security decision before using it with untrusted dictionary-derived files. No result from either failure is counted as parser support.
 
