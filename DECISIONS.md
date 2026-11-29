@@ -16,6 +16,6 @@ Separate provider abstraction; no online transfer without user enabling it. Argo
 
 Use only for local interoperability tests. Ignore binary and all derivatives in Git; record sanitized outcomes. No repository or CI upload.
 
-## D-005 — Git history (open)
+## D-005 — Git history (resolved for Phase 0 baseline)
 
-Remote `main` was fetched over HTTPS on 2026-11-29 and contained only the initial `LICENSE` commit (`1df496c`). The Phase 0 branch is based on that commit. SSH authentication failed; push remains unverified. No force push; no claim that a PR or push exists until observed.
+Remote `main` was fetched over HTTPS on 2026-11-29 and contained only the initial `LICENSE` commit (`1df496c`). The Phase 0 branch is based on that commit and was pushed over HTTPS. SSH authentication failed. No force push; no claim that a PR exists until observed.
