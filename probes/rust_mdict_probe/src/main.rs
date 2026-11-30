@@ -186,6 +186,59 @@ fn main() -> Result<(), Box<dyn Error>> {
         dictionary.len(),
         started.elapsed().as_secs_f64()
     );
+    if mode == "redirect-audit" {
+        let total = usize::try_from(dictionary.len())?;
+        let strata = total.min(512);
+        let mut next_stratum = 0;
+        let mut redirects = 0_usize;
+        let mut non_redirects = 0_usize;
+        let mut record_errors = 0_usize;
+        let mut lookup_errors = 0_usize;
+        let mut outcomes = [0_usize; 5];
+        let started = Instant::now();
+        for (position, key) in dictionary.keys().enumerate() {
+            if next_stratum == strata {
+                break;
+            }
+            if position != next_stratum * total / strata {
+                continue;
+            }
+            next_stratum += 1;
+            let key = key?;
+            match dictionary.entry_at(key.ordinal()) {
+                Ok(Some(entry)) if entry.text().trim().starts_with("@@@LINK=") => {
+                    redirects += 1;
+                    match resolve_redirect(&dictionary, key.key(), 8) {
+                        Ok(outcome) => {
+                            let slot = match outcome {
+                                RedirectOutcome::Resolved => 0,
+                                RedirectOutcome::Missing => 1,
+                                RedirectOutcome::Cycle => 2,
+                                RedirectOutcome::DepthExceeded => 3,
+                                RedirectOutcome::Malformed => 4,
+                            };
+                            outcomes[slot] += 1;
+                        }
+                        Err(_) => lookup_errors += 1,
+                    }
+                }
+                Ok(Some(_)) => non_redirects += 1,
+                Ok(None) | Err(_) => record_errors += 1,
+            }
+        }
+        println!(
+            "strata={next_stratum} redirects={redirects} non_redirects={non_redirects} \
+             record_errors={record_errors} lookup_errors={lookup_errors} \
+             resolved={} missing={} cycle={} depth={} malformed={} seconds={:.3}",
+            outcomes[0],
+            outcomes[1],
+            outcomes[2],
+            outcomes[3],
+            outcomes[4],
+            started.elapsed().as_secs_f64()
+        );
+        return Ok(());
+    }
     if mode == "verify" {
         let index_options = KeyIndexOptions::new().with_scratch_directory(&scratch);
         let identity = dictionary.key_index_source_identity()?;
