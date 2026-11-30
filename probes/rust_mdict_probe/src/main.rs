@@ -189,6 +189,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut image_magic_mismatch = 0_usize;
         let mut image_mismatch_svg = 0_usize;
         let mut image_mismatch_raster = 0_usize;
+        let mut svg_mismatch_utf8 = 0_usize;
+        let mut svg_mismatch_xml_root = 0_usize;
+        let mut svg_mismatch_has_svg_tag = 0_usize;
+        let mut svg_mismatch_html_prefix = 0_usize;
         let mut audio = 0_usize;
         let mut other = 0_usize;
         let mut read_errors = 0_usize;
@@ -229,6 +233,23 @@ fn main() -> Result<(), Box<dyn Error>> {
                     image_magic_mismatch += 1;
                     if lower.ends_with(".svg") {
                         image_mismatch_svg += 1;
+                        if let Ok(text) = std::str::from_utf8(bytes) {
+                            let text = text.trim_start_matches('\u{feff}').trim_start();
+                            svg_mismatch_has_svg_tag += usize::from(text.contains("<svg"));
+                            svg_mismatch_html_prefix += usize::from(
+                                text.starts_with("<!DOCTYPE html") || text.starts_with("<html"),
+                            );
+                            if let Some((_, after_prolog)) = text
+                                .starts_with("<?xml")
+                                .then(|| text.split_once("?>"))
+                                .flatten()
+                            {
+                                svg_mismatch_xml_root +=
+                                    usize::from(after_prolog.trim_start().starts_with("<svg"));
+                            }
+                        } else {
+                            svg_mismatch_utf8 += 1;
+                        }
                     } else {
                         image_mismatch_raster += 1;
                     }
@@ -246,6 +267,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             "mdd_resources={} css={css} css_utf8={css_utf8} images={images} \
              image_magic_match={image_magic_match} image_magic_mismatch={image_magic_mismatch} \
              image_mismatch_svg={image_mismatch_svg} image_mismatch_raster={image_mismatch_raster} \
+             svg_mismatch_utf8={svg_mismatch_utf8} svg_mismatch_xml_root={svg_mismatch_xml_root} \
+             svg_mismatch_has_svg_tag={svg_mismatch_has_svg_tag} \
+             svg_mismatch_html_prefix={svg_mismatch_html_prefix} \
              audio={audio} other={other} read_errors={read_errors} \
              total_bytes={total_bytes} max_bytes={max_bytes} seconds={:.3}",
             resources.len(),
