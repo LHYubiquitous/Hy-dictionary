@@ -186,9 +186,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         dictionary.len(),
         started.elapsed().as_secs_f64()
     );
-    if mode == "redirect-audit" {
+    if mode == "redirect-audit" || mode == "redirect-audit-all" {
         let total = usize::try_from(dictionary.len())?;
-        let strata = total.min(512);
+        let strata = if mode == "redirect-audit-all" {
+            total
+        } else {
+            total.min(512)
+        };
         let mut next_stratum = 0;
         let mut redirects = 0_usize;
         let mut non_redirects = 0_usize;
