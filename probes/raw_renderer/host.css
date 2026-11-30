@@ -1,0 +1,23 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+}
+
+body {
+  margin: 0;
+  padding: 1.5rem;
+}
+
+main {
+  max-width: 68rem;
+  margin: 0 auto;
+}
+
+#raw {
+  border: 1px solid currentColor;
+  border-radius: 0.4rem;
+  min-height: 10rem;
+  overflow-wrap: anywhere;
+  padding: 1rem;
+  white-space: pre-wrap;
+}

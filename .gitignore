@@ -19,6 +19,7 @@ __pycache__/
 .pytest_cache/
 .venv/
 .tools/
+.playwright-cli/
 node_modules/
 target/
 dist/

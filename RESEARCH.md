@@ -48,7 +48,20 @@ CI scope: [run 46263650776](https://github.com/LHYubiquitous/Hy-dictionary/actio
 
 ## Structured-entry and raw-fallback fixture experiment, 2026-12-01
 
-Original, independently redistributable fixtures: `probes/fixtures/structured_entry.xhtml` and `probes/fixtures/complex_raw_entry.html`. Command on Windows/Python 3.14.4: `python -m unittest -v test_entry_adapter.py` from `probes`; 5/5 passed. `entry_adapter.py` accepts an explicit source ID and ordinal, extracts a known `hy-fixture-v1` headword and two senses as dictionary-authored fields, and retains the exact input raw markup. Unknown, hostile, malformed and oversized markup returns `raw_only`; the fallback escapes the complete source into a text `<pre>`. Tests also reject unmapped text and nested paragraphs so a partial structured extraction is not silently presented as complete. No Oxford-derived text appears in the fixtures or tests. This proof is limited to an original XHTML schema and a string-level escaped fallback: browser execution, CSS/media handling, real dictionary schema adaptation, and Windows/macOS app rendering remain `NOT_RUN`.
+Original, independently redistributable fixtures: `probes/fixtures/structured_entry.xhtml` and `probes/fixtures/complex_raw_entry.html`. Command on Windows/Python 3.14.4: `python -m unittest -v test_entry_adapter.py` from `probes`; 5/5 passed. `entry_adapter.py` accepts an explicit source ID and ordinal, extracts a known `hy-fixture-v1` headword and two senses as dictionary-authored fields, and retains the exact input raw markup. Unknown, hostile, malformed and oversized markup returns `raw_only`; the fallback escapes the complete source into a text `<pre>`. Tests also reject unmapped text and nested paragraphs so a partial structured extraction is not silently presented as complete. No Oxford-derived text appears in the fixtures or tests. This proof is limited to an original XHTML schema; rich browser rendering, CSS/media handling, real dictionary schema adaptation, and Windows/macOS app rendering remain `NOT_RUN`.
+
+## Isolated raw-source browser probe, Windows, 2026-12-01
+
+`probes/raw_renderer/host.html` uses a restrictive CSP and `host.js` places an allowlisted fixture into a `<pre>` with `textContent`. Run `python -m http.server 8765 --bind 127.0.0.1 --directory probes`, then open `http://127.0.0.1:8765/raw_renderer/host.html?fixture=complex` in a local browser. Tested with Playwright CLI 0.1.25 and Headless Chromium 158 on Windows. Commands: Playwright `goto`, `snapshot`, and `eval` on `?fixture=complex`, `?fixture=..%2Ffixture-only%2Fescape`, and `?fixture=structured`.
+
+| Probe | Observed |
+| --- | --- |
+| Hostile raw fixture | `data-state=ready`; literal `<script>` remained in `textContent`; zero child elements under `#raw`; fixture script and click handler flags stayed false |
+| File/external URLs in fixture | No parsed CSS/image/link elements; browser resource timing and local server access log contained only `host.css`, `host.js`, and the allowlisted local fixture |
+| Traversal-like fixture parameter | `data-state=rejected`, “Unknown fixture”; no fixture request, only host CSS/JS |
+| Structured fixture source | `data-state=ready`; complete closing `</article>` visible as text; zero child elements under `#raw` |
+
+These observations support a safe complete **source-text** fallback in Chromium for the original fixtures. The fixture's URL, CSS and link payloads were never interpreted, so they do not validate a rich HTML renderer, app-mediated resources, external navigation prompts, Tauri WebView2, or macOS WKWebView. The CSP is defense in depth; `textContent` and the fixture allowlist are the primary barriers in this prototype. No commercial dictionary content was used in the browser.
 
 ### Windows streaming experiment, 2026-11-29
 

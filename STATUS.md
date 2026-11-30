@@ -22,7 +22,8 @@ Updated: 2026-12-01 (Australia/Sydney). Phase 0 in progress. No Desktop MVP exis
 - Pushed the synthetic checks as `d64414e`. [GitHub Actions run 46263650776](https://github.com/LHYubiquitous/Hy-dictionary/actions/runs/46263650776) completed successfully: Windows runner 49 s and macOS runner 28 s; both ran Python header fixtures and Rust synthetic parser boundaries. No private dictionary was sent to CI. This is synthetic macOS evidence only, not a real-dictionary or application build result.
 - Fetched the complete locked Rust probe dependency graph into ignored `.tools` and audited Cargo manifest license expressions with offline `cargo metadata` and the normal dependency tree with `cargo tree`; findings and unresolved exact-license checks are in `LICENSE_AUDIT.md`.
 - On 2026-12-01, reran local Rust synthetic checks and real-sample probe after adding bounded `@@@LINK=` resolution: synthetic success/missing/cycle/depth/malformed outcomes passed; 100 early-file real-sample redirects all resolved within eight hops. No dictionary text or redirect targets were logged. Five-hour Codex usage was 0% used at session start.
-- Pushed redirect probe commit `8071fcd`; [GitHub Actions run 46431863584](https://github.com/LHYubiquitous/Hy-dictionary/actions/runs/46431863584) passed synthetic checks on Windows and macOS runners. Created `hy/phase0-entry-adapter` from it. Added original structured and complex raw-entry fixtures plus a strict known-schema adapter with exact escaped raw fallback; `python -m unittest -v test_entry_adapter.py` passed 5/5 on Windows. CI outcome for the adapter branch is pending.
+- Pushed redirect probe commit `8071fcd`; [GitHub Actions run 46431863584](https://github.com/LHYubiquitous/Hy-dictionary/actions/runs/46431863584) passed synthetic checks on Windows and macOS runners. Created `hy/phase0-entry-adapter` from it. Added original structured and complex raw-entry fixtures plus a strict known-schema adapter with exact escaped raw fallback; `python -m unittest -v test_entry_adapter.py` passed 5/5 on Windows.
+- Pushed adapter commit `30de3f4`; [GitHub Actions run 46432739387](https://github.com/LHYubiquitous/Hy-dictionary/actions/runs/46432739387) passed the 8 Python fixture tests and Rust synthetic parser boundaries on Windows and macOS runners. Created `hy/phase0-raw-renderer` from that commit. On Windows/Headless Chromium 158, a `textContent` raw-source browser probe kept hostile fixture markup inert, loaded only local allowlisted resources, and rejected a traversal-like fixture parameter. Details are in `RESEARCH.md`.
 
 ## Open gates and blockers
 
@@ -33,13 +34,14 @@ Updated: 2026-12-01 (Australia/Sydney). Phase 0 in progress. No Desktop MVP exis
 - Codex usage API returned 46% used (54% remaining) in the 5-hour window at the start of this continuation.
 - Translation providers and candidate projects require deeper code-level and executable review. Research notes state verified facts and unresolved checks separately.
 - Windows framework smoke build is `NOT_RUN`. The official Tauri prerequisites require Microsoft C++ Build Tools and WebView2; `cl.exe` was not in PATH and the standard `vswhere.exe` location was absent on this host. This does not prove all Build Tools components are absent. No system-level installer was run; WebView2 availability remains unknown.
+- The browser probe displays complete escaped source text. Rich dictionary HTML, CSS/media mediation, internal links, external navigation consent, Tauri WebView2 and macOS WKWebView remain `NOT_RUN`.
 
 ## Next exact tasks
 
 1. Open a reviewable PR for `hy/phase0-baseline` when requested; keep the commercial sample excluded.
 2. Extend the pinned Rust parser matrix with more hostile blocks, broader resource MIME and external RSS; audit redirects beyond the first 100 selected records. Repeat the real-sample matrix on macOS when a machine is available.
 3. Run a Windows framework smoke build with a versioned toolchain. Keep macOS framework verification `NOT_RUN` until a Mac is available; defer the stack decision in `DECISIONS.md`.
-4. Validate the raw-entry fallback in an isolated browser context against script, file, network, navigation and traversal fixtures; then implement a translation provider prototype.
+4. Design and validate a constrained rich-entry renderer with resource mediation and external-link consent; keep the complete source-text fallback available. Then implement a translation provider prototype.
 
 ## Handoff protocol
 
