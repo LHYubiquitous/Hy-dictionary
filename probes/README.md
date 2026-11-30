@@ -15,3 +15,5 @@ For the pinned Rust experiment, install Rust 1.97.1 with `CARGO_HOME` and `RUSTU
 
 The same executable accepts `. <ignored-scratch-dir> synthetic` to generate its own redistributable MDX and check source-change index rejection, a corrupted zlib record, and the record materialization limit. CI runs this synthetic mode only. A CI pass does not validate the private sample or its macOS behavior.
 Synthetic mode also checks bounded redirect resolution for successful, missing, cyclic, over-depth and malformed targets. Real-sample mode reports aggregate redirect outcomes for 100 records from the first 2,000 physical entries without printing keys or targets.
+
+`entry_adapter.py` is a separate Phase 0 data-contract prototype. Run `python -m unittest -v test_entry_adapter.py` from `probes`. It recognizes only the original `hy-fixture-v1` XHTML fixture schema; fields carry `dictionary-authored` provenance and source identity, while the exact raw source remains available as escaped text. The complex raw fixture, unsupported schema, extra tags, malformed input and oversized input all fall back to raw-only. This is not a general MDX HTML adapter or a browser security proof.

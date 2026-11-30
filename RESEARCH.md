@@ -46,6 +46,10 @@ Run the header probe with `python probes/mdict_header.py <local-mdx> <local-mdd>
 
 CI scope: [run 46263650776](https://github.com/LHYubiquitous/Hy-dictionary/actions/runs/46263650776) passed on `windows-latest` and `macos-latest` with Python 3.13 header fixtures and Rust 1.97.1 synthetic parser boundary checks. The commercial sample stayed local. Thus macOS synthetic parser checks passed, while macOS real-sample interoperability and framework builds remain `NOT_RUN` without a real test machine.
 
+## Structured-entry and raw-fallback fixture experiment, 2026-12-01
+
+Original, independently redistributable fixtures: `probes/fixtures/structured_entry.xhtml` and `probes/fixtures/complex_raw_entry.html`. Command on Windows/Python 3.14.4: `python -m unittest -v test_entry_adapter.py` from `probes`; 5/5 passed. `entry_adapter.py` accepts an explicit source ID and ordinal, extracts a known `hy-fixture-v1` headword and two senses as dictionary-authored fields, and retains the exact input raw markup. Unknown, hostile, malformed and oversized markup returns `raw_only`; the fallback escapes the complete source into a text `<pre>`. Tests also reject unmapped text and nested paragraphs so a partial structured extraction is not silently presented as complete. No Oxford-derived text appears in the fixtures or tests. This proof is limited to an original XHTML schema and a string-level escaped fallback: browser execution, CSS/media handling, real dictionary schema adaptation, and Windows/macOS app rendering remain `NOT_RUN`.
+
 ### Windows streaming experiment, 2026-11-29
 
 Host: Windows, Python 3.14.4, `mdtta==2.0.2` installed from official PyPI into ignored project `.venv`. Command: `.venv/Scripts/python.exe probes/local_mdtta_probe.py <local-sample-dir>`. Input: MDX 54,018,469 bytes (SHA-256 prefix `bbea73261206`), paired MDD 138,373,404 bytes (prefix `9b1bffe2404a`). The script emits counts and byte lengths only; no headwords other than the three planned probes, definitions, resource keys or payloads are stored in Git.
