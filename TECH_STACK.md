@@ -9,7 +9,7 @@ Status: **not selected**. Phase 0 must test both candidates against the same MDX
 | Raw HTML | Webview is natural but untrusted entries need separate origin, strict CSP and resource mediation | Desktop HTML rendering requires a webview bridge and isolation review |
 | UI | Web stack helps dense entry layouts | Consistent native-like widgets and one UI stack |
 | Packaging | System webview reduces bundled engine size; OS behavior differs | Bundled Flutter engine; predictable UI rendering |
-| Current host | Node available; Rust absent | Flutter SDK absent |
+| Current host | Node and project-local Rust 1.97.1 available; Windows Tauri smoke build `NOT_RUN` | Flutter SDK absent; smoke build `NOT_RUN` |
 
 **Working hypothesis:** Tauri 2 with a Rust dictionary core is promising for HTML-heavy MDX entries. This is a research hypothesis, not an approved stack decision. A parser's MIT license alone does not prove format coverage or safety. Compare with Flutter after actual smoke tests and weigh iOS reuse, accessibility, maintenance, and security.
 

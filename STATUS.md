@@ -35,13 +35,14 @@ Updated: 2026-12-01 (Australia/Sydney). Phase 0 in progress. No Desktop MVP exis
 - Translation providers and candidate projects require deeper code-level and executable review. Research notes state verified facts and unresolved checks separately.
 - Windows framework smoke build is `NOT_RUN`. The official Tauri prerequisites require Microsoft C++ Build Tools and WebView2; `cl.exe` was not in PATH and the standard `vswhere.exe` location was absent on this host. This does not prove all Build Tools components are absent. No system-level installer was run; WebView2 availability remains unknown.
 - The browser probe displays complete escaped source text. Rich dictionary HTML, CSS/media mediation, internal links, external navigation consent, Tauri WebView2 and macOS WKWebView remain `NOT_RUN`.
+- On `hy/phase0-translation-provider`, a Windows project-local Argos 1.11.0 + en→zh model 1.9 experiment translated three original sentences. The third lost a key meaning. The opt-in local provider prototype and 3 boundary tests passed; the first-use Stanza/MiniSBD downloads and MiniSBD AGPLv3 licensing are deployment gates. No online provider was called, and no model, commercial data or credentials were added to Git. See `RESEARCH.md` for commands, outputs and limits.
 
 ## Next exact tasks
 
 1. Open a reviewable PR for `hy/phase0-baseline` when requested; keep the commercial sample excluded.
 2. Extend the pinned Rust parser matrix with more hostile blocks, broader resource MIME and external RSS; audit redirects beyond the first 100 selected records. Repeat the real-sample matrix on macOS when a machine is available.
 3. Run a Windows framework smoke build with a versioned toolchain. Keep macOS framework verification `NOT_RUN` until a Mac is available; defer the stack decision in `DECISIONS.md`.
-4. Design and validate a constrained rich-entry renderer with resource mediation and external-link consent; keep the complete source-text fallback available. Then implement a translation provider prototype.
+4. Design and validate a constrained rich-entry renderer with resource mediation and external-link consent; keep the complete source-text fallback available. Audit offline translation dependency/model licenses and prototype a separately enabled online provider only after terms and privacy behavior are defined.
 
 ## Handoff protocol
 
