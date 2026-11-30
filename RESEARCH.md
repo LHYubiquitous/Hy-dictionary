@@ -81,6 +81,8 @@ These observations support a safe complete **source-text** fallback in Chromium 
 
 Added `probes/resource_policy.py` with original tests; command on Windows/Python 3.14.4: `python -m unittest -v test_resource_policy.py` from `probes`, 3/3 passed (the combined Python suite passed 14/14). The function takes a validated source ID and the caller's known MDD key set, decodes a URL once, rejects residual percent escapes, schemes, UNC paths, query/fragment, controls, empty/dot/traversal segments, and then returns only an exact allowlisted key under that source identity. Original CSS/image paths resolve; external, file, data, JavaScript, encoded traversal, double encoding, unknown key and invalid source fixtures do not. It never reads resource bytes or returns an external URL. This is a pure policy boundary, not wired to the browser or desktop app; CSS/SVG sanitization, link consent, actual resource serving, and cross-platform app behavior remain `NOT_RUN`.
 
+A follow-up boundary rejects malformed Unicode surrogate input and URLs above 2,048 UTF-8 bytes before decoding. Four focused tests and 15 combined Python tests passed locally on Windows; the malformed input is an original synthetic case.
+
 ### Windows streaming experiment, 2026-11-29
 
 Host: Windows, Python 3.14.4, `mdtta==2.0.2` installed from official PyPI into ignored project `.venv`. Command: `.venv/Scripts/python.exe probes/local_mdtta_probe.py <local-sample-dir>`. Input: MDX 54,018,469 bytes (SHA-256 prefix `bbea73261206`), paired MDD 138,373,404 bytes (prefix `9b1bffe2404a`). The script emits counts and byte lengths only; no headwords other than the three planned probes, definitions, resource keys or payloads are stored in Git.

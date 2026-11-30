@@ -43,6 +43,7 @@ Updated: 2026-12-01 (Australia/Sydney). Phase 0 in progress. No Desktop MVP exis
 - Pushed case-variant diagnosis commit `a7a3fc6`; [GitHub Actions run 46439431660](https://github.com/LHYubiquitous/Hy-dictionary/actions/runs/46439431660) passed synthetic checks on Windows and macOS runners. A third Windows full-corpus redirect pass reproduced the same single missing direct target; lowercasing and uppercasing did not find a match. The parser still returns a missing result rather than inventing a target; Unicode normalization and dictionary-specific aliases remain untested.
 - Pushed synthetic MDD commit `9850cd6`; [GitHub Actions run 46439851788](https://github.com/LHYubiquitous/Hy-dictionary/actions/runs/46439851788) passed exact/missing resource lookup, corrupt block rejection, materialized-size limit, and earlier synthetic checks on Windows and macOS runners. No commercial data was used.
 - On `hy/phase0-resource-policy`, added a pure same-source MDD resource key resolver and original hostile URL fixtures. Three focused checks and all 14 combined Python checks passed locally on Windows. Browser integration and real resource serving remain `NOT_RUN`; details are in `RESEARCH.md`.
+- Added a malformed-Unicode and overlong-URL guard to the resource policy. Four focused checks and all 15 combined Python checks passed locally on Windows. The first resource-policy CI run is still in progress; the new guard is not yet in that run.
 
 ## Next exact tasks
 

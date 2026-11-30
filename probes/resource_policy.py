@@ -22,7 +22,11 @@ def resolve_resource(raw_url: str, source_id: str, allowed_keys: set[str]) -> Re
     """Return only a same-source allowlisted MDD key, never an external URL."""
     if not SOURCE_ID.fullmatch(source_id):
         return ResourceResolution("invalid_source")
-    if not raw_url or len(raw_url.encode("utf-8")) > MAX_URL_BYTES:
+    try:
+        url_size = len(raw_url.encode("utf-8"))
+    except UnicodeEncodeError:
+        return ResourceResolution("blocked", source_id)
+    if not raw_url or url_size > MAX_URL_BYTES:
         return ResourceResolution("blocked", source_id)
     try:
         decoded = unquote(raw_url, encoding="utf-8", errors="strict")

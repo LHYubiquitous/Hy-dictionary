@@ -45,6 +45,10 @@ class ResourcePolicyTests(unittest.TestCase):
         self.assertEqual((invalid.status, invalid.source_id, invalid.key),
                          ("invalid_source", None, None))
 
+    def test_size_and_invalid_unicode_are_blocked(self):
+        self.assertEqual(resolve_resource("a" * 2049, "fixture-a", self.keys).status, "blocked")
+        self.assertEqual(resolve_resource("\ud800", "fixture-a", self.keys).status, "blocked")
+
 
 if __name__ == "__main__":
     unittest.main()
