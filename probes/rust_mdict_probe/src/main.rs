@@ -198,6 +198,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut non_redirects = 0_usize;
         let mut record_errors = 0_usize;
         let mut lookup_errors = 0_usize;
+        let mut missing_direct = 0_usize;
+        let mut missing_later = 0_usize;
+        let mut missing_duplicate_source = 0_usize;
         let mut outcomes = [0_usize; 5];
         let started = Instant::now();
         for (position, key) in dictionary.keys().enumerate() {
@@ -214,6 +217,25 @@ fn main() -> Result<(), Box<dyn Error>> {
                     redirects += 1;
                     match resolve_redirect(&dictionary, key.key(), 8) {
                         Ok(outcome) => {
+                            if outcome == RedirectOutcome::Missing {
+                                let target = entry
+                                    .text()
+                                    .trim()
+                                    .strip_prefix("@@@LINK=")
+                                    .expect("redirect was classified above")
+                                    .trim();
+                                if dictionary.lookup(target)?.is_some() {
+                                    missing_later += 1;
+                                } else {
+                                    missing_direct += 1;
+                                }
+                                if dictionary
+                                    .locate(key.key())?
+                                    .is_some_and(|matches| matches.len() > 1)
+                                {
+                                    missing_duplicate_source += 1;
+                                }
+                            }
                             let slot = match outcome {
                                 RedirectOutcome::Resolved => 0,
                                 RedirectOutcome::Missing => 1,
@@ -233,7 +255,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!(
             "strata={next_stratum} redirects={redirects} non_redirects={non_redirects} \
              record_errors={record_errors} lookup_errors={lookup_errors} \
-             resolved={} missing={} cycle={} depth={} malformed={} seconds={:.3}",
+             resolved={} missing={} cycle={} depth={} malformed={} \
+             missing_direct={missing_direct} missing_later={missing_later} \
+             missing_duplicate_source={missing_duplicate_source} seconds={:.3}",
             outcomes[0],
             outcomes[1],
             outcomes[2],

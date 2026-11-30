@@ -18,7 +18,7 @@ Synthetic mode also checks bounded redirect resolution for successful, missing, 
 
 For a corpus-spanning deterministic sample, run the same executable with `<local-sample-dir> .tools redirect-audit`. It selects 512 equally spaced physical positions and reports only aggregate redirect outcomes and read errors. It does not print commercial headwords, targets, or definitions.
 
-`redirect-audit-all` applies the same eight-hop resolver to every physical entry and emits only aggregate counts. It can take over a minute on the local sample. A missing result remains an unresolved compatibility case; the mode never prints dictionary-derived text.
+`redirect-audit-all` applies the same eight-hop resolver to every physical entry and emits only aggregate counts. It also distinguishes a missing direct target from a later hop and counts duplicate source headwords for missing cases. It can take over a minute on the local sample. A missing result remains an unresolved compatibility case; the mode never prints dictionary-derived text.
 
 `entry_adapter.py` is a separate Phase 0 data-contract prototype. Run `python -m unittest -v test_entry_adapter.py` from `probes`. It recognizes only the original `hy-fixture-v1` XHTML fixture schema; fields carry `dictionary-authored` provenance and source identity, while the exact raw source remains available as escaped text. The complex raw fixture, unsupported schema, extra tags, malformed input and oversized input all fall back to raw-only. This is not a general MDX HTML adapter or a browser security proof.
 
