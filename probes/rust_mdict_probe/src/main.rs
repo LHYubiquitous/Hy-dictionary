@@ -9,10 +9,62 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Instant;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RedirectOutcome {
+    Resolved,
+    Missing,
+    Cycle,
+    DepthExceeded,
+    Malformed,
+}
+
+fn resolve_redirect(
+    dictionary: &MdxFile,
+    start: &str,
+    max_hops: usize,
+) -> Result<RedirectOutcome, MdictError> {
+    let mut current = start.to_owned();
+    let mut visited = HashSet::new();
+    for hops in 0..=max_hops {
+        if !visited.insert(current.clone()) {
+            return Ok(RedirectOutcome::Cycle);
+        }
+        let Some(entry) = dictionary.lookup(&current)? else {
+            return Ok(RedirectOutcome::Missing);
+        };
+        let text = entry.text().trim();
+        let Some(target) = text.strip_prefix("@@@LINK=") else {
+            return Ok(RedirectOutcome::Resolved);
+        };
+        let target = target.trim();
+        if target.is_empty() {
+            return Ok(RedirectOutcome::Malformed);
+        }
+        if hops == max_hops {
+            return Ok(RedirectOutcome::DepthExceeded);
+        }
+        current = target.to_owned();
+    }
+    Ok(RedirectOutcome::DepthExceeded)
+}
+
 fn synthetic_checks(scratch: &PathBuf) -> Result<(), Box<dyn Error>> {
     let mut builder = MdxBuilder::new();
     builder.add_entry("alpha", "A")?;
     builder.add_entry("beta", &"B".repeat(4096))?;
+    builder.add_entry("redirect-start", "@@@LINK=redirect-target")?;
+    builder.add_entry("redirect-target", "Synthetic target")?;
+    builder.add_entry("cycle-a", "@@@LINK=cycle-b")?;
+    builder.add_entry("cycle-b", "@@@LINK=cycle-a")?;
+    builder.add_entry("missing-link", "@@@LINK=absent")?;
+    builder.add_entry("malformed-link", "@@@LINK=")?;
+    for hop in 0..10 {
+        builder.add_entry(
+            &format!("chain-{hop}"),
+            &format!("@@@LINK=chain-{}", hop + 1),
+        )?;
+    }
+    builder.add_entry("chain-10", "Synthetic endpoint")?;
     let mut bytes = Vec::new();
     builder.finish(&mut bytes)?;
     let source = scratch.join("synthetic_source.mdx");
@@ -20,6 +72,17 @@ fn synthetic_checks(scratch: &PathBuf) -> Result<(), Box<dyn Error>> {
     std::fs::write(&source, &bytes)?;
     let options = OpenOptions::new().with_checksum_policy(ChecksumPolicy::Verify);
     let dictionary = MdxFile::open_with_options(&source, &options)?;
+    let redirects_correct = [
+        ("redirect-start", RedirectOutcome::Resolved),
+        ("cycle-a", RedirectOutcome::Cycle),
+        ("missing-link", RedirectOutcome::Missing),
+        ("malformed-link", RedirectOutcome::Malformed),
+        ("chain-0", RedirectOutcome::DepthExceeded),
+    ]
+    .into_iter()
+    .all(|(key, expected)| {
+        matches!(resolve_redirect(&dictionary, key, 8), Ok(actual) if actual == expected)
+    });
     let index_options = KeyIndexOptions::new().with_scratch_directory(scratch);
     let build = dictionary.build_key_index_to_path(&sidecar, &index_options, || false)?;
     File::options()
@@ -58,11 +121,16 @@ fn synthetic_checks(scratch: &PathBuf) -> Result<(), Box<dyn Error>> {
     };
     std::fs::remove_file(&limited)?;
     println!(
-        "synthetic_source_change_rejected={source_change_rejected} \
+        "synthetic_redirects_correct={redirects_correct} \
+         synthetic_source_change_rejected={source_change_rejected} \
          corrupt_record_rejected={corrupt_record_rejected} \
          record_limit_rejected={record_limit_rejected}"
     );
-    if !(source_change_rejected && corrupt_record_rejected && record_limit_rejected) {
+    if !(redirects_correct
+        && source_change_rejected
+        && corrupt_record_rejected
+        && record_limit_rejected)
+    {
         return Err("synthetic parser boundary check failed".into());
     }
     Ok(())
@@ -200,19 +268,36 @@ fn main() -> Result<(), Box<dyn Error>> {
             started.elapsed().as_secs_f64()
         );
     }
-    let mut redirect_found = false;
-    let mut redirect_target_found = false;
+    let mut redirect_outcomes = [0_usize; 5];
+    let mut redirect_sampled = 0;
     for key in dictionary.keys().take(2_000) {
         let key = key?;
         if let Some(entry) = dictionary.entry_at(key.ordinal())? {
-            if let Some(target) = entry.text().trim().strip_prefix("@@@LINK=") {
-                redirect_found = true;
-                redirect_target_found = dictionary.locate(target.trim())?.is_some();
-                break;
+            if entry.text().trim().starts_with("@@@LINK=") {
+                let outcome = resolve_redirect(&dictionary, key.key(), 8)?;
+                let slot = match outcome {
+                    RedirectOutcome::Resolved => 0,
+                    RedirectOutcome::Missing => 1,
+                    RedirectOutcome::Cycle => 2,
+                    RedirectOutcome::DepthExceeded => 3,
+                    RedirectOutcome::Malformed => 4,
+                };
+                redirect_outcomes[slot] += 1;
+                redirect_sampled += 1;
+                if redirect_sampled == 100 {
+                    break;
+                }
             }
         }
     }
-    println!("redirect_found_in_first_2000={redirect_found} target_found={redirect_target_found}");
+    println!(
+        "redirect_sampled={redirect_sampled} resolved={} missing={} cycle={} depth={} malformed={}",
+        redirect_outcomes[0],
+        redirect_outcomes[1],
+        redirect_outcomes[2],
+        redirect_outcomes[3],
+        redirect_outcomes[4]
+    );
 
     let index_options = KeyIndexOptions::new().with_scratch_directory(&scratch);
     let started = Instant::now();

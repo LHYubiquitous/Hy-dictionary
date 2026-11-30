@@ -1,6 +1,6 @@
 # Project status
 
-Updated: 2026-11-29 (Australia/Sydney). Phase 0 in progress. No Desktop MVP exists.
+Updated: 2026-12-01 (Australia/Sydney). Phase 0 in progress. No Desktop MVP exists.
 
 ## Completed
 
@@ -21,10 +21,11 @@ Updated: 2026-11-29 (Australia/Sydney). Phase 0 in progress. No Desktop MVP exis
 - Pushed cross-process index evidence as `ea3f67b` and verified the remote branch. Added original synthetic Rust boundary checks: source-length change, corrupted zlib record, and 64-byte materialization ceiling all returned their expected structured errors on Windows. Spot-checked one MDD CSS resource as UTF-8 and one image as JPEG matching its extension. Added synthetic Rust checks to the Windows/macOS CI matrix.
 - Pushed the synthetic checks as `d64414e`. [GitHub Actions run 46263650776](https://github.com/LHYubiquitous/Hy-dictionary/actions/runs/46263650776) completed successfully: Windows runner 49 s and macOS runner 28 s; both ran Python header fixtures and Rust synthetic parser boundaries. No private dictionary was sent to CI. This is synthetic macOS evidence only, not a real-dictionary or application build result.
 - Fetched the complete locked Rust probe dependency graph into ignored `.tools` and audited Cargo manifest license expressions with offline `cargo metadata` and the normal dependency tree with `cargo tree`; findings and unresolved exact-license checks are in `LICENSE_AUDIT.md`.
+- On 2026-12-01, reran local Rust synthetic checks and real-sample probe after adding bounded `@@@LINK=` resolution: synthetic success/missing/cycle/depth/malformed outcomes passed; 100 early-file real-sample redirects all resolved within eight hops. No dictionary text or redirect targets were logged. Five-hour Codex usage was 0% used at session start.
 
 ## Open gates and blockers
 
-- Python and Rust comparators have exercised the real MDX/MDD pair on Windows. Redirect cycles, source-change cache invalidation, malformed blocks and complete security limits remain open. Flutter SDK is absent; no production core is selected.
+- Python and Rust comparators have exercised the real MDX/MDD pair on Windows. Redirect cycle/depth behavior is covered only by original synthetic entries; corpus-wide redirects, deeper malformed blocks and complete security limits remain open. Flutter SDK is absent; no production core is selected.
 - The user confirmed no real macOS test machine is currently available. Local macOS real-dictionary and framework tests remain `NOT_RUN`; the dual-platform gate remains open. The successful macOS CI run covers synthetic parser checks only.
 - SSH fetch failed with `Permission denied (publickey)`; `gh auth status` reported an invalid GitHub token. HTTPS fetch and push succeeded with elevated filesystem/network access. No PR has been opened.
 - The default sandbox rejected `.git/FETCH_HEAD` writes; approved elevated Git commands completed fetch, branch creation, staging, commit and push.
@@ -35,7 +36,7 @@ Updated: 2026-11-29 (Australia/Sydney). Phase 0 in progress. No Desktop MVP exis
 ## Next exact tasks
 
 1. Open a reviewable PR for `hy/phase0-baseline` when requested; keep the commercial sample excluded.
-2. Extend the pinned Rust parser matrix with redirect cycle/depth, more hostile blocks, broader resource MIME and external RSS. Repeat the real-sample matrix on macOS when a machine is available.
+2. Extend the pinned Rust parser matrix with more hostile blocks, broader resource MIME and external RSS; audit redirects beyond the first 100 selected records. Repeat the real-sample matrix on macOS when a machine is available.
 3. Run a Windows framework smoke build with a versioned toolchain. Keep macOS framework verification `NOT_RUN` until a Mac is available; defer the stack decision in `DECISIONS.md`.
 4. Implement and validate a secure raw-entry renderer prototype, then translation provider prototype.
 
