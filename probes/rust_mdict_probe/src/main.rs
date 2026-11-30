@@ -179,6 +179,80 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     let options = OpenOptions::new().with_checksum_policy(ChecksumPolicy::Verify);
+    if mode == "resource-audit" {
+        let started = Instant::now();
+        let resources = MddFile::open_with_options(&mdd, &options)?;
+        let mut css = 0_usize;
+        let mut css_utf8 = 0_usize;
+        let mut images = 0_usize;
+        let mut image_magic_match = 0_usize;
+        let mut image_magic_mismatch = 0_usize;
+        let mut image_mismatch_svg = 0_usize;
+        let mut image_mismatch_raster = 0_usize;
+        let mut audio = 0_usize;
+        let mut other = 0_usize;
+        let mut read_errors = 0_usize;
+        let mut total_bytes = 0_usize;
+        let mut max_bytes = 0_usize;
+        for key in resources.keys() {
+            let key = key?;
+            let lower = key.key().to_ascii_lowercase();
+            let record = match resources.lookup(key.key()) {
+                Ok(Some(record)) => record,
+                Ok(None) | Err(_) => {
+                    read_errors += 1;
+                    continue;
+                }
+            };
+            let bytes = record.bytes();
+            total_bytes += bytes.len();
+            max_bytes = max_bytes.max(bytes.len());
+            if lower.ends_with(".css") {
+                css += 1;
+                css_utf8 += usize::from(std::str::from_utf8(bytes).is_ok());
+            } else if [".png", ".jpg", ".jpeg", ".gif", ".svg"]
+                .iter()
+                .any(|ext| lower.ends_with(ext))
+            {
+                images += 1;
+                let signature = image_signature(bytes);
+                let matches = match signature {
+                    "png" => lower.ends_with(".png"),
+                    "jpeg" => lower.ends_with(".jpg") || lower.ends_with(".jpeg"),
+                    "gif" => lower.ends_with(".gif"),
+                    "svg" => lower.ends_with(".svg"),
+                    _ => false,
+                };
+                if matches {
+                    image_magic_match += 1;
+                } else {
+                    image_magic_mismatch += 1;
+                    if lower.ends_with(".svg") {
+                        image_mismatch_svg += 1;
+                    } else {
+                        image_mismatch_raster += 1;
+                    }
+                }
+            } else if [".mp3", ".wav", ".ogg", ".m4a"]
+                .iter()
+                .any(|ext| lower.ends_with(ext))
+            {
+                audio += 1;
+            } else {
+                other += 1;
+            }
+        }
+        println!(
+            "mdd_resources={} css={css} css_utf8={css_utf8} images={images} \
+             image_magic_match={image_magic_match} image_magic_mismatch={image_magic_mismatch} \
+             image_mismatch_svg={image_mismatch_svg} image_mismatch_raster={image_mismatch_raster} \
+             audio={audio} other={other} read_errors={read_errors} \
+             total_bytes={total_bytes} max_bytes={max_bytes} seconds={:.3}",
+            resources.len(),
+            started.elapsed().as_secs_f64()
+        );
+        return Ok(());
+    }
     let started = Instant::now();
     let dictionary = MdxFile::open_with_options(&mdx, &options)?;
     println!(
