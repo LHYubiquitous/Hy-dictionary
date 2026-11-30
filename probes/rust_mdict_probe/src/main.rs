@@ -299,6 +299,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut missing_direct = 0_usize;
         let mut missing_later = 0_usize;
         let mut missing_duplicate_source = 0_usize;
+        let mut missing_lowercase_found = 0_usize;
+        let mut missing_uppercase_found = 0_usize;
         let mut outcomes = [0_usize; 5];
         let started = Instant::now();
         for (position, key) in dictionary.keys().enumerate() {
@@ -326,6 +328,12 @@ fn main() -> Result<(), Box<dyn Error>> {
                                     missing_later += 1;
                                 } else {
                                     missing_direct += 1;
+                                    missing_lowercase_found += usize::from(
+                                        dictionary.lookup(&target.to_lowercase())?.is_some(),
+                                    );
+                                    missing_uppercase_found += usize::from(
+                                        dictionary.lookup(&target.to_uppercase())?.is_some(),
+                                    );
                                 }
                                 if dictionary
                                     .locate(key.key())?
@@ -355,7 +363,9 @@ fn main() -> Result<(), Box<dyn Error>> {
              record_errors={record_errors} lookup_errors={lookup_errors} \
              resolved={} missing={} cycle={} depth={} malformed={} \
              missing_direct={missing_direct} missing_later={missing_later} \
-             missing_duplicate_source={missing_duplicate_source} seconds={:.3}",
+             missing_duplicate_source={missing_duplicate_source} \
+             missing_lowercase_found={missing_lowercase_found} \
+             missing_uppercase_found={missing_uppercase_found} seconds={:.3}",
             outcomes[0],
             outcomes[1],
             outcomes[2],
