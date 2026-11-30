@@ -16,9 +16,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Run synthetic header, adapter, and translation boundary tests
+      - name: Run synthetic Python boundary tests
         working-directory: probes
-        run: python -m unittest -v test_mdict_header.py test_entry_adapter.py test_translation_provider.py
+        run: python -m unittest -v test_mdict_header.py test_entry_adapter.py test_translation_provider.py test_resource_policy.py
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.97.1 --profile minimal
       - name: Run synthetic parser boundaries
