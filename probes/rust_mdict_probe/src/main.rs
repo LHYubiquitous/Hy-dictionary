@@ -1,6 +1,6 @@
 use mdictlib::{
-    ChecksumPolicy, Error as MdictError, KeyIndexOptions, KeyIndexRejection, Limits, MddFile,
-    MdxBuilder, MdxFile, OpenOptions,
+    ChecksumPolicy, Error as MdictError, KeyIndexOptions, KeyIndexRejection, Limits, MddBuilder,
+    MddFile, MdxBuilder, MdxFile, OpenOptions,
 };
 use std::collections::HashSet;
 use std::error::Error;
@@ -120,16 +120,60 @@ fn synthetic_checks(scratch: &PathBuf) -> Result<(), Box<dyn Error>> {
         Err(error) => matches!(error, MdictError::LimitExceeded { .. }),
     };
     std::fs::remove_file(&limited)?;
+
+    let mut mdd_builder = MddBuilder::new();
+    mdd_builder.add_resource("/style.css", b"body { color: black; }")?;
+    mdd_builder.add_resource("/image.png", b"\x89PNG\r\n\x1a\noriginal-fixture")?;
+    mdd_builder.add_resource("/large.bin", &[7_u8; 4096])?;
+    let mut mdd_bytes = Vec::new();
+    mdd_builder.finish(&mut mdd_bytes)?;
+    let mdd_source = scratch.join("synthetic_resources.mdd");
+    std::fs::write(&mdd_source, &mdd_bytes)?;
+    let resources = MddFile::open_with_options(&mdd_source, &options)?;
+    let resource_lookup_correct = resources
+        .lookup("/style.css")?
+        .is_some_and(|record| record.bytes() == b"body { color: black; }")
+        && resources.lookup("/missing.css")?.is_none();
+    drop(resources);
+    std::fs::remove_file(&mdd_source)?;
+
+    let mdd_last = mdd_bytes.len() - 1;
+    mdd_bytes[mdd_last] ^= 1;
+    let mdd_corrupt = scratch.join("synthetic_corrupt_resource.mdd");
+    std::fs::write(&mdd_corrupt, &mdd_bytes)?;
+    let corrupt_resource_rejected = match MddFile::open_with_options(&mdd_corrupt, &options) {
+        Ok(file) => matches!(file.lookup("/large.bin"), Err(MdictError::InvalidData(_))),
+        Err(error) => matches!(error, MdictError::InvalidData(_)),
+    };
+    std::fs::remove_file(&mdd_corrupt)?;
+
+    mdd_bytes[mdd_last] ^= 1;
+    let mdd_limited = scratch.join("synthetic_limited_resource.mdd");
+    std::fs::write(&mdd_limited, &mdd_bytes)?;
+    let resource_limit_rejected = match MddFile::open_with_options(&mdd_limited, &limited_options) {
+        Ok(file) => matches!(
+            file.lookup("/large.bin"),
+            Err(MdictError::LimitExceeded { .. })
+        ),
+        Err(error) => matches!(error, MdictError::LimitExceeded { .. }),
+    };
+    std::fs::remove_file(&mdd_limited)?;
     println!(
         "synthetic_redirects_correct={redirects_correct} \
          synthetic_source_change_rejected={source_change_rejected} \
          corrupt_record_rejected={corrupt_record_rejected} \
-         record_limit_rejected={record_limit_rejected}"
+         record_limit_rejected={record_limit_rejected} \
+         resource_lookup_correct={resource_lookup_correct} \
+         corrupt_resource_rejected={corrupt_resource_rejected} \
+         resource_limit_rejected={resource_limit_rejected}"
     );
     if !(redirects_correct
         && source_change_rejected
         && corrupt_record_rejected
-        && record_limit_rejected)
+        && record_limit_rejected
+        && resource_lookup_correct
+        && corrupt_resource_rejected
+        && resource_limit_rejected)
     {
         return Err("synthetic parser boundary check failed".into());
     }
