@@ -3,7 +3,9 @@
 //! `raw` is the unmodified dictionary source text for an entry; it is never
 //! interpreted here. Callers must treat it as untrusted.
 
-use mdictlib::{ChecksumPolicy, Error as MdictError, MdxFile, OpenOptions};
+use mdictlib::{
+    ChecksumPolicy, Error as MdictError, KeyIndex, KeyIndexOptions, KeyMatches, MdxFile, OpenOptions,
+};
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -60,15 +62,86 @@ impl From<MdictError> for LookupError {
 
 pub struct Dictionary {
     mdx: MdxFile,
+    index: Option<KeyIndex>,
+}
+
+/// How a persistent key index was obtained when opening.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IndexState {
+    /// An existing sidecar matched the source and was reused (no rebuild).
+    Reused,
+    /// A new sidecar was built; `reason` is why the old one was not used.
+    Rebuilt { reason: String },
+}
+
+fn sidecar_path(index_dir: &Path, mdx: &Path) -> std::path::PathBuf {
+    // FNV-1a of the MDX path: stable across Rust versions and runs.
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in mdx.to_string_lossy().as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    index_dir.join(format!("{hash:016x}.aaidx"))
 }
 
 impl Dictionary {
-    /// Opens an MDX with checksum verification.
+    /// Opens an MDX with checksum verification, no persistent index.
     pub fn open(path: &Path) -> Result<Self, LookupError> {
         let options = OpenOptions::new().with_checksum_policy(ChecksumPolicy::Verify);
         Ok(Self {
             mdx: MdxFile::open_with_options(path, &options)?,
+            index: None,
         })
+    }
+
+    /// Opens an MDX and a persistent key index stored in `index_dir`. The
+    /// sidecar is bound to the source's identity (length etc.); if it is
+    /// missing, stale or damaged it is rebuilt atomically (temp file, rename).
+    /// Any index failure beyond rebuild falls back to unindexed lookup.
+    pub fn open_indexed(path: &Path, index_dir: &Path) -> Result<(Self, IndexState), LookupError> {
+        let mut dict = Self::open(path)?;
+        std::fs::create_dir_all(index_dir).map_err(|e| LookupError::Dictionary(e.to_string()))?;
+        let sidecar = sidecar_path(index_dir, path);
+        let index_options = KeyIndexOptions::new().with_scratch_directory(index_dir);
+        let identity = dict.mdx.key_index_source_identity()?;
+        let reason = match dict.mdx.open_key_index(&sidecar, &identity, &index_options) {
+            Ok(index) => {
+                dict.index = Some(index);
+                return Ok((dict, IndexState::Reused));
+            }
+            Err(e) => e.to_string(),
+        };
+        let tmp = sidecar.with_extension("aaidx.tmp");
+        let build = dict.mdx.build_key_index_to_path(&tmp, &index_options, || false)?;
+        std::fs::rename(&tmp, &sidecar).map_err(|e| LookupError::Dictionary(e.to_string()))?;
+        dict.index = Some(
+            dict.mdx
+                .open_key_index(&sidecar, &build.source_identity(), &index_options)?,
+        );
+        Ok((dict, IndexState::Rebuilt { reason }))
+    }
+
+    pub fn has_persistent_index(&self) -> bool {
+        self.index.is_some()
+    }
+
+    fn locate(&self, query: &str) -> Result<Option<KeyMatches>, MdictError> {
+        match &self.index {
+            Some(index) => self.mdx.locate_with_key_index(index, query),
+            None => self.mdx.locate(query),
+        }
+    }
+
+    fn first_entry_text(&self, query: &str) -> Result<Option<String>, MdictError> {
+        let Some(matches) = self.locate(query)? else {
+            return Ok(None);
+        };
+        for ordinal in matches.iter() {
+            if let Some(entry) = self.mdx.entry_at(ordinal)? {
+                return Ok(Some(entry.text().to_owned()));
+            }
+        }
+        Ok(None)
     }
 
     pub fn entry_count(&self) -> u64 {
@@ -85,7 +158,7 @@ impl Dictionary {
         if query.chars().count() > MAX_QUERY_CHARS {
             return Err(LookupError::QueryTooLong);
         }
-        let Some(matches) = self.mdx.locate(query)? else {
+        let Some(matches) = self.locate(query)? else {
             return Ok(Vec::new());
         };
         let mut hits = Vec::new();
@@ -121,10 +194,9 @@ impl Dictionary {
             if !visited.insert(target.clone()) {
                 return Ok(miss(RedirectStatus::Cycle));
             }
-            let Some(entry) = self.mdx.lookup(&target)? else {
+            let Some(text) = self.first_entry_text(&target)? else {
                 return Ok(miss(RedirectStatus::Missing));
             };
-            let text = entry.text().to_owned();
             match link_target(&text) {
                 None => {
                     return Ok(Hit {
@@ -201,6 +273,62 @@ mod tests {
         assert_eq!(d.lookup("gone").unwrap()[0].redirect, RedirectStatus::Missing);
         assert_eq!(d.lookup("bad").unwrap()[0].redirect, RedirectStatus::Malformed);
         assert_eq!(d.lookup("c0").unwrap()[0].redirect, RedirectStatus::DepthExceeded);
+    }
+
+    fn write_mdx(path: &Path, extra: usize) {
+        let mut b = MdxBuilder::new();
+        b.add_entry("alpha", "A").unwrap();
+        b.add_entry("go", "@@@LINK=went").unwrap();
+        b.add_entry("went", "past of go").unwrap();
+        for i in 0..extra {
+            b.add_entry(&format!("extra{i:04}"), &"x".repeat(50)).unwrap();
+        }
+        let mut v = Vec::new();
+        b.finish(&mut v).unwrap();
+        std::fs::write(path, v).unwrap();
+    }
+
+    #[test]
+    fn persistent_index_cold_warm_stale_and_damaged() {
+        let dir = std::env::temp_dir().join(format!("hy-core-idx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mdx = dir.join("d.mdx");
+        let idx = dir.join("idx");
+        write_mdx(&mdx, 0);
+
+        let (cold, state) = Dictionary::open_indexed(&mdx, &idx).unwrap();
+        assert!(matches!(state, IndexState::Rebuilt { .. }));
+        assert!(cold.has_persistent_index());
+        let plain = Dictionary::open(&mdx).unwrap();
+        for q in ["alpha", "go", "went", "nothing"] {
+            assert_eq!(cold.lookup(q).unwrap(), plain.lookup(q).unwrap(), "{q}");
+        }
+        drop(cold);
+
+        let (warm, state) = Dictionary::open_indexed(&mdx, &idx).unwrap();
+        assert_eq!(state, IndexState::Reused);
+        assert_eq!(warm.lookup("go").unwrap()[0].headword, "went");
+        drop(warm);
+
+        // Source replaced by a different file at the same path: index is stale.
+        write_mdx(&mdx, 40);
+        let (changed, state) = Dictionary::open_indexed(&mdx, &idx).unwrap();
+        assert!(matches!(state, IndexState::Rebuilt { .. }), "{state:?}");
+        assert_eq!(changed.lookup("extra0007").unwrap().len(), 1);
+        drop(changed);
+
+        // Damaged sidecar is rebuilt rather than trusted.
+        let sidecar = std::fs::read_dir(&idx)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|e| e == "aaidx"))
+            .unwrap();
+        std::fs::write(&sidecar, b"garbage").unwrap();
+        let (fixed, state) = Dictionary::open_indexed(&mdx, &idx).unwrap();
+        assert!(matches!(state, IndexState::Rebuilt { .. }), "{state:?}");
+        assert_eq!(fixed.lookup("extra0007").unwrap().len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -9,6 +9,7 @@ use tauri::Manager;
 struct Inner {
     catalog: Catalog,
     catalog_path: PathBuf,
+    index_dir: PathBuf,
     open: HashMap<u32, Result<Dictionary, String>>,
 }
 
@@ -80,6 +81,18 @@ fn sources_dto(inner: &Inner) -> Vec<SourceDto> {
         .collect()
 }
 
+/// Opens a source with its persistent index; logs only state and timing.
+fn open_source(index_dir: &std::path::Path, mdx: &std::path::Path) -> Result<Dictionary, String> {
+    let started = std::time::Instant::now();
+    match Dictionary::open_indexed(mdx, index_dir) {
+        Ok((d, state)) => {
+            eprintln!("index {:?} open_seconds={:.3}", state, started.elapsed().as_secs_f64());
+            Ok(d)
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 fn describe(e: &ImportError) -> String {
     e.to_string()
 }
@@ -88,7 +101,8 @@ fn import_path(inner: &mut Inner, path: PathBuf) -> Result<(), String> {
     let source = catalog::inspect(&path).map_err(|e| describe(&e))?;
     let mdx = source.mdx.clone();
     let id = inner.catalog.add(source).map_err(|e| describe(&e))?;
-    inner.open.insert(id, Dictionary::open(&mdx).map_err(|e| e.to_string()));
+    let opened = open_source(&inner.index_dir, &mdx);
+    inner.open.insert(id, opened);
     inner.catalog.save(&inner.catalog_path)
 }
 
@@ -133,18 +147,19 @@ fn search(query: String, state: tauri::State<AppState>) -> Result<SearchResponse
     Ok(SearchResponse { hits, source_errors })
 }
 
-fn build_state(catalog_path: PathBuf) -> AppState {
+fn build_state(catalog_path: PathBuf, index_dir: PathBuf) -> AppState {
     let (catalog, load_error) = match Catalog::load(&catalog_path) {
         Ok(c) => (c, None),
         Err(e) => (Catalog::default(), Some(e)),
     };
     let mut open = HashMap::new();
     for s in catalog.sources() {
-        open.insert(s.id, Dictionary::open(&s.mdx).map_err(|e| e.to_string()));
+        open.insert(s.id, open_source(&index_dir, &s.mdx));
     }
     let mut inner = Inner {
         catalog,
         catalog_path,
+        index_dir,
         open,
     };
     if let Some(e) = load_error {
@@ -168,7 +183,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
-            app.manage(build_state(dir.join("catalog.json")));
+            app.manage(build_state(dir.join("catalog.json"), dir.join("indexes")));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
