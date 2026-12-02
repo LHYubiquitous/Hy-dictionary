@@ -11,5 +11,9 @@ header { display: flex; gap: 8px; padding: 12px; position: sticky; top: 0; backg
 .source-ctrl { display: inline-flex; align-items: center; gap: 4px; }
 .source-ctrl input[type="number"] { width: 52px; }
 .hit { margin: 12px; padding: 10px; border: 1px solid #8884; border-radius: 6px; }
-.hit h2 { margin: 0 0 6px; font-size: 15px; }
+.hit-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+.hit h2 { margin: 0; font-size: 15px; }
+.hit-toggle { font-size: 12px; padding: 2px 8px; }
+.entry-frame { width: 100%; border: 0; min-height: 80px; display: block; }
 .hit pre { white-space: pre-wrap; word-break: break-word; margin: 0; font: 12px ui-monospace, monospace; max-height: 60vh; overflow: auto; }
+.hidden { display: none; }

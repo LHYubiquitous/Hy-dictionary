@@ -12,6 +12,8 @@ use std::path::Path;
 
 pub mod catalog;
 pub mod language;
+pub mod resources;
+pub mod sanitize;
 
 const LINK_PREFIX: &str = "@@@LINK=";
 const MAX_REDIRECT_HOPS: usize = 8;

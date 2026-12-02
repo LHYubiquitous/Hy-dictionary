@@ -1,9 +1,12 @@
 use hy_core::catalog::{self, Catalog, ImportError, SourceControls};
+use hy_core::resources::ResourceStore;
+use hy_core::sanitize::sanitize_entry_html;
 use hy_core::{Dictionary, Hit, LookupError, MatchKind, RedirectStatus};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use tauri::http::{Response, StatusCode};
 use tauri::Manager;
 
 struct Inner {
@@ -11,6 +14,7 @@ struct Inner {
     catalog_path: PathBuf,
     index_dir: PathBuf,
     open: HashMap<u32, Result<Dictionary, String>>,
+    resources: HashMap<u32, ResourceStore>,
 }
 
 struct AppState(Mutex<Inner>);
@@ -21,6 +25,7 @@ struct HitDto {
     source_name: String,
     headword: String,
     raw: String,
+    rendered_html: String,
     redirect: &'static str,
     redirected_from: Option<String>,
     match_kind: &'static str,
@@ -65,6 +70,7 @@ fn to_dto(source_id: u32, source_name: &str, hit: Hit) -> (u8, HitDto) {
         MatchKind::Inflection { lemma } => ("inflection", Some(lemma)),
         MatchKind::PhraseFallback { matched } => ("phrase_fallback", Some(matched)),
     };
+    let rendered_html = sanitize_entry_html(&hit.raw, source_id);
     (
         rank,
         HitDto {
@@ -72,6 +78,7 @@ fn to_dto(source_id: u32, source_name: &str, hit: Hit) -> (u8, HitDto) {
             source_name: source_name.to_owned(),
             headword: hit.headword,
             raw: hit.raw,
+            rendered_html,
             redirect,
             redirected_from,
             match_kind,
@@ -123,9 +130,15 @@ fn describe(e: &ImportError) -> String {
 fn import_path(inner: &mut Inner, path: PathBuf) -> Result<(), String> {
     let source = catalog::inspect(&path).map_err(|e| describe(&e))?;
     let mdx = source.mdx.clone();
+    let mdd = source.mdd.clone();
     let id = inner.catalog.add(source).map_err(|e| describe(&e))?;
     let opened = open_source(&inner.index_dir, &mdx);
     inner.open.insert(id, opened);
+    if let Some(mdd_path) = mdd {
+        if let Ok(store) = ResourceStore::open(&mdd_path) {
+            inner.resources.insert(id, store);
+        }
+    }
     inner.catalog.save(&inner.catalog_path)
 }
 
@@ -147,6 +160,7 @@ fn remove_source(id: u32, state: tauri::State<AppState>) -> Result<Vec<SourceDto
     let mut inner = lock(&state)?;
     inner.catalog.remove(id);
     inner.open.remove(&id);
+    inner.resources.remove(&id);
     inner.catalog.save(&inner.catalog_path)?;
     Ok(sources_dto(&inner))
 }
@@ -231,14 +245,21 @@ fn build_state(catalog_path: PathBuf, index_dir: PathBuf) -> AppState {
         Err(e) => (Catalog::default(), Some(e)),
     };
     let mut open = HashMap::new();
+    let mut resources = HashMap::new();
     for s in catalog.sources() {
         open.insert(s.id, open_source(&index_dir, &s.mdx));
+        if let Some(mdd_path) = &s.mdd {
+            if let Ok(store) = ResourceStore::open(mdd_path) {
+                resources.insert(s.id, store);
+            }
+        }
     }
     let mut inner = Inner {
         catalog,
         catalog_path,
         index_dir,
         open,
+        resources,
     };
     if let Some(e) = load_error {
         // Do not overwrite an unreadable catalog; keep it untouched on disk.
@@ -255,10 +276,41 @@ fn build_state(catalog_path: PathBuf, index_dir: PathBuf) -> AppState {
     AppState(Mutex::new(inner))
 }
 
+fn serve_resource(state: &AppState, path: &str) -> Response<Vec<u8>> {
+    let reply = |status: StatusCode, mime: &str, body: Vec<u8>| {
+        Response::builder()
+            .status(status)
+            .header("Content-Type", mime)
+            .body(body)
+            .unwrap_or_else(|_| Response::new(Vec::new()))
+    };
+    let trimmed = path.trim_start_matches('/');
+    let Some((id_str, key)) = trimmed.split_once('/') else {
+        return reply(StatusCode::BAD_REQUEST, "text/plain", b"bad resource path".to_vec());
+    };
+    let Ok(source_id) = id_str.parse::<u32>() else {
+        return reply(StatusCode::BAD_REQUEST, "text/plain", b"bad source id".to_vec());
+    };
+    let Ok(guard) = state.0.lock() else {
+        return reply(StatusCode::INTERNAL_SERVER_ERROR, "text/plain", b"state poisoned".to_vec());
+    };
+    let Some(store) = guard.resources.get(&source_id) else {
+        return reply(StatusCode::NOT_FOUND, "text/plain", b"no resource store".to_vec());
+    };
+    match store.get(key) {
+        Some(payload) => reply(StatusCode::OK, payload.mime, payload.bytes),
+        None => reply(StatusCode::NOT_FOUND, "text/plain", b"resource blocked or missing".to_vec()),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .register_uri_scheme_protocol("hyres", |ctx, req| {
+            let state = ctx.app_handle().state::<AppState>();
+            serve_resource(&state, req.uri().path())
+        })
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             app.manage(build_state(dir.join("catalog.json"), dir.join("indexes")));
@@ -313,6 +365,7 @@ mod tests {
             catalog_path: PathBuf::from("unused.json"),
             index_dir: PathBuf::from("unused"),
             open,
+            resources: HashMap::new(),
         };
         let res = execute_search(&inner, "run");
         assert!(res.hits.is_empty());

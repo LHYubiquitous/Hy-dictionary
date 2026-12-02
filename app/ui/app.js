@@ -115,6 +115,9 @@ async function runSearch() {
     for (const hit of res.hits) {
       const box = document.createElement('section');
       box.className = 'hit';
+
+      const head = document.createElement('div');
+      head.className = 'hit-head';
       const h = document.createElement('h2');
       let title = `${hit.headword} — ${hit.source_name}`;
       if (hit.match_kind === 'inflection') title += ` [inflection → ${hit.matched_via}]`;
@@ -122,9 +125,51 @@ async function runSearch() {
       if (hit.redirect === 'followed') title += ` (from ${hit.redirected_from})`;
       else if (hit.redirect !== 'none') title += ` [redirect: ${hit.redirect}]`;
       h.textContent = title;
+
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.className = 'hit-toggle';
+      toggle.textContent = 'Raw';
+      head.append(h, toggle);
+
+      const frame = document.createElement('iframe');
+      frame.className = 'entry-frame';
+      frame.sandbox = 'allow-same-origin';
+      frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:4px 0;font-family:-apple-system,system-ui,sans-serif;line-height:1.45;color:CanvasText;background:transparent;}img{max-width:100%;height:auto;}</style></head><body>${hit.rendered_html}</body></html>`;
+      frame.addEventListener('load', () => {
+        try {
+          const doc = frame.contentDocument;
+          if (!doc) return;
+          frame.style.height = `${Math.max(80, doc.documentElement.scrollHeight + 12)}px`;
+          doc.addEventListener('click', (ev) => {
+            const a = ev.target.closest('a');
+            if (!a) return;
+            ev.preventDefault();
+            if (a.dataset.entryLink) {
+              q.value = a.dataset.entryLink;
+              runSearch();
+              window.scrollTo(0, 0);
+            } else if (a.dataset.externalLink) {
+              status.textContent = `Blocked external link: ${a.dataset.externalLink}`;
+            } else if (a.dataset.soundLink) {
+              status.textContent = `Audio link: ${a.dataset.soundLink}`;
+            }
+          });
+        } catch (_) {}
+      });
+
       const pre = document.createElement('pre');
+      pre.className = 'hidden';
       pre.textContent = hit.raw;
-      box.append(h, pre);
+
+      toggle.addEventListener('click', () => {
+        const showRaw = pre.classList.contains('hidden');
+        pre.classList.toggle('hidden', !showRaw);
+        frame.classList.toggle('hidden', showRaw);
+        toggle.textContent = showRaw ? 'Rendered' : 'Raw';
+      });
+
+      box.append(head, frame, pre);
       results.append(box);
     }
   } catch (e) {
