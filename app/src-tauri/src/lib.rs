@@ -149,9 +149,34 @@ fn list_sources(state: tauri::State<AppState>) -> Result<Vec<SourceDto>, String>
 }
 
 #[tauri::command]
-fn import_dictionary(path: String, state: tauri::State<AppState>) -> Result<Vec<SourceDto>, String> {
+async fn import_dictionary(
+    path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<SourceDto>, String> {
+    let index_dir = {
+        let inner = lock(&state)?;
+        inner.index_dir.clone()
+    };
+    let mdx_input = PathBuf::from(path);
+    let (source, opened, store) = tauri::async_runtime::spawn_blocking(move || {
+        let source = catalog::inspect(&mdx_input).map_err(|e| describe(&e))?;
+        let opened = open_source(&index_dir, &source.mdx);
+        let store = source
+            .mdd
+            .as_ref()
+            .and_then(|p| ResourceStore::open(p).ok());
+        Ok::<_, String>((source, opened, store))
+    })
+    .await
+    .map_err(|e| format!("import task failed: {e}"))??;
+
     let mut inner = lock(&state)?;
-    import_path(&mut inner, PathBuf::from(path))?;
+    let id = inner.catalog.add(source).map_err(|e| describe(&e))?;
+    inner.open.insert(id, opened);
+    if let Some(s) = store {
+        inner.resources.insert(id, s);
+    }
+    inner.catalog.save(&inner.catalog_path)?;
     Ok(sources_dto(&inner))
 }
 
