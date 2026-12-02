@@ -150,7 +150,9 @@ fn find_local_argos(app_data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
 
 fn run_local_argos(py: &Path, root: &Path, text: &str) -> Result<TranslationResult, ()> {
     let script = r#"
-import json, sys, argostranslate.translate
+import json, sys, types
+sys.modules.setdefault("stanza", types.ModuleType("stanza"))
+import argostranslate.translate
 text = sys.stdin.read()
 out = argostranslate.translate.translate(text, "en", "zh")
 print(json.dumps({"translation": out}, ensure_ascii=True))
