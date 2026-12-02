@@ -1,4 +1,4 @@
-use hy_core::catalog::{self, Catalog, ImportError};
+use hy_core::catalog::{self, Catalog, ImportError, SourceControls};
 use hy_core::{Dictionary, Hit, LookupError, MatchKind, RedirectStatus};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -30,6 +30,8 @@ struct HitDto {
 #[derive(Serialize)]
 struct SearchResponse {
     hits: Vec<HitDto>,
+    /// Hits retrieved from sources whose display is disabled.
+    hidden_hits: usize,
     /// Sources that failed; one broken source never hides another's results.
     source_errors: Vec<String>,
 }
@@ -42,6 +44,10 @@ struct SourceDto {
     has_mdd: bool,
     resource_count: Option<u64>,
     error: Option<String>,
+    retrieve_enabled: bool,
+    display_enabled: bool,
+    priority: i32,
+    top_n: Option<usize>,
 }
 
 fn to_dto(source_id: u32, source_name: &str, hit: Hit) -> (u8, HitDto) {
@@ -81,8 +87,8 @@ fn lock<'a>(state: &'a tauri::State<AppState>) -> Result<std::sync::MutexGuard<'
 fn sources_dto(inner: &Inner) -> Vec<SourceDto> {
     inner
         .catalog
-        .sources()
-        .iter()
+        .ordered_sources()
+        .into_iter()
         .map(|s| SourceDto {
             id: s.id,
             name: s.name.clone(),
@@ -90,6 +96,10 @@ fn sources_dto(inner: &Inner) -> Vec<SourceDto> {
             has_mdd: s.mdd.is_some(),
             resource_count: s.resource_count,
             error: inner.open.get(&s.id).and_then(|r| r.as_ref().err().cloned()),
+            retrieve_enabled: s.controls.retrieve_enabled,
+            display_enabled: s.controls.display_enabled,
+            priority: s.controls.priority,
+            top_n: s.controls.top_n,
         })
         .collect()
 }
@@ -142,19 +152,57 @@ fn remove_source(id: u32, state: tauri::State<AppState>) -> Result<Vec<SourceDto
 }
 
 #[tauri::command]
-fn search(query: String, state: tauri::State<AppState>) -> Result<SearchResponse, String> {
-    let inner = lock(&state)?;
-    let mut ranked: Vec<(u8, HitDto)> = Vec::new();
+fn update_source_controls(
+    id: u32,
+    retrieve_enabled: bool,
+    display_enabled: bool,
+    priority: i32,
+    top_n: Option<usize>,
+    state: tauri::State<AppState>,
+) -> Result<Vec<SourceDto>, String> {
+    let mut inner = lock(&state)?;
+    let controls = SourceControls {
+        retrieve_enabled,
+        display_enabled,
+        priority,
+        top_n,
+    };
+    if !inner.catalog.update_controls(id, controls) {
+        return Err(format!("unknown source id {id}"));
+    }
+    inner.catalog.save(&inner.catalog_path)?;
+    Ok(sources_dto(&inner))
+}
+
+fn execute_search(inner: &Inner, query: &str) -> SearchResponse {
+    let mut ranked: Vec<((u8, i32, u32), HitDto)> = Vec::new();
+    let mut hidden_hits = 0usize;
     let mut source_errors = Vec::new();
-    for s in inner.catalog.sources() {
+    for s in inner.catalog.ordered_sources() {
+        if !s.controls.retrieve_enabled {
+            continue;
+        }
         match inner.open.get(&s.id) {
-            Some(Ok(d)) => match d.lookup(&query) {
-                Ok(found) => ranked.extend(found.into_iter().map(|h| to_dto(s.id, &s.name, h))),
+            Some(Ok(d)) => match d.lookup(query) {
+                Ok(mut found) => {
+                    if let Some(limit) = s.controls.top_n {
+                        found.truncate(limit);
+                    }
+                    if !s.controls.display_enabled {
+                        hidden_hits += found.len();
+                        continue;
+                    }
+                    for h in found {
+                        let (rank, dto) = to_dto(s.id, &s.name, h);
+                        ranked.push(((rank, s.controls.priority, s.id), dto));
+                    }
+                }
                 Err(LookupError::EmptyQuery) => {
-                    return Ok(SearchResponse {
+                    return SearchResponse {
                         hits: Vec::new(),
+                        hidden_hits: 0,
                         source_errors,
-                    });
+                    };
                 }
                 Err(e) => source_errors.push(format!("{}: {e}", s.name)),
             },
@@ -162,9 +210,19 @@ fn search(query: String, state: tauri::State<AppState>) -> Result<SearchResponse
             None => source_errors.push(format!("{}: not opened", s.name)),
         }
     }
-    ranked.sort_by_key(|(rank, _)| *rank);
+    ranked.sort_by_key(|(key, _)| *key);
     let hits = ranked.into_iter().map(|(_, dto)| dto).collect();
-    Ok(SearchResponse { hits, source_errors })
+    SearchResponse {
+        hits,
+        hidden_hits,
+        source_errors,
+    }
+}
+
+#[tauri::command]
+fn search(query: String, state: tauri::State<AppState>) -> Result<SearchResponse, String> {
+    let inner = lock(&state)?;
+    Ok(execute_search(&inner, &query))
 }
 
 fn build_state(catalog_path: PathBuf, index_dir: PathBuf) -> AppState {
@@ -210,8 +268,54 @@ pub fn run() {
             list_sources,
             import_dictionary,
             remove_source,
+            update_source_controls,
             search
         ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_controls_and_broken_source_isolation() {
+        // Use two synthetic sources via catalog::Source + Dictionary::open?
+        // Actually we can't construct MdxBuilder without mdictlib in app-tauri,
+        // so test with a dummy broken source and missing source in Inner!
+        let mut catalog = Catalog::default();
+        let make_src = |name: &str| catalog::Source {
+            id: 0,
+            name: name.to_owned(),
+            mdx: PathBuf::from(format!("{name}.mdx")),
+            mdd: None,
+            entry_count: 1,
+            resource_count: None,
+            controls: SourceControls::default(),
+        };
+        let id1 = catalog.add(make_src("broken")).unwrap();
+        let id2 = catalog.add(make_src("skipped")).unwrap();
+        catalog.update_controls(
+            id2,
+            SourceControls {
+                retrieve_enabled: false,
+                display_enabled: true,
+                priority: 1,
+                top_n: None,
+            },
+        );
+        let mut open = HashMap::new();
+        open.insert(id1, Err("corrupt".to_owned()));
+        open.insert(id2, Err("should not be queried".to_owned()));
+        let inner = Inner {
+            catalog,
+            catalog_path: PathBuf::from("unused.json"),
+            index_dir: PathBuf::from("unused"),
+            open,
+        };
+        let res = execute_search(&inner, "run");
+        assert!(res.hits.is_empty());
+        assert_eq!(res.source_errors, vec!["broken: corrupt".to_owned()]);
+    }
 }

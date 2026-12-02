@@ -6,6 +6,35 @@ use mdictlib::{ChecksumPolicy, MddFile, MdxFile, OpenOptions};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceControls {
+    #[serde(default = "default_true")]
+    pub retrieve_enabled: bool,
+    #[serde(default = "default_true")]
+    pub display_enabled: bool,
+    /// Lower value = higher priority (appears earlier in results).
+    #[serde(default)]
+    pub priority: i32,
+    /// Maximum hits returned from this source per query (`None` = unlimited).
+    #[serde(default)]
+    pub top_n: Option<usize>,
+}
+
+impl Default for SourceControls {
+    fn default() -> Self {
+        Self {
+            retrieve_enabled: true,
+            display_enabled: true,
+            priority: 0,
+            top_n: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
     pub id: u32,
@@ -15,6 +44,8 @@ pub struct Source {
     pub mdd: Option<PathBuf>,
     pub entry_count: u64,
     pub resource_count: Option<u64>,
+    #[serde(default)]
+    pub controls: SourceControls,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +116,7 @@ pub fn inspect(mdx: &Path) -> Result<Source, ImportError> {
         mdd: mdd_path,
         entry_count,
         resource_count,
+        controls: SourceControls::default(),
     })
 }
 
@@ -135,6 +167,8 @@ impl Catalog {
         }
         self.next_id += 1;
         source.id = self.next_id;
+        // Default priority preserves import order unless the user reorders.
+        source.controls.priority = self.next_id as i32;
         self.sources.push(source);
         Ok(self.next_id)
     }
@@ -143,6 +177,21 @@ impl Catalog {
         let before = self.sources.len();
         self.sources.retain(|s| s.id != id);
         self.sources.len() != before
+    }
+
+    /// Returns sources sorted by `(priority, id)`.
+    pub fn ordered_sources(&self) -> Vec<&Source> {
+        let mut list: Vec<&Source> = self.sources.iter().collect();
+        list.sort_by_key(|s| (s.controls.priority, s.id));
+        list
+    }
+
+    pub fn update_controls(&mut self, id: u32, controls: SourceControls) -> bool {
+        let Some(src) = self.sources.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        src.controls = controls;
+        true
     }
 }
 
@@ -217,6 +266,48 @@ mod tests {
         assert!(again.remove(id) && !again.remove(id));
         std::fs::write(&file, "{ broken").unwrap();
         assert!(Catalog::load(&file).is_err());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn controls_persist_priority_and_legacy_compat() {
+        let d = tmpdir("controls");
+        write_mdx(&d.join("a.mdx"));
+        write_mdx(&d.join("b.mdx"));
+        let file = d.join("catalog.json");
+
+        // Legacy catalog without `controls` field still loads with defaults.
+        let legacy = r#"{"next_id":1,"sources":[{"id":1,"name":"a","mdx":"a.mdx","mdd":null,"entry_count":1,"resource_count":null}]}"#;
+        std::fs::write(&file, legacy).unwrap();
+        let loaded = Catalog::load(&file).unwrap();
+        assert_eq!(loaded.sources()[0].controls, SourceControls::default());
+
+        let mut c = Catalog::default();
+        let id_a = c.add(inspect(&d.join("a.mdx")).unwrap()).unwrap();
+        let id_b = c.add(inspect(&d.join("b.mdx")).unwrap()).unwrap();
+        assert_eq!(
+            c.ordered_sources().iter().map(|s| s.id).collect::<Vec<_>>(),
+            vec![id_a, id_b]
+        );
+
+        assert!(c.update_controls(
+            id_b,
+            SourceControls {
+                retrieve_enabled: true,
+                display_enabled: false,
+                priority: -1,
+                top_n: Some(2),
+            }
+        ));
+        assert!(!c.update_controls(999, SourceControls::default()));
+        c.save(&file).unwrap();
+
+        let reloaded = Catalog::load(&file).unwrap();
+        let ordered = reloaded.ordered_sources();
+        assert_eq!(ordered[0].id, id_b);
+        assert_eq!(ordered[1].id, id_a);
+        assert!(!ordered[0].controls.display_enabled);
+        assert_eq!(ordered[0].controls.top_n, Some(2));
         std::fs::remove_dir_all(d).unwrap();
     }
 }

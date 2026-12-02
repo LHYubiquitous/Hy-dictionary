@@ -13,14 +13,71 @@ function clearResults(message) {
   status.textContent = message || '';
 }
 
+function makeControl(labelText, input) {
+  const label = document.createElement('label');
+  label.className = 'source-ctrl';
+  label.append(labelText, input);
+  return label;
+}
+
 function renderSources(list) {
   sourcesSummary.textContent = `Dictionaries (${list.length})`;
   sourcesEl.replaceChildren();
   for (const s of list) {
     const li = document.createElement('li');
-    const parts = [s.name, `${s.entry_count} entries`, s.has_mdd ? `${s.resource_count} resources` : 'no MDD'];
+    li.className = 'source-row';
+
+    const name = document.createElement('span');
+    name.className = 'source-name';
+    name.textContent = s.name;
+
+    const meta = document.createElement('span');
+    meta.className = 'source-meta';
+    const parts = [`${s.entry_count} entries`, s.has_mdd ? `${s.resource_count} resources` : 'no MDD'];
     if (s.error) parts.push(`ERROR: ${s.error}`);
-    li.textContent = parts.join(' · ') + ' ';
+    meta.textContent = parts.join(' · ');
+
+    const retrieve = document.createElement('input');
+    retrieve.type = 'checkbox';
+    retrieve.checked = s.retrieve_enabled;
+
+    const display = document.createElement('input');
+    display.type = 'checkbox';
+    display.checked = s.display_enabled;
+
+    const priority = document.createElement('input');
+    priority.type = 'number';
+    priority.value = String(s.priority);
+
+    const topN = document.createElement('input');
+    topN.type = 'number';
+    topN.min = '1';
+    topN.placeholder = 'all';
+    topN.value = s.top_n == null ? '' : String(s.top_n);
+
+    const saveControls = async () => {
+      const parsedTop = topN.value.trim() === '' ? null : Math.max(1, parseInt(topN.value, 10) || 1);
+      const parsedPrio = parseInt(priority.value, 10);
+      try {
+        const updated = await invoke('update_source_controls', {
+          id: s.id,
+          retrieveEnabled: retrieve.checked,
+          displayEnabled: display.checked,
+          priority: Number.isNaN(parsedPrio) ? 0 : parsedPrio,
+          topN: parsedTop,
+        });
+        renderSources(updated);
+        if (q.value.trim()) runSearch();
+      } catch (e) {
+        status.textContent = `Error: ${e}`;
+      }
+    };
+
+    retrieve.addEventListener('change', saveControls);
+    display.addEventListener('change', saveControls);
+    priority.addEventListener('change', saveControls);
+    topN.addEventListener('change', saveControls);
+
     const rm = document.createElement('button');
     rm.type = 'button';
     rm.textContent = 'Remove';
@@ -28,7 +85,16 @@ function renderSources(list) {
       try { renderSources(await invoke('remove_source', { id: s.id })); clearResults('Removed'); }
       catch (e) { status.textContent = `Error: ${e}`; }
     });
-    li.append(rm);
+
+    li.append(
+      name,
+      meta,
+      makeControl('Search', retrieve),
+      makeControl('Display', display),
+      makeControl('Priority', priority),
+      makeControl('Top N', topN),
+      rm,
+    );
     sourcesEl.append(li);
   }
   if (list.length === 0) status.textContent = 'No dictionary imported. Click “Import…” and choose an .mdx file.';
@@ -43,8 +109,9 @@ async function runSearch() {
     const res = await invoke('search', { query });
     if (id !== latest) return;
     results.replaceChildren();
+    const hidden = res.hidden_hits > 0 ? ` (${res.hidden_hits} hidden)` : '';
     const errs = res.source_errors.length ? ` · ${res.source_errors.join('; ')}` : '';
-    status.textContent = (res.hits.length === 0 ? 'No result' : `${res.hits.length} result(s)`) + errs;
+    status.textContent = (res.hits.length === 0 ? 'No result' : `${res.hits.length} result(s)`) + hidden + errs;
     for (const hit of res.hits) {
       const box = document.createElement('section');
       box.className = 'hit';
