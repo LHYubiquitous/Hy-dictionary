@@ -1,5 +1,5 @@
 use hy_core::catalog::{self, Catalog, ImportError};
-use hy_core::{Dictionary, Hit, LookupError, RedirectStatus};
+use hy_core::{Dictionary, Hit, LookupError, MatchKind, RedirectStatus};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -23,6 +23,8 @@ struct HitDto {
     raw: String,
     redirect: &'static str,
     redirected_from: Option<String>,
+    match_kind: &'static str,
+    matched_via: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -42,7 +44,8 @@ struct SourceDto {
     error: Option<String>,
 }
 
-fn to_dto(source_id: u32, source_name: &str, hit: Hit) -> HitDto {
+fn to_dto(source_id: u32, source_name: &str, hit: Hit) -> (u8, HitDto) {
+    let rank = hit.match_kind.rank();
     let (redirect, redirected_from) = match hit.redirect {
         RedirectStatus::None => ("none", None),
         RedirectStatus::Followed { from } => ("followed", Some(from)),
@@ -51,14 +54,24 @@ fn to_dto(source_id: u32, source_name: &str, hit: Hit) -> HitDto {
         RedirectStatus::DepthExceeded => ("depth_exceeded", None),
         RedirectStatus::Malformed => ("malformed", None),
     };
-    HitDto {
-        source_id,
-        source_name: source_name.to_owned(),
-        headword: hit.headword,
-        raw: hit.raw,
-        redirect,
-        redirected_from,
-    }
+    let (match_kind, matched_via) = match hit.match_kind {
+        MatchKind::Exact => ("exact", None),
+        MatchKind::Inflection { lemma } => ("inflection", Some(lemma)),
+        MatchKind::PhraseFallback { matched } => ("phrase_fallback", Some(matched)),
+    };
+    (
+        rank,
+        HitDto {
+            source_id,
+            source_name: source_name.to_owned(),
+            headword: hit.headword,
+            raw: hit.raw,
+            redirect,
+            redirected_from,
+            match_kind,
+            matched_via,
+        },
+    )
 }
 
 fn lock<'a>(state: &'a tauri::State<AppState>) -> Result<std::sync::MutexGuard<'a, Inner>, String> {
@@ -131,19 +144,26 @@ fn remove_source(id: u32, state: tauri::State<AppState>) -> Result<Vec<SourceDto
 #[tauri::command]
 fn search(query: String, state: tauri::State<AppState>) -> Result<SearchResponse, String> {
     let inner = lock(&state)?;
-    let mut hits = Vec::new();
+    let mut ranked: Vec<(u8, HitDto)> = Vec::new();
     let mut source_errors = Vec::new();
     for s in inner.catalog.sources() {
         match inner.open.get(&s.id) {
             Some(Ok(d)) => match d.lookup(&query) {
-                Ok(found) => hits.extend(found.into_iter().map(|h| to_dto(s.id, &s.name, h))),
-                Err(LookupError::EmptyQuery) => return Ok(SearchResponse { hits, source_errors }),
+                Ok(found) => ranked.extend(found.into_iter().map(|h| to_dto(s.id, &s.name, h))),
+                Err(LookupError::EmptyQuery) => {
+                    return Ok(SearchResponse {
+                        hits: Vec::new(),
+                        source_errors,
+                    });
+                }
                 Err(e) => source_errors.push(format!("{}: {e}", s.name)),
             },
             Some(Err(e)) => source_errors.push(format!("{}: {e}", s.name)),
             None => source_errors.push(format!("{}: not opened", s.name)),
         }
     }
+    ranked.sort_by_key(|(rank, _)| *rank);
+    let hits = ranked.into_iter().map(|(_, dto)| dto).collect();
     Ok(SearchResponse { hits, source_errors })
 }
 

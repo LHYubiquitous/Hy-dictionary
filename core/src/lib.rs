@@ -4,12 +4,14 @@
 //! interpreted here. Callers must treat it as untrusted.
 
 use mdictlib::{
-    ChecksumPolicy, Error as MdictError, KeyIndex, KeyIndexOptions, KeyMatches, MdxFile, OpenOptions,
+    ChecksumPolicy, Error as MdictError, KeyIndex, KeyIndexOptions, KeyMatches, MatchMode,
+    MdxFile, OpenOptions,
 };
 use std::collections::HashSet;
 use std::path::Path;
 
 pub mod catalog;
+pub mod language;
 
 const LINK_PREFIX: &str = "@@@LINK=";
 const MAX_REDIRECT_HOPS: usize = 8;
@@ -29,10 +31,32 @@ pub enum RedirectStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MatchKind {
+    /// Exact (or case-variant) match for the normalized query.
+    Exact,
+    /// Matched via English inflection/lemmatization from the queried form.
+    Inflection { lemma: String },
+    /// Exact phrase missed; fell back to a shorter prefix phrase.
+    PhraseFallback { matched: String },
+}
+
+impl MatchKind {
+    /// Ordering priority: exact phrase/word first, then inflection, then phrase fallback.
+    pub const fn rank(&self) -> u8 {
+        match self {
+            Self::Exact => 0,
+            Self::Inflection { .. } => 1,
+            Self::PhraseFallback { .. } => 2,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
     pub headword: String,
     pub raw: String,
     pub redirect: RedirectStatus,
+    pub match_kind: MatchKind,
 }
 
 #[derive(Debug)]
@@ -127,8 +151,13 @@ impl Dictionary {
 
     fn locate(&self, query: &str) -> Result<Option<KeyMatches>, MdictError> {
         match &self.index {
-            Some(index) => self.mdx.locate_with_key_index(index, query),
-            None => self.mdx.locate(query),
+            Some(index) => {
+                self.mdx
+                    .locate_with_key_index_and_mode(index, query, MatchMode::IncludeCaseVariants)
+            }
+            None => self
+                .mdx
+                .locate_with_mode(query, MatchMode::IncludeCaseVariants),
         }
     }
 
@@ -148,17 +177,60 @@ impl Dictionary {
         self.mdx.len() as u64
     }
 
-    /// Exact headword lookup. Returns one hit per physical entry (duplicate
-    /// headwords yield several). Unknown headword yields an empty vector.
+    /// Exact, phrase, and inflection lookup. Exact (and case-variant) matches
+    /// are always tried first; if none exist, inflected base forms and then
+    /// shorter phrase prefixes are tried.
     pub fn lookup(&self, query: &str) -> Result<Vec<Hit>, LookupError> {
-        let query = query.trim();
-        if query.is_empty() {
+        let normalized = language::normalize_query(query);
+        if normalized.is_empty() {
             return Err(LookupError::EmptyQuery);
         }
-        if query.chars().count() > MAX_QUERY_CHARS {
+        if normalized.chars().count() > MAX_QUERY_CHARS {
             return Err(LookupError::QueryTooLong);
         }
-        let Some(matches) = self.locate(query)? else {
+
+        let exact = self.lookup_exact(&normalized, MatchKind::Exact)?;
+        if !exact.is_empty() {
+            return Ok(exact);
+        }
+
+        let is_phrase = normalized.contains(' ');
+        let inflections = if is_phrase {
+            language::phrase_inflection_candidates(&normalized)
+        } else {
+            language::inflection_candidates(&normalized)
+        };
+        for lemma in inflections {
+            let hits = self.lookup_exact(
+                &lemma,
+                MatchKind::Inflection {
+                    lemma: lemma.clone(),
+                },
+            )?;
+            if !hits.is_empty() {
+                return Ok(hits);
+            }
+        }
+
+        if is_phrase {
+            for prefix in language::phrase_prefixes(&normalized) {
+                let hits = self.lookup_exact(
+                    &prefix,
+                    MatchKind::PhraseFallback {
+                        matched: prefix.clone(),
+                    },
+                )?;
+                if !hits.is_empty() {
+                    return Ok(hits);
+                }
+            }
+        }
+
+        Ok(Vec::new())
+    }
+
+    fn lookup_exact(&self, headword: &str, match_kind: MatchKind) -> Result<Vec<Hit>, LookupError> {
+        let Some(matches) = self.locate(headword)? else {
             return Ok(Vec::new());
         };
         let mut hits = Vec::new();
@@ -167,23 +239,30 @@ impl Dictionary {
                 continue;
             };
             let text = entry.text().to_owned();
-            hits.push(self.resolve(query, text)?);
+            hits.push(self.resolve(headword, text, match_kind.clone())?);
         }
         Ok(hits)
     }
 
-    fn resolve(&self, headword: &str, source: String) -> Result<Hit, LookupError> {
+    fn resolve(
+        &self,
+        headword: &str,
+        source: String,
+        match_kind: MatchKind,
+    ) -> Result<Hit, LookupError> {
         let Some(first_target) = link_target(&source) else {
             return Ok(Hit {
                 headword: headword.to_owned(),
                 raw: source,
                 redirect: RedirectStatus::None,
+                match_kind,
             });
         };
         let miss = |status| Hit {
             headword: headword.to_owned(),
             raw: source.clone(),
             redirect: status,
+            match_kind: match_kind.clone(),
         };
         let Some(mut target) = first_target else {
             return Ok(miss(RedirectStatus::Malformed));
@@ -205,6 +284,7 @@ impl Dictionary {
                         redirect: RedirectStatus::Followed {
                             from: headword.to_owned(),
                         },
+                        match_kind,
                     });
                 }
                 Some(None) => return Ok(miss(RedirectStatus::Malformed)),
@@ -336,5 +416,60 @@ mod tests {
         let d = synthetic("query");
         assert!(matches!(d.lookup("   "), Err(LookupError::EmptyQuery)));
         assert!(matches!(d.lookup(&"x".repeat(300)), Err(LookupError::QueryTooLong)));
+    }
+
+    #[test]
+    fn exact_phrase_first_and_inflection_fallback() {
+        let mut b = MdxBuilder::new();
+        b.add_entry("run", "verb run").unwrap();
+        b.add_entry("go", "verb go").unwrap();
+        b.add_entry("back", "noun back").unwrap();
+        b.add_entry("back out of", "withdraw from").unwrap();
+        let mut bytes = Vec::new();
+        b.finish(&mut bytes).unwrap();
+        let path = std::env::temp_dir().join(format!("hy-core-p104-{}.mdx", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        let d = Dictionary::open(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+
+        // Exact phrase wins over prefix "back".
+        let phrase = d.lookup("  back   out of ").unwrap();
+        assert_eq!(phrase.len(), 1);
+        assert_eq!(phrase[0].headword, "back out of");
+        assert_eq!(phrase[0].match_kind, MatchKind::Exact);
+
+        // Inflected phrase resolves to exact phrase.
+        let inflected_phrase = d.lookup("backed out of").unwrap();
+        assert_eq!(inflected_phrase[0].headword, "back out of");
+        assert_eq!(
+            inflected_phrase[0].match_kind,
+            MatchKind::Inflection {
+                lemma: "back out of".into()
+            }
+        );
+
+        // Inflected single words when inflected headword is absent.
+        let went = d.lookup("went").unwrap();
+        assert_eq!(went[0].headword, "go");
+        assert_eq!(went[0].match_kind, MatchKind::Inflection { lemma: "go".into() });
+
+        let running = d.lookup("running").unwrap();
+        assert_eq!(running[0].headword, "run");
+        assert_eq!(
+            running[0].match_kind,
+            MatchKind::Inflection {
+                lemma: "run".into()
+            }
+        );
+
+        // Missing multi-word phrase falls back to longest matching prefix.
+        let fallback = d.lookup("back away slowly").unwrap();
+        assert_eq!(fallback[0].headword, "back");
+        assert_eq!(
+            fallback[0].match_kind,
+            MatchKind::PhraseFallback {
+                matched: "back".into()
+            }
+        );
     }
 }

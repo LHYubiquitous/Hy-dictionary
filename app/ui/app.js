@@ -50,6 +50,8 @@ async function runSearch() {
       box.className = 'hit';
       const h = document.createElement('h2');
       let title = `${hit.headword} — ${hit.source_name}`;
+      if (hit.match_kind === 'inflection') title += ` [inflection → ${hit.matched_via}]`;
+      else if (hit.match_kind === 'phrase_fallback') title += ` [phrase fallback → ${hit.matched_via}]`;
       if (hit.redirect === 'followed') title += ` (from ${hit.redirected_from})`;
       else if (hit.redirect !== 'none') title += ` [redirect: ${hit.redirect}]`;
       h.textContent = title;
