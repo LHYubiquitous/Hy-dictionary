@@ -1,0 +1,8 @@
+:root { color-scheme: light dark; font-family: -apple-system, system-ui, sans-serif; }
+body { margin: 0; }
+header { display: flex; gap: 8px; padding: 12px; position: sticky; top: 0; background: Canvas; border-bottom: 1px solid #8884; }
+#q { flex: 1; font-size: 18px; padding: 6px 10px; }
+#status { margin: 8px 12px; color: GrayText; font-size: 13px; }
+.hit { margin: 12px; padding: 10px; border: 1px solid #8884; border-radius: 6px; }
+.hit h2 { margin: 0 0 6px; font-size: 15px; }
+.hit pre { white-space: pre-wrap; word-break: break-word; margin: 0; font: 12px ui-monospace, monospace; max-height: 60vh; overflow: auto; }
