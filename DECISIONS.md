@@ -16,6 +16,10 @@ Separate provider abstraction; no online transfer without user enabling it. Argo
 
 Use only for local interoperability tests. Ignore binary and all derivatives in Git; record sanitized outcomes. No repository or CI upload.
 
+## D-006 — macOS-first development (user instruction, 2026-12-02)
+
+The user instructed: ignore Windows for now; prioritize macOS development. This temporarily overrides the "developed and tested together" part of D-001/AGENTS.md. Windows work is deferred, not dropped: every Windows verification stays `NOT_RUN`, no cross-platform item may be marked complete, and no Windows-incompatible shortcuts (hardcoded POSIX paths in shipped code, macOS-only APIs outside isolated modules) should be introduced without a note. Revisit before any release.
+
 ## D-005 — Git history (resolved for Phase 0 baseline)
 
 Remote `main` was fetched over HTTPS on 2026-11-29 and contained only the initial `LICENSE` commit (`1df496c`). The Phase 0 branch is based on that commit and was pushed over HTTPS. SSH authentication failed. No force push; no claim that a PR exists until observed.
