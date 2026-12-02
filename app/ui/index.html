@@ -8,6 +8,11 @@
 <body>
 <header>
   <input id="q" type="search" autofocus autocomplete="off" spellcheck="false" placeholder="Search a word, phrase, or English sentence">
+  <select id="query-mode" aria-label="Query mode">
+    <option value="auto">Auto</option>
+    <option value="word">Word</option>
+    <option value="sentence">Sentence</option>
+  </select>
   <button id="clear" type="button" aria-label="Clear">Clear</button>
   <button id="import" type="button">Import…</button>
 </header>
@@ -24,7 +29,11 @@
     <label><input type="checkbox" data-mod="phrases" checked> Phrases</label>
   </div>
   <div id="translation-bar">
-    <label><input id="tr-online" type="checkbox"> Allow online sentence translation (sends sentence text to endpoint)</label>
+    <label><input id="tr-online" type="checkbox"> Allow online sentence translation (sends sentence text externally)</label>
+    <select id="tr-provider" aria-label="Online provider">
+      <option value="mymemory">MyMemory (free, opt-in)</option>
+      <option value="custom">Custom LibreTranslate URL</option>
+    </select>
     <input id="tr-endpoint" type="url" placeholder="http://127.0.0.1:5000/translate">
     <button id="tr-save" type="button">Save</button>
   </div>

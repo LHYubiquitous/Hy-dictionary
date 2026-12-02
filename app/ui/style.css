@@ -19,8 +19,10 @@ header { display: flex; gap: 8px; padding: 12px; position: sticky; top: 0; backg
 .tok-phrase { background: color-mix(in srgb, LinkText 16%, transparent); font-weight: 600; border-bottom: 1px dashed LinkText; }
 .tok-phrase:hover { background: color-mix(in srgb, LinkText 28%, transparent); }
 .tok-active { outline: 2px solid LinkText; }
-.sentence-tr { font-size: 14px; padding-top: 8px; border-top: 1px solid #8883; }
-.tr-badge { font-size: 11px; color: GrayText; margin-right: 6px; text-transform: uppercase; }
+.sentence-tr { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 15px; padding-top: 8px; border-top: 1px solid #8883; }
+.tr-text { flex: 1; font-weight: 500; }
+.tr-badge { font-size: 11px; color: GrayText; text-transform: uppercase; }
+.sel-lookup { margin-top: 8px; font-size: 12px; }
 .hit { margin: 12px; padding: 10px; border: 1px solid #8884; border-radius: 6px; }
 .hit-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
 .hit h2 { margin: 0; font-size: 15px; }

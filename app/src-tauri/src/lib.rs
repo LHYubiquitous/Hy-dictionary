@@ -18,10 +18,12 @@ struct Inner {
     catalog: Catalog,
     catalog_path: PathBuf,
     settings_path: PathBuf,
+    app_data_dir: PathBuf,
     index_dir: PathBuf,
     open: HashMap<u32, Result<Dictionary, String>>,
     resources: HashMap<u32, ResourceStore>,
     translation: TranslationSettings,
+    tr_cache: HashMap<String, TranslationResult>,
 }
 
 struct AppState(Mutex<Inner>);
@@ -310,22 +312,25 @@ fn set_translation_settings(
     }
     std::fs::write(&inner.settings_path, text).map_err(|e| e.to_string())?;
     inner.translation = settings;
+    inner.tr_cache.clear();
     Ok(inner.translation.clone())
 }
 
 #[tauri::command]
 async fn analyze_sentence(
     query: String,
+    force_sentence: Option<bool>,
     state: tauri::State<'_, AppState>,
 ) -> Result<SentenceAnalysis, String> {
-    if !sentence::is_sentence_query(&query) {
+    let is_sent = force_sentence.unwrap_or_else(|| sentence::is_sentence_query(&query));
+    if !is_sent {
         return Ok(SentenceAnalysis {
             is_sentence: false,
             tokens: Vec::new(),
             translation: None,
         });
     }
-    let (tokens, translation_settings) = {
+    let (tokens, translation_settings, app_data_dir, cached) = {
         let inner = lock(&state)?;
         let tokens = sentence::tokenize_sentence(&query, |candidate| {
             inner.catalog.ordered_sources().into_iter().any(|s| {
@@ -336,14 +341,30 @@ async fn analyze_sentence(
                     )
             })
         });
-        (tokens, inner.translation.clone())
+        let cached = inner.tr_cache.get(query.trim()).cloned();
+        (
+            tokens,
+            inner.translation.clone(),
+            inner.app_data_dir.clone(),
+            cached,
+        )
     };
-    let q_clone = query.clone();
-    let translation = tauri::async_runtime::spawn_blocking(move || {
-        translate::translate_sentence(&q_clone, &translation_settings)
-    })
-    .await
-    .map_err(|e| format!("translation task failed: {e}"))?;
+    let translation = if let Some(hit) = cached {
+        hit
+    } else {
+        let q_clone = query.clone();
+        let res = tauri::async_runtime::spawn_blocking(move || {
+            translate::translate_sentence(&q_clone, &translation_settings, &app_data_dir)
+        })
+        .await
+        .map_err(|e| format!("translation task failed: {e}"))?;
+        if res.status == "translated" {
+            if let Ok(mut inner) = lock(&state) {
+                inner.tr_cache.insert(query.trim().to_owned(), res.clone());
+            }
+        }
+        res
+    };
 
     Ok(SentenceAnalysis {
         is_sentence: true,
@@ -365,7 +386,10 @@ fn load_translation_settings(path: &std::path::Path) -> TranslationSettings {
         .unwrap_or_default()
 }
 
-fn build_state(catalog_path: PathBuf, settings_path: PathBuf, index_dir: PathBuf) -> AppState {
+fn build_state(app_data_dir: PathBuf) -> AppState {
+    let catalog_path = app_data_dir.join("catalog.json");
+    let settings_path = app_data_dir.join("translation.json");
+    let index_dir = app_data_dir.join("indexes");
     let (catalog, load_error) = match Catalog::load(&catalog_path) {
         Ok(c) => (c, None),
         Err(e) => (Catalog::default(), Some(e)),
@@ -385,10 +409,12 @@ fn build_state(catalog_path: PathBuf, settings_path: PathBuf, index_dir: PathBuf
         catalog,
         catalog_path,
         settings_path,
+        app_data_dir,
         index_dir,
         open,
         resources,
         translation,
+        tr_cache: HashMap::new(),
     };
     if let Some(e) = load_error {
         // Do not overwrite an unreadable catalog; keep it untouched on disk.
@@ -442,11 +468,7 @@ pub fn run() {
         })
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
-            app.manage(build_state(
-                dir.join("catalog.json"),
-                dir.join("translation.json"),
-                dir.join("indexes"),
-            ));
+            app.manage(build_state(dir));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -502,10 +524,12 @@ mod tests {
             catalog,
             catalog_path: PathBuf::from("unused.json"),
             settings_path: PathBuf::from("unused_settings.json"),
+            app_data_dir: PathBuf::from("unused_dir"),
             index_dir: PathBuf::from("unused"),
             open,
             resources: HashMap::new(),
             translation: TranslationSettings::default(),
+            tr_cache: HashMap::new(),
         };
         let res = execute_search(&inner, "run");
         assert!(res.hits.is_empty());

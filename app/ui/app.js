@@ -7,7 +7,9 @@ const results = document.getElementById('results');
 const sourcesEl = document.getElementById('sources');
 const sourcesSummary = document.getElementById('sources-summary');
 const sentenceBox = document.getElementById('sentence-box');
+const queryMode = document.getElementById('query-mode');
 const trOnline = document.getElementById('tr-online');
+const trProvider = document.getElementById('tr-provider');
 const trEndpoint = document.getElementById('tr-endpoint');
 
 let latest = 0; // request id: older responses are dropped (cancellation)
@@ -202,10 +204,42 @@ function renderSentencePanel(analysis) {
     badge.className = 'tr-badge';
     badge.textContent = `[${tr.provenance} · ${tr.provider} · ${tr.network}]`;
     const body = document.createElement('span');
+    body.className = 'tr-text';
     body.textContent = tr.translation ? tr.translation : (tr.message || tr.status);
     trDiv.append(badge, body);
+    if (tr.translation) {
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.textContent = 'Copy';
+      copyBtn.addEventListener('click', () => {
+        navigator.clipboard?.writeText(tr.translation).then(() => {
+          copyBtn.textContent = 'Copied';
+          setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1200);
+        }).catch(() => {});
+      });
+      trDiv.append(copyBtn);
+    }
     sentenceBox.append(trDiv);
   }
+
+  const selBar = document.createElement('div');
+  selBar.className = 'sel-lookup hidden';
+  const selBtn = document.createElement('button');
+  selBtn.type = 'button';
+  selBar.append(selBtn);
+  sentenceBox.append(selBar);
+
+  tokRow.addEventListener('mouseup', () => {
+    const sel = window.getSelection()?.toString().trim() || '';
+    if (sel.length >= 2 && sel.length <= 80 && sel.includes(' ')) {
+      selBtn.textContent = `Look up selected: “${sel}”`;
+      selBtn.onclick = () => runLookup(sel, true);
+      selBar.classList.remove('hidden');
+    } else {
+      selBar.classList.add('hidden');
+    }
+  });
+
   sentenceBox.classList.remove('hidden');
 }
 
@@ -324,17 +358,28 @@ async function runLookup(query, keepSentence = false) {
 async function runSearch() {
   const query = q.value.trim();
   if (!query) { clearResults(''); return; }
+  const mode = queryMode.value;
+  if (mode === 'word') {
+    clearResults('', false);
+    runLookup(query, false);
+    return;
+  }
   const id = ++latest;
+  status.textContent = 'Analyzing…';
   try {
-    const analysis = await invoke('analyze_sentence', { query });
+    const forceSentence = mode === 'sentence' ? true : null;
+    const analysis = await invoke('analyze_sentence', { query, forceSentence });
     if (id !== latest) return;
     if (analysis.is_sentence) {
       renderSentencePanel(analysis);
       results.replaceChildren();
-      status.textContent = 'Click any highlighted phrase or word above to look it up.';
+      status.textContent = 'Click any highlighted phrase or word above (or drag-select a phrase) to look it up.';
       return;
     }
-  } catch (_) {}
+  } catch (e) {
+    if (id !== latest) return;
+    status.textContent = `Error: ${e}`;
+  }
   clearResults('', false);
   runLookup(query, false);
 }
@@ -372,9 +417,14 @@ document.querySelectorAll('#modules-bar input[type="checkbox"]').forEach((cb) =>
 document.getElementById('tr-save').addEventListener('click', async () => {
   try {
     const saved = await invoke('set_translation_settings', {
-      settings: { online_enabled: trOnline.checked, online_endpoint: trEndpoint.value.trim() },
+      settings: {
+        online_enabled: trOnline.checked,
+        online_provider: trProvider.value,
+        online_endpoint: trEndpoint.value.trim(),
+      },
     });
     trOnline.checked = saved.online_enabled;
+    trProvider.value = saved.online_provider || 'mymemory';
     trEndpoint.value = saved.online_endpoint;
     status.textContent = 'Translation settings saved';
   } catch (e) {
@@ -392,6 +442,7 @@ invoke('get_module_visibility').then((m) => {
 }).catch(() => {});
 invoke('get_translation_settings').then((s) => {
   trOnline.checked = Boolean(s.online_enabled);
+  trProvider.value = s.online_provider || 'mymemory';
   trEndpoint.value = s.online_endpoint || '';
 }).catch(() => {});
 q.focus();
