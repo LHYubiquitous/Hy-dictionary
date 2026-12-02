@@ -256,7 +256,7 @@ fn rewrite_href(url: &str, tag_name: &str, source_id: u32, out: &mut String) {
 }
 
 fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    (s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix))
+    (s.is_char_boundary(prefix.len()) && s[..prefix.len()].eq_ignore_ascii_case(prefix))
         .then(|| &s[prefix.len()..])
 }
 
@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn rewrites_css_and_entry_links() {
-        let html = "<link rel=\"stylesheet\" href=\"oalecd9.css\"><a href=\"entry://go\">go</a>";
+        let html = "<link rel=\"stylesheet\" href=\"oalecd9.css\"><a href=\"entry://go\">go</a><a href=\"中文……\">utf8</a>";
         let clean = sanitize_entry_html(html, 3);
         assert!(clean.contains("href=\"hyres://localhost/3/oalecd9.css\""));
         assert!(clean.contains("data-entry-link=\"go\""));

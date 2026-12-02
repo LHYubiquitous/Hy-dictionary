@@ -129,10 +129,41 @@ fn find_pair(mdx: &Path) -> Option<PathBuf> {
     upper.is_file().then_some(upper)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleVisibility {
+    #[serde(default = "default_true")]
+    pub phonetics: bool,
+    #[serde(default = "default_true")]
+    pub pos: bool,
+    #[serde(default = "default_true")]
+    pub definitions: bool,
+    #[serde(default = "default_true")]
+    pub examples: bool,
+    #[serde(default = "default_true")]
+    pub etymology: bool,
+    #[serde(default = "default_true")]
+    pub phrases: bool,
+}
+
+impl Default for ModuleVisibility {
+    fn default() -> Self {
+        Self {
+            phonetics: true,
+            pos: true,
+            definitions: true,
+            examples: true,
+            etymology: true,
+            phrases: true,
+        }
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Catalog {
     next_id: u32,
     sources: Vec<Source>,
+    #[serde(default)]
+    pub modules: ModuleVisibility,
 }
 
 impl Catalog {

@@ -7,11 +7,29 @@
 </head>
 <body>
 <header>
-  <input id="q" type="search" autofocus autocomplete="off" spellcheck="false" placeholder="Search a word or phrase">
+  <input id="q" type="search" autofocus autocomplete="off" spellcheck="false" placeholder="Search a word, phrase, or English sentence">
   <button id="clear" type="button" aria-label="Clear">Clear</button>
   <button id="import" type="button">Import…</button>
 </header>
 <details id="sources-box"><summary id="sources-summary">Dictionaries</summary><ul id="sources"></ul></details>
+<details id="settings-box">
+  <summary>Modules &amp; Translation</summary>
+  <div id="modules-bar">
+    <span>Modules:</span>
+    <label><input type="checkbox" data-mod="phonetics" checked> Phonetics</label>
+    <label><input type="checkbox" data-mod="pos" checked> POS</label>
+    <label><input type="checkbox" data-mod="definitions" checked> Definitions</label>
+    <label><input type="checkbox" data-mod="examples" checked> Examples</label>
+    <label><input type="checkbox" data-mod="etymology" checked> Etymology</label>
+    <label><input type="checkbox" data-mod="phrases" checked> Phrases</label>
+  </div>
+  <div id="translation-bar">
+    <label><input id="tr-online" type="checkbox"> Allow online sentence translation (sends sentence text to endpoint)</label>
+    <input id="tr-endpoint" type="url" placeholder="http://127.0.0.1:5000/translate">
+    <button id="tr-save" type="button">Save</button>
+  </div>
+</details>
+<section id="sentence-box" class="hidden"></section>
 <p id="status" role="status"></p>
 <main id="results"></main>
 <script src="app.js"></script>

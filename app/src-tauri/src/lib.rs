@@ -1,6 +1,8 @@
-use hy_core::catalog::{self, Catalog, ImportError, SourceControls};
+use hy_core::catalog::{self, Catalog, ImportError, ModuleVisibility, SourceControls};
 use hy_core::resources::ResourceStore;
 use hy_core::sanitize::sanitize_entry_html;
+use hy_core::sentence::{self, SentenceToken};
+use hy_core::structured::{self, StructuredEntry};
 use hy_core::{Dictionary, Hit, LookupError, MatchKind, RedirectStatus};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -9,12 +11,17 @@ use std::sync::Mutex;
 use tauri::http::{Response, StatusCode};
 use tauri::Manager;
 
+mod translate;
+use translate::{TranslationResult, TranslationSettings};
+
 struct Inner {
     catalog: Catalog,
     catalog_path: PathBuf,
+    settings_path: PathBuf,
     index_dir: PathBuf,
     open: HashMap<u32, Result<Dictionary, String>>,
     resources: HashMap<u32, ResourceStore>,
+    translation: TranslationSettings,
 }
 
 struct AppState(Mutex<Inner>);
@@ -26,6 +33,7 @@ struct HitDto {
     headword: String,
     raw: String,
     rendered_html: String,
+    structured: StructuredEntry,
     redirect: &'static str,
     redirected_from: Option<String>,
     match_kind: &'static str,
@@ -71,6 +79,7 @@ fn to_dto(source_id: u32, source_name: &str, hit: Hit) -> (u8, HitDto) {
         MatchKind::PhraseFallback { matched } => ("phrase_fallback", Some(matched)),
     };
     let rendered_html = sanitize_entry_html(&hit.raw, source_id);
+    let structured = structured::extract(&hit.raw);
     (
         rank,
         HitDto {
@@ -79,6 +88,7 @@ fn to_dto(source_id: u32, source_name: &str, hit: Hit) -> (u8, HitDto) {
             headword: hit.headword,
             raw: hit.raw,
             rendered_html,
+            structured,
             redirect,
             redirected_from,
             match_kind,
@@ -258,13 +268,104 @@ fn execute_search(inner: &Inner, query: &str) -> SearchResponse {
     }
 }
 
+#[derive(Serialize)]
+struct SentenceAnalysis {
+    is_sentence: bool,
+    tokens: Vec<SentenceToken>,
+    translation: Option<TranslationResult>,
+}
+
+#[tauri::command]
+fn get_module_visibility(state: tauri::State<AppState>) -> Result<ModuleVisibility, String> {
+    let inner = lock(&state)?;
+    Ok(inner.catalog.modules.clone())
+}
+
+#[tauri::command]
+fn set_module_visibility(
+    modules: ModuleVisibility,
+    state: tauri::State<AppState>,
+) -> Result<ModuleVisibility, String> {
+    let mut inner = lock(&state)?;
+    inner.catalog.modules = modules;
+    inner.catalog.save(&inner.catalog_path)?;
+    Ok(inner.catalog.modules.clone())
+}
+
+#[tauri::command]
+fn get_translation_settings(state: tauri::State<AppState>) -> Result<TranslationSettings, String> {
+    let inner = lock(&state)?;
+    Ok(inner.translation.clone())
+}
+
+#[tauri::command]
+fn set_translation_settings(
+    settings: TranslationSettings,
+    state: tauri::State<AppState>,
+) -> Result<TranslationSettings, String> {
+    let mut inner = lock(&state)?;
+    let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+    if let Some(dir) = inner.settings_path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&inner.settings_path, text).map_err(|e| e.to_string())?;
+    inner.translation = settings;
+    Ok(inner.translation.clone())
+}
+
+#[tauri::command]
+async fn analyze_sentence(
+    query: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<SentenceAnalysis, String> {
+    if !sentence::is_sentence_query(&query) {
+        return Ok(SentenceAnalysis {
+            is_sentence: false,
+            tokens: Vec::new(),
+            translation: None,
+        });
+    }
+    let (tokens, translation_settings) = {
+        let inner = lock(&state)?;
+        let tokens = sentence::tokenize_sentence(&query, |candidate| {
+            inner.catalog.ordered_sources().into_iter().any(|s| {
+                s.controls.retrieve_enabled
+                    && matches!(
+                        inner.open.get(&s.id),
+                        Some(Ok(d)) if d.lookup(candidate).is_ok_and(|h| h.iter().any(|x| x.match_kind == MatchKind::Exact))
+                    )
+            })
+        });
+        (tokens, inner.translation.clone())
+    };
+    let q_clone = query.clone();
+    let translation = tauri::async_runtime::spawn_blocking(move || {
+        translate::translate_sentence(&q_clone, &translation_settings)
+    })
+    .await
+    .map_err(|e| format!("translation task failed: {e}"))?;
+
+    Ok(SentenceAnalysis {
+        is_sentence: true,
+        tokens,
+        translation: Some(translation),
+    })
+}
+
 #[tauri::command]
 fn search(query: String, state: tauri::State<AppState>) -> Result<SearchResponse, String> {
     let inner = lock(&state)?;
     Ok(execute_search(&inner, &query))
 }
 
-fn build_state(catalog_path: PathBuf, index_dir: PathBuf) -> AppState {
+fn load_translation_settings(path: &std::path::Path) -> TranslationSettings {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn build_state(catalog_path: PathBuf, settings_path: PathBuf, index_dir: PathBuf) -> AppState {
     let (catalog, load_error) = match Catalog::load(&catalog_path) {
         Ok(c) => (c, None),
         Err(e) => (Catalog::default(), Some(e)),
@@ -279,12 +380,15 @@ fn build_state(catalog_path: PathBuf, index_dir: PathBuf) -> AppState {
             }
         }
     }
+    let translation = load_translation_settings(&settings_path);
     let mut inner = Inner {
         catalog,
         catalog_path,
+        settings_path,
         index_dir,
         open,
         resources,
+        translation,
     };
     if let Some(e) = load_error {
         // Do not overwrite an unreadable catalog; keep it untouched on disk.
@@ -338,7 +442,11 @@ pub fn run() {
         })
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
-            app.manage(build_state(dir.join("catalog.json"), dir.join("indexes")));
+            app.manage(build_state(
+                dir.join("catalog.json"),
+                dir.join("translation.json"),
+                dir.join("indexes"),
+            ));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -346,6 +454,11 @@ pub fn run() {
             import_dictionary,
             remove_source,
             update_source_controls,
+            get_module_visibility,
+            set_module_visibility,
+            get_translation_settings,
+            set_translation_settings,
+            analyze_sentence,
             search
         ])
         .run(tauri::generate_context!())
@@ -388,9 +501,11 @@ mod tests {
         let inner = Inner {
             catalog,
             catalog_path: PathBuf::from("unused.json"),
+            settings_path: PathBuf::from("unused_settings.json"),
             index_dir: PathBuf::from("unused"),
             open,
             resources: HashMap::new(),
+            translation: TranslationSettings::default(),
         };
         let res = execute_search(&inner, "run");
         assert!(res.hits.is_empty());
