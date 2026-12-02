@@ -1,6 +1,6 @@
 # Technology selection — provisional
 
-Status: **not selected**. Phase 0 must test both candidates against the same MDX/MDD corpus and Windows/macOS smoke builds.
+Status: **Tauri 2 + Rust selected by the user on 2026-12-02** (see D-002; provisional until Windows smoke build). Flutter remains the fallback; it was not built. Table below is the original comparison.
 
 | Criterion | Tauri 2 + Rust + Web UI | Flutter + isolated dictionary core |
 | --- | --- | --- |

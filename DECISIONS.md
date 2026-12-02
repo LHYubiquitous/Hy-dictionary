@@ -4,9 +4,9 @@
 
 Windows and macOS together; structured primary UI with safe complete raw fallback; manual-only AI; possible future open source; local storage without initial automatic sync. Do not change without user discussion.
 
-## D-002 — Framework and parser (open)
+## D-002 — Framework and parser (accepted by user, 2026-12-02; provisional on Windows verification)
 
-Candidate: Tauri 2 + Rust MDX/MDD core, with Flutter + isolated core as comparator. Rationale: HTML-heavy entries and potential Rust parser reuse. No final selection until real-file lookup/resources and both OS smoke builds. See `TECH_STACK.md`.
+**Tauri 2 + Rust MDX/MDD core (`mdictlib` 0.2.8 pinned) + web UI.** Decided by the user on 2026-12-02 after: real-sample parser/resource matrix passing on macOS and Windows; Tauri 2.13.0 macOS smoke build and launch (window titled correctly, 10 MiB bundle). Flutter was not built or compared; it is the fallback if Tauri fails a later gate. Still `NOT_RUN`: Windows Tauri smoke build, keyboard/focus check, untrusted-HTML isolation in the webview, signing. Do not mark dual-platform Phase 1 items complete without both OS evidence. See `TECH_STACK.md`.
 
 ## D-003 — Translation default (open)
 
