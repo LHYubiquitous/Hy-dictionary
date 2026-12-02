@@ -1,0 +1,222 @@
+//! Dictionary catalog: import validation (MDX + optional paired MDD) and a
+//! small persisted source list. Paths are stored as given; dictionary content
+//! is never copied into the catalog.
+
+use mdictlib::{ChecksumPolicy, MddFile, MdxFile, OpenOptions};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Source {
+    pub id: u32,
+    pub name: String,
+    pub mdx: PathBuf,
+    /// `None` when no paired MDD exists next to the MDX.
+    pub mdd: Option<PathBuf>,
+    pub entry_count: u64,
+    pub resource_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportError {
+    NotFound,
+    NotAFile,
+    NotMdx,
+    CorruptMdx(String),
+    /// MDD exists but cannot be read; the MDX alone may still be imported by the caller.
+    CorruptMdd(String),
+    AlreadyImported,
+}
+
+impl std::fmt::Display for ImportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound => write!(f, "file not found"),
+            Self::NotAFile => write!(f, "not a file"),
+            Self::NotMdx => write!(f, "not an .mdx file"),
+            Self::CorruptMdx(m) => write!(f, "MDX is damaged or unsupported: {m}"),
+            Self::CorruptMdd(m) => write!(f, "paired MDD is damaged or unsupported: {m}"),
+            Self::AlreadyImported => write!(f, "dictionary already imported"),
+        }
+    }
+}
+
+impl std::error::Error for ImportError {}
+
+/// Validates an MDX (and its same-stem MDD, if present). A missing MDD is not
+/// an error; a damaged MDD is reported as `CorruptMdd` so the UI can decide.
+pub fn inspect(mdx: &Path) -> Result<Source, ImportError> {
+    if !mdx.exists() {
+        return Err(ImportError::NotFound);
+    }
+    if !mdx.is_file() {
+        return Err(ImportError::NotAFile);
+    }
+    if !mdx
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("mdx"))
+    {
+        return Err(ImportError::NotMdx);
+    }
+    let options = OpenOptions::new().with_checksum_policy(ChecksumPolicy::Verify);
+    let file = MdxFile::open_with_options(mdx, &options)
+        .map_err(|e| ImportError::CorruptMdx(e.to_string()))?;
+    let entry_count = file.len() as u64;
+    drop(file);
+
+    let mdd_path = find_pair(mdx);
+    let resource_count = match &mdd_path {
+        Some(p) => {
+            let r = MddFile::open_with_options(p, &options)
+                .map_err(|e| ImportError::CorruptMdd(e.to_string()))?;
+            Some(r.len() as u64)
+        }
+        None => None,
+    };
+    let name = mdx
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(Source {
+        id: 0,
+        name,
+        mdx: mdx.to_owned(),
+        mdd: mdd_path,
+        entry_count,
+        resource_count,
+    })
+}
+
+fn find_pair(mdx: &Path) -> Option<PathBuf> {
+    let direct = mdx.with_extension("mdd");
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let upper = mdx.with_extension("MDD");
+    upper.is_file().then_some(upper)
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Catalog {
+    next_id: u32,
+    sources: Vec<Source>,
+}
+
+impl Catalog {
+    pub fn sources(&self) -> &[Source] {
+        &self.sources
+    }
+
+    /// Missing file yields an empty catalog; a malformed file is an error so
+    /// user data is never silently overwritten.
+    pub fn load(path: &Path) -> Result<Self, String> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => serde_json::from_str(&text).map_err(|e| format!("catalog unreadable: {e}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(format!("catalog unreadable: {e}")),
+        }
+    }
+
+    /// Atomic write: temp file in the same directory, then rename.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let tmp = path.with_extension("json.tmp");
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    }
+
+    pub fn add(&mut self, mut source: Source) -> Result<u32, ImportError> {
+        if self.sources.iter().any(|s| s.mdx == source.mdx) {
+            return Err(ImportError::AlreadyImported);
+        }
+        self.next_id += 1;
+        source.id = self.next_id;
+        self.sources.push(source);
+        Ok(self.next_id)
+    }
+
+    pub fn remove(&mut self, id: u32) -> bool {
+        let before = self.sources.len();
+        self.sources.retain(|s| s.id != id);
+        self.sources.len() != before
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mdictlib::{MddBuilder, MdxBuilder};
+
+    fn tmpdir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("hy-cat-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn write_mdx(path: &Path) {
+        let mut b = MdxBuilder::new();
+        b.add_entry("a", "A").unwrap();
+        let mut v = Vec::new();
+        b.finish(&mut v).unwrap();
+        std::fs::write(path, v).unwrap();
+    }
+
+    fn write_mdd(path: &Path) {
+        let mut b = MddBuilder::new();
+        b.add_resource("\\x.css", b"body{}").unwrap();
+        let mut v = Vec::new();
+        b.finish(&mut v).unwrap();
+        std::fs::write(path, v).unwrap();
+    }
+
+    #[test]
+    fn pair_missing_pair_and_errors() {
+        let d = tmpdir("inspect");
+        write_mdx(&d.join("p.mdx"));
+        write_mdd(&d.join("p.mdd"));
+        let s = inspect(&d.join("p.mdx")).unwrap();
+        assert_eq!(s.entry_count, 1);
+        assert_eq!(s.resource_count, Some(1));
+
+        write_mdx(&d.join("solo.mdx"));
+        let s = inspect(&d.join("solo.mdx")).unwrap();
+        assert!(s.mdd.is_none() && s.resource_count.is_none());
+
+        assert_eq!(inspect(&d.join("none.mdx")), Err(ImportError::NotFound));
+        assert_eq!(inspect(&d), Err(ImportError::NotAFile));
+        std::fs::write(d.join("x.txt"), "x").unwrap();
+        assert_eq!(inspect(&d.join("x.txt")), Err(ImportError::NotMdx));
+        std::fs::write(d.join("bad.mdx"), b"not a dictionary").unwrap();
+        assert!(matches!(inspect(&d.join("bad.mdx")), Err(ImportError::CorruptMdx(_))));
+
+        write_mdx(&d.join("q.mdx"));
+        std::fs::write(d.join("q.mdd"), b"junk").unwrap();
+        assert!(matches!(inspect(&d.join("q.mdx")), Err(ImportError::CorruptMdd(_))));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn catalog_roundtrip_dedup_and_malformed() {
+        let d = tmpdir("catalog");
+        write_mdx(&d.join("p.mdx"));
+        let src = inspect(&d.join("p.mdx")).unwrap();
+        let file = d.join("sub").join("catalog.json");
+        let mut c = Catalog::load(&file).unwrap();
+        let id = c.add(src.clone()).unwrap();
+        assert_eq!(c.add(src), Err(ImportError::AlreadyImported));
+        c.save(&file).unwrap();
+        let again = Catalog::load(&file).unwrap();
+        assert_eq!(again.sources().len(), 1);
+        assert_eq!(again.sources()[0].id, id);
+        let mut again = again;
+        assert!(again.remove(id) && !again.remove(id));
+        std::fs::write(&file, "{ broken").unwrap();
+        assert!(Catalog::load(&file).is_err());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}

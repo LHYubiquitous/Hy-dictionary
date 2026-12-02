@@ -7,6 +7,8 @@ use mdictlib::{ChecksumPolicy, Error as MdictError, MdxFile, OpenOptions};
 use std::collections::HashSet;
 use std::path::Path;
 
+pub mod catalog;
+
 const LINK_PREFIX: &str = "@@@LINK=";
 const MAX_REDIRECT_HOPS: usize = 8;
 const MAX_QUERY_CHARS: usize = 256;
