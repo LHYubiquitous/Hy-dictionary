@@ -1,10 +1,10 @@
 //! Phase 2 structured entry adapter with lossless raw fallback.
-//! Extracts dictionary-authored fields (phonetics, POS, definitions, examples,
-//! etymology, phrases) from common MDict/XHTML tags without inventing content.
+//! Groups senses by part of speech, separates English/Chinese definitions and
+//! examples without duplicating nested tags, and never silently truncates senses.
 
 use serde::Serialize;
 
-const MAX_ADAPT_BYTES: usize = 512 * 1024;
+const MAX_ADAPT_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -14,18 +14,39 @@ pub enum StructuredStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StructuredExample {
+    pub en: String,
+    pub zh: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StructuredSense {
+    pub definition_en: String,
+    pub definition_zh: Option<String>,
+    pub examples: Vec<StructuredExample>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PosGroup {
     pub pos: Option<String>,
-    pub definition: String,
-    pub examples: Vec<String>,
+    pub senses: Vec<StructuredSense>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PhoneticItem {
+    pub label: Option<String>,
+    pub ipa: String,
+    pub sound: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StructuredEntry {
     pub status: StructuredStatus,
     pub provenance: &'static str,
-    pub phonetics: Vec<String>,
-    pub senses: Vec<StructuredSense>,
+    pub phonetics: Vec<PhoneticItem>,
+    pub groups: Vec<PosGroup>,
+    pub total_senses: usize,
+    pub synonyms: Vec<String>,
     pub etymology: Vec<String>,
     pub phrases: Vec<String>,
 }
@@ -36,55 +57,71 @@ impl StructuredEntry {
             status: StructuredStatus::RawOnly,
             provenance: "dictionary-authored",
             phonetics: Vec::new(),
-            senses: Vec::new(),
+            groups: Vec::new(),
+            total_senses: 0,
+            synonyms: Vec::new(),
             etymology: Vec::new(),
             phrases: Vec::new(),
         }
     }
 }
 
-/// Extracts structured fields from raw dictionary HTML/XML. Falls back to
-/// `RawOnly` when input is oversized or no structured senses/fields are found.
+/// Extracts structured fields from raw dictionary HTML/XML without truncating
+/// senses. Falls back to `RawOnly` when no structured senses are found.
 pub fn extract(raw: &str) -> StructuredEntry {
     if raw.len() > MAX_ADAPT_BYTES || raw.trim().is_empty() {
         return StructuredEntry::raw_only();
     }
 
-    let mut phonetics = Vec::new();
-    let mut senses = Vec::new();
+    let phonetics = extract_phonetics(raw);
     let mut etymology = Vec::new();
-    let mut phrases = Vec::new();
-
-    // 1. Phonetics
-    for tag in ["phon", "ipa", "pron"] {
-        collect_tag_texts(raw, tag, 12, &mut phonetics);
-    }
-    collect_class_texts(raw, &["phon", "ipa", "pron"], 12, &mut phonetics);
-    dedup_preserve(&mut phonetics);
-
-    // 2. Etymology
     for tag in ["etym-g", "etym"] {
-        collect_tag_texts(raw, tag, 6, &mut etymology);
+        collect_tag_texts(raw, tag, 12, &mut etymology);
     }
-    collect_class_texts(raw, &["etymology", "etym"], 6, &mut etymology);
+    collect_class_texts(raw, &["etymology", "etym"], 12, &mut etymology);
     dedup_preserve(&mut etymology);
 
-    // 3. Phrases / Idioms
-    for tag in ["pv", "idm", "idiom"] {
-        collect_tag_texts(raw, tag, 20, &mut phrases);
+    let mut synonyms = Vec::new();
+    for tag in ["syn", "syns"] {
+        collect_tag_texts(raw, tag, 24, &mut synonyms);
     }
-    collect_class_texts(raw, &["phrase", "idiom"], 20, &mut phrases);
+    collect_class_texts(raw, &["synonym", "synonyms", "syn"], 24, &mut synonyms);
+    dedup_preserve(&mut synonyms);
+
+    let mut phrases = Vec::new();
+    for tag in ["pv", "idm", "idiom"] {
+        collect_tag_texts(raw, tag, 40, &mut phrases);
+    }
+    collect_class_texts(raw, &["phrase", "idiom"], 40, &mut phrases);
     dedup_preserve(&mut phrases);
 
-    // 4. Senses: try hy-fixture-v1 `<section class="sense" data-pos="...">` first
-    extract_fixture_senses(raw, &mut senses);
+    // 1. Try hy-fixture-v1 `<section class="sense" data-pos="...">`
+    let mut groups = extract_fixture_groups(raw);
 
-    // 5. Fallback to common MDict sense/definition/example tags if no fixture senses
-    if senses.is_empty() {
-        extract_mdict_senses(raw, &mut senses);
+    // 2. Try Oxford-style POS groups (`<p-g>`) so verb/noun/adj stay properly separated
+    if groups.is_empty() {
+        groups = extract_pg_groups(raw);
     }
 
-    if senses.is_empty() {
+    // 3. Fallback to flat `<sn-g>` or `<def>` blocks
+    if groups.is_empty() {
+        let senses = extract_sng_senses(raw);
+        if !senses.is_empty() {
+            let pos = first_pos_in(raw);
+            groups.push(PosGroup { pos, senses });
+        }
+    }
+
+    if groups.is_empty() {
+        let senses = extract_generic_def_senses(raw);
+        if !senses.is_empty() {
+            let pos = first_pos_in(raw);
+            groups.push(PosGroup { pos, senses });
+        }
+    }
+
+    let total_senses: usize = groups.iter().map(|g| g.senses.len()).sum();
+    if total_senses == 0 {
         return StructuredEntry::raw_only();
     }
 
@@ -92,13 +129,84 @@ pub fn extract(raw: &str) -> StructuredEntry {
         status: StructuredStatus::Structured,
         provenance: "dictionary-authored",
         phonetics,
-        senses,
+        groups,
+        total_senses,
+        synonyms,
         etymology,
         phrases,
     }
 }
 
-fn extract_fixture_senses(raw: &str, out: &mut Vec<StructuredSense>) {
+fn extract_phonetics(raw: &str) -> Vec<PhoneticItem> {
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+
+    // Oxford-style `<pron-g-blk>` with BrE/NAmE + `<phon>` + `snd://`
+    for blk in extract_balanced_blocks(raw, "pron-g-blk") {
+        let label = if blk.contains("BrE") || blk.contains("bre") {
+            Some("BrE".to_owned())
+        } else if blk.contains("NAmE") || blk.contains("name") {
+            Some("NAmE".to_owned())
+        } else {
+            None
+        };
+        let sound = extract_sound_href(&blk);
+        let mut phons = Vec::new();
+        collect_tag_texts(&blk, "phon", 4, &mut phons);
+        for ipa in phons {
+            let key = (label.clone(), ipa.clone());
+            if !seen.contains(&key) {
+                seen.push(key);
+                out.push(PhoneticItem {
+                    label: label.clone(),
+                    ipa,
+                    sound: sound.clone(),
+                });
+            }
+        }
+        if out.len() >= 12 {
+            break;
+        }
+    }
+
+    if out.is_empty() {
+        let mut raw_phons = Vec::new();
+        for tag in ["phon", "ipa", "pron"] {
+            collect_tag_texts(raw, tag, 12, &mut raw_phons);
+        }
+        collect_class_texts(raw, &["phon", "ipa", "pron"], 12, &mut raw_phons);
+        dedup_preserve(&mut raw_phons);
+        for ipa in raw_phons {
+            out.push(PhoneticItem {
+                label: None,
+                ipa,
+                sound: None,
+            });
+        }
+    }
+
+    out
+}
+
+fn extract_sound_href(html: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    for prefix in ["href=\"snd://", "href=\"sound://", "href='snd://", "href='sound://"] {
+        if let Some(pos) = lower.find(prefix) {
+            let quote = prefix.as_bytes()[5] as char;
+            let start = pos + prefix.len();
+            if let Some(end) = html[start..].find(quote) {
+                let target = html[start..start + end].trim_start_matches('/');
+                if !target.is_empty() {
+                    return Some(target.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_fixture_groups(raw: &str) -> Vec<PosGroup> {
+    let mut groups: Vec<PosGroup> = Vec::new();
     let mut pos = 0;
     while let Some(rel) = raw[pos..].find("<section") {
         let start = pos + rel;
@@ -115,91 +223,262 @@ fn extract_fixture_senses(raw: &str, out: &mut Vec<StructuredSense>) {
         }
         let pos_val = attr_value(open_tag, "data-pos").filter(|s| !s.is_empty());
         let mut defs = Vec::new();
-        collect_class_texts(body, &["definition"], 8, &mut defs);
-        let mut examples = Vec::new();
-        collect_class_texts(body, &["example"], 12, &mut examples);
+        collect_class_texts(body, &["definition"], 16, &mut defs);
+        let mut ex_texts = Vec::new();
+        collect_class_texts(body, &["example"], 16, &mut ex_texts);
+        let examples: Vec<StructuredExample> = ex_texts
+            .into_iter()
+            .map(|en| StructuredExample { en, zh: None })
+            .collect();
+
         for def in defs {
-            out.push(StructuredSense {
-                pos: pos_val.clone(),
-                definition: def,
+            let sense = StructuredSense {
+                definition_en: def,
+                definition_zh: None,
                 examples: examples.clone(),
-            });
+            };
+            if let Some(g) = groups.iter_mut().find(|g| g.pos == pos_val) {
+                g.senses.push(sense);
+            } else {
+                groups.push(PosGroup {
+                    pos: pos_val.clone(),
+                    senses: vec![sense],
+                });
+            }
         }
     }
+    groups
 }
 
-fn extract_mdict_senses(raw: &str, out: &mut Vec<StructuredSense>) {
-    // Collect top-level POS tags if present
-    let mut pos_list = Vec::new();
-    for tag in ["pos", "gram"] {
-        collect_tag_texts(raw, tag, 10, &mut pos_list);
+fn extract_pg_groups(raw: &str) -> Vec<PosGroup> {
+    let mut groups = Vec::new();
+    for container in ["subentry-g", "p-g"] {
+        for blk in extract_balanced_blocks(raw, container) {
+            let pos = first_pos_in(&blk);
+            let senses = extract_sng_senses(&blk);
+            if !senses.is_empty() {
+                groups.push(PosGroup { pos, senses });
+            }
+        }
+        if !groups.is_empty() {
+            break;
+        }
     }
-    collect_class_texts(raw, &["pos"], 10, &mut pos_list);
-    let default_pos = pos_list.into_iter().next();
+    groups
+}
 
-    // Try `<sn-g>` blocks (Oxford-style sense groups)
+fn extract_sng_senses(scope: &str) -> Vec<StructuredSense> {
+    let mut out = Vec::new();
+    for body in extract_balanced_blocks(scope, "sn-g") {
+        // Avoid double-counting nested `<sn-g>` containers: only emit leaf `<sn-g>`
+        // or ones that directly own a `<def>` before any nested `<sn-g>`.
+        let own_slice = match find_tag_ci(&body, "sn-g") {
+            Some(nested_at) => &body[..nested_at],
+            None => &body,
+        };
+
+        let def_blocks = extract_balanced_blocks(own_slice, "def");
+        let mut en_parts = Vec::new();
+        let mut zh_parts = Vec::new();
+        for def_html in &def_blocks {
+            let en = strip_tags_and_collapse(&remove_tag_blocks(def_html, "chn"));
+            if !en.is_empty() {
+                en_parts.push(en);
+            }
+            for chn in extract_balanced_blocks(def_html, "chn") {
+                let z = strip_tags_and_collapse(&chn);
+                if !z.is_empty() {
+                    zh_parts.push(z);
+                }
+            }
+        }
+        // Some dictionaries place `<chn>` right after `</def>` instead of inside `<def>`
+        if zh_parts.is_empty() && !def_blocks.is_empty() {
+            let without_examples = remove_tag_blocks(own_slice, "x-g");
+            for chn in extract_balanced_blocks(&without_examples, "chn") {
+                let z = strip_tags_and_collapse(&chn);
+                if !z.is_empty() {
+                    zh_parts.push(z);
+                }
+            }
+        }
+        dedup_preserve(&mut en_parts);
+        dedup_preserve(&mut zh_parts);
+
+        let definition_en = en_parts.join("; ");
+        let definition_zh = (!zh_parts.is_empty()).then(|| zh_parts.join("；"));
+        if definition_en.is_empty() && definition_zh.is_none() {
+            continue;
+        }
+
+        let mut examples = Vec::new();
+        for xg in extract_balanced_blocks(own_slice, "x-g") {
+            let mut ex_en = String::new();
+            for x in extract_balanced_blocks(&xg, "x") {
+                let cleaned = strip_tags_and_collapse(&remove_tag_blocks(&x, "chn"));
+                if !cleaned.is_empty() {
+                    ex_en = cleaned;
+                    break;
+                }
+            }
+            let mut ex_zh = None;
+            for tx in extract_balanced_blocks(&xg, "tx")
+                .into_iter()
+                .chain(extract_balanced_blocks(&xg, "chn"))
+            {
+                let cleaned = strip_tags_and_collapse(&tx);
+                if !cleaned.is_empty() {
+                    ex_zh = Some(cleaned);
+                    break;
+                }
+            }
+            if !ex_en.is_empty() {
+                examples.push(StructuredExample {
+                    en: ex_en,
+                    zh: ex_zh,
+                });
+            }
+        }
+
+        let has_en = !definition_en.is_empty();
+        out.push(StructuredSense {
+            definition_en: if has_en {
+                definition_en
+            } else {
+                definition_zh.clone().unwrap_or_default()
+            },
+            definition_zh: if has_en { definition_zh } else { None },
+            examples,
+        });
+    }
+    out
+}
+
+fn extract_generic_def_senses(raw: &str) -> Vec<StructuredSense> {
+    let mut defs = Vec::new();
+    collect_tag_texts(raw, "def", 100, &mut defs);
+    collect_class_texts(raw, &["definition", "def"], 100, &mut defs);
+    dedup_preserve(&mut defs);
+    let mut ex_texts = Vec::new();
+    collect_tag_texts(raw, "ex", 40, &mut ex_texts);
+    collect_class_texts(raw, &["example", "ex"], 40, &mut ex_texts);
+    dedup_preserve(&mut ex_texts);
+
+    defs.into_iter()
+        .enumerate()
+        .map(|(i, def)| StructuredSense {
+            definition_en: def,
+            definition_zh: None,
+            examples: if i == 0 {
+                ex_texts
+                    .iter()
+                    .cloned()
+                    .map(|en| StructuredExample { en, zh: None })
+                    .collect()
+            } else {
+                Vec::new()
+            },
+        })
+        .collect()
+}
+
+fn first_pos_in(html: &str) -> Option<String> {
+    let mut list = Vec::new();
+    for tag in ["pos", "gram"] {
+        collect_tag_texts(html, tag, 1, &mut list);
+        if !list.is_empty() {
+            return list.into_iter().next();
+        }
+    }
+    collect_class_texts(html, &["pos"], 1, &mut list);
+    list.into_iter().next()
+}
+
+/// Extracts inner HTML of balanced `<tag ...>...</tag>` blocks (handles nesting).
+fn extract_balanced_blocks(raw: &str, tag: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let lower = raw.to_ascii_lowercase();
+    let open_pat = format!("<{tag}");
+    let close_pat = format!("</{tag}>");
     let mut pos = 0;
-    while let Some(rel) = find_tag_ci(&raw[pos..], "sn-g") {
-        let start = pos + rel;
-        let Some(gt) = raw[start..].find('>') else { break };
-        let body_start = start + gt + 1;
-        let Some(end_rel) = find_closing_ci(&raw[body_start..], "sn-g") else {
+
+    while let Some(rel_open) = find_tag_in_lower(&lower[pos..], &open_pat) {
+        let start = pos + rel_open;
+        let Some(gt_rel) = raw[start..].find('>') else {
             break;
         };
-        let body = &raw[body_start..body_start + end_rel];
-        pos = body_start + end_rel + "</sn-g>".len();
-
-        let mut defs = Vec::new();
-        for tag in ["def", "chn"] {
-            collect_tag_texts(body, tag, 4, &mut defs);
+        let body_start = start + gt_rel + 1;
+        if raw[start..body_start].ends_with("/>") {
+            pos = body_start;
+            continue;
         }
-        let mut examples = Vec::new();
-        for tag in ["x-g", "x"] {
-            collect_tag_texts(body, tag, 6, &mut examples);
+        let mut depth = 1usize;
+        let mut scan = body_start;
+        let mut found_end = None;
+        while scan < lower.len() {
+            let next_open = find_tag_in_lower(&lower[scan..], &open_pat).map(|p| scan + p);
+            let next_close = lower[scan..].find(&close_pat).map(|p| scan + p);
+            match (next_open, next_close) {
+                (_, None) => break,
+                (Some(o), Some(c)) if o < c => {
+                    if let Some(ogt) = raw[o..].find('>') {
+                        if !raw[o..=o + ogt].ends_with("/>") {
+                            depth += 1;
+                        }
+                        scan = o + ogt + 1;
+                    } else {
+                        break;
+                    }
+                }
+                (_, Some(c)) => {
+                    depth -= 1;
+                    if depth == 0 {
+                        found_end = Some(c);
+                        break;
+                    }
+                    scan = c + close_pat.len();
+                }
+            }
         }
-        dedup_preserve(&mut examples);
-
-        let combined_def = defs.join(" ");
-        if !combined_def.is_empty() {
-            out.push(StructuredSense {
-                pos: default_pos.clone(),
-                definition: combined_def,
-                examples,
-            });
-        }
-        if out.len() >= 30 {
-            break;
-        }
-    }
-
-    // Generic fallback: `<def>` or `<span class="definition">` outside `<sn-g>`
-    if out.is_empty() {
-        let mut defs = Vec::new();
-        collect_tag_texts(raw, "def", 20, &mut defs);
-        collect_class_texts(raw, &["definition", "def"], 20, &mut defs);
-        dedup_preserve(&mut defs);
-        let mut examples = Vec::new();
-        collect_tag_texts(raw, "ex", 10, &mut examples);
-        collect_class_texts(raw, &["example", "ex"], 10, &mut examples);
-        dedup_preserve(&mut examples);
-
-        for (idx, def) in defs.into_iter().enumerate() {
-            out.push(StructuredSense {
-                pos: default_pos.clone(),
-                definition: def,
-                examples: if idx == 0 { examples.clone() } else { Vec::new() },
-            });
+        if let Some(end) = found_end {
+            out.push(raw[body_start..end].to_owned());
+            pos = end + close_pat.len();
+        } else {
+            pos = body_start;
         }
     }
+    out
 }
 
-fn find_tag_ci(haystack: &str, tag: &str) -> Option<usize> {
-    let needle = format!("<{tag}");
-    let lower = haystack.to_ascii_lowercase();
+fn remove_tag_blocks(raw: &str, tag: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    let open_pat = format!("<{tag}");
+    let close_pat = format!("</{tag}>");
+    let mut out = String::with_capacity(raw.len());
+    let mut pos = 0;
+    while let Some(rel) = find_tag_in_lower(&lower[pos..], &open_pat) {
+        let start = pos + rel;
+        out.push_str(&raw[pos..start]);
+        let Some(gt) = raw[start..].find('>') else {
+            pos = raw.len();
+            break;
+        };
+        let body_start = start + gt + 1;
+        if let Some(end_rel) = lower[body_start..].find(&close_pat) {
+            pos = body_start + end_rel + close_pat.len();
+        } else {
+            pos = body_start;
+        }
+    }
+    out.push_str(&raw[pos..]);
+    out
+}
+
+fn find_tag_in_lower(lower: &str, open_pat: &str) -> Option<usize> {
     let mut offset = 0;
-    while let Some(pos) = lower[offset..].find(&needle) {
+    while let Some(pos) = lower[offset..].find(open_pat) {
         let abs = offset + pos;
-        let after = abs + needle.len();
+        let after = abs + open_pat.len();
         if after < lower.len() {
             let next = lower.as_bytes()[after];
             if next == b'>' || next.is_ascii_whitespace() || next == b'/' {
@@ -211,31 +490,25 @@ fn find_tag_ci(haystack: &str, tag: &str) -> Option<usize> {
     None
 }
 
+fn find_tag_ci(haystack: &str, tag: &str) -> Option<usize> {
+    let lower = haystack.to_ascii_lowercase();
+    find_tag_in_lower(&lower, &format!("<{tag}"))
+}
+
 fn find_closing_ci(haystack: &str, tag: &str) -> Option<usize> {
     let needle = format!("</{tag}>");
     haystack.to_ascii_lowercase().find(&needle)
 }
 
 fn collect_tag_texts(raw: &str, tag: &str, limit: usize, out: &mut Vec<String>) {
-    let mut pos = 0;
-    while out.len() < limit {
-        let Some(rel) = find_tag_ci(&raw[pos..], tag) else {
+    for body in extract_balanced_blocks(raw, tag) {
+        if out.len() >= limit {
             break;
-        };
-        let start = pos + rel;
-        let Some(gt) = raw[start..].find('>') else {
-            break;
-        };
-        let body_start = start + gt + 1;
-        let Some(end_rel) = find_closing_ci(&raw[body_start..], tag) else {
-            pos = body_start;
-            continue;
-        };
-        let text = strip_tags_and_collapse(&raw[body_start..body_start + end_rel]);
+        }
+        let text = strip_tags_and_collapse(&body);
         if !text.is_empty() {
             out.push(text);
         }
-        pos = body_start + end_rel + tag.len() + 3;
     }
 }
 
@@ -335,25 +608,44 @@ mod tests {
         let s = extract(html);
         assert_eq!(s.status, StructuredStatus::Structured);
         assert_eq!(s.provenance, "dictionary-authored");
-        assert_eq!(s.phonetics, vec!["/rʌn/"]);
-        assert_eq!(s.senses.len(), 1);
-        assert_eq!(s.senses[0].pos.as_deref(), Some("verb"));
-        assert_eq!(s.senses[0].definition, "move fast on foot");
-        assert_eq!(s.senses[0].examples, vec!["She runs every morning."]);
+        assert_eq!(s.phonetics[0].ipa, "/rʌn/");
+        assert_eq!(s.groups.len(), 1);
+        assert_eq!(s.groups[0].pos.as_deref(), Some("verb"));
+        assert_eq!(s.groups[0].senses[0].definition_en, "move fast on foot");
+        assert_eq!(s.groups[0].senses[0].examples[0].en, "She runs every morning.");
         assert_eq!(s.etymology, vec!["Old English rinnan"]);
     }
 
     #[test]
-    fn extracts_mdict_tags_and_falls_back_on_unstructured_html() {
-        let mdict = r#"<h-g><phon>went</phon><sn-g><def>past tense of go</def><x-g><x>He went home.</x></x-g></sn-g><etym-g>Old English</etym-g></h-g>"#;
-        let s = extract(mdict);
+    fn groups_by_pos_separates_bilingual_and_never_truncates() {
+        let mut verb_senses = String::new();
+        for i in 0..35 {
+            verb_senses.push_str(&format!(
+                "<sn-g><def>verb def {i}<chn>动词义项{i}</chn></def><x-g><x>Ex {i}</x><tx>例句{i}</tx></x-g></sn-g>"
+            ));
+        }
+        let html = format!(
+            "<h-g><pron-g-blk>BrE<phon>rʌn</phon><a href=\"snd://run_gb.mp3\"></a></pron-g-blk><p-g><pos>verb</pos>{verb_senses}</p-g><p-g><pos>noun</pos><sn-g><def>a period of running<chn>跑步</chn></def></sn-g></p-g></h-g>"
+        );
+        let s = extract(&html);
         assert_eq!(s.status, StructuredStatus::Structured);
-        assert_eq!(s.phonetics, vec!["went"]);
-        assert_eq!(s.senses[0].definition, "past tense of go");
-        assert_eq!(s.senses[0].examples, vec!["He went home."]);
-        assert_eq!(s.etymology, vec!["Old English"]);
+        assert_eq!(s.phonetics[0].label.as_deref(), Some("BrE"));
+        assert_eq!(s.phonetics[0].sound.as_deref(), Some("run_gb.mp3"));
+        assert_eq!(s.groups.len(), 2);
+        assert_eq!(s.groups[0].pos.as_deref(), Some("verb"));
+        assert_eq!(s.groups[0].senses.len(), 35);
+        assert_eq!(s.groups[0].senses[0].definition_en, "verb def 0");
+        assert_eq!(s.groups[0].senses[0].definition_zh.as_deref(), Some("动词义项0"));
+        assert_eq!(s.groups[0].senses[0].examples[0].en, "Ex 0");
+        assert_eq!(s.groups[0].senses[0].examples[0].zh.as_deref(), Some("例句0"));
+        assert_eq!(s.groups[1].pos.as_deref(), Some("noun"));
+        assert_eq!(s.groups[1].senses.len(), 1);
+        assert_eq!(s.total_senses, 36);
+    }
 
-        let unstructured = "<div>plain unstructured note</div>";
-        assert_eq!(extract(unstructured).status, StructuredStatus::RawOnly);
+    #[test]
+    fn falls_back_to_raw_only_when_no_senses() {
+        let xref = "<h-g><phon>went</phon><xr-gs>past tense of go</xr-gs></h-g>";
+        assert_eq!(extract(xref).status, StructuredStatus::RawOnly);
     }
 }

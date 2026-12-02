@@ -121,54 +121,163 @@ function renderSources(list) {
   if (list.length === 0) status.textContent = 'No dictionary imported. Click “Import…” and choose an .mdx file.';
 }
 
-function buildStructuredView(s) {
+function playSound(sourceId, key) {
+  const cleanKey = key.replace(/^\/+/, '');
+  const url = `hyres://localhost/${sourceId}/${cleanKey}`;
+  const audio = new Audio(url);
+  audio.play().catch(() => {
+    status.textContent = `Audio unavailable or unsupported format in MDD: ${cleanKey}`;
+  });
+}
+
+function buildStructuredView(s, sourceId) {
   const wrap = document.createElement('div');
   wrap.className = 'structured-body';
 
-  if (s.phonetics.length) {
-    const p = document.createElement('div');
-    p.className = 'mod-phonetics';
-    p.textContent = s.phonetics.join(' · ');
-    wrap.append(p);
-  }
-  for (const sense of s.senses) {
-    const item = document.createElement('div');
-    item.className = 'sense-item';
-    const defLine = document.createElement('div');
-    if (sense.pos) {
-      const pos = document.createElement('span');
-      pos.className = 'mod-pos';
-      pos.textContent = sense.pos;
-      defLine.append(pos);
-    }
-    const def = document.createElement('span');
-    def.className = 'mod-definitions';
-    def.textContent = sense.definition;
-    defLine.append(def);
-    item.append(defLine);
-    if (sense.examples.length) {
-      const ul = document.createElement('ul');
-      ul.className = 'mod-examples';
-      for (const ex of sense.examples) {
-        const li = document.createElement('li');
-        li.textContent = ex;
-        ul.append(li);
+  if (s.phonetics && s.phonetics.length) {
+    const pRow = document.createElement('div');
+    pRow.className = 'mod-phonetics';
+    for (const ph of s.phonetics) {
+      const chip = document.createElement('span');
+      chip.className = 'phon-chip';
+      if (ph.label) {
+        const lbl = document.createElement('span');
+        lbl.className = 'phon-label';
+        lbl.textContent = ph.label;
+        chip.append(lbl);
       }
-      item.append(ul);
+      chip.append(document.createTextNode(`/${ph.ipa.replace(/^\/|\/$/g, '')}/`));
+      if (ph.sound) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'sound-btn';
+        btn.textContent = '🔊';
+        btn.title = `Play ${ph.sound}`;
+        btn.addEventListener('click', () => playSound(sourceId, ph.sound));
+        chip.append(btn);
+      }
+      pRow.append(chip);
     }
-    wrap.append(item);
+    wrap.append(pRow);
   }
-  if (s.etymology.length) {
-    const et = document.createElement('div');
-    et.className = 'mod-etymology';
-    et.textContent = `Etymology: ${s.etymology.join(' · ')}`;
-    wrap.append(et);
+
+  for (const group of (s.groups || [])) {
+    const gEl = document.createElement('div');
+    gEl.className = 'pos-group';
+
+    if (group.pos) {
+      const gHead = document.createElement('div');
+      gHead.className = 'pos-header';
+      const posBadge = document.createElement('span');
+      posBadge.className = 'mod-pos';
+      posBadge.textContent = group.pos;
+      const cnt = document.createElement('span');
+      cnt.className = 'pos-count';
+      cnt.textContent = `${group.senses.length} sense${group.senses.length === 1 ? '' : 's'}`;
+      gHead.append(posBadge, cnt);
+      gEl.append(gHead);
+    }
+
+    const ol = document.createElement('ol');
+    ol.className = 'sense-list';
+    const initialLimit = 6;
+    const extraItems = [];
+
+    group.senses.forEach((sense, idx) => {
+      const li = document.createElement('li');
+      li.className = 'sense-item';
+      if (idx >= initialLimit) {
+        li.classList.add('hidden');
+        extraItems.push(li);
+      }
+      const num = document.createElement('span');
+      num.className = 'sense-num';
+      num.textContent = `${idx + 1}.`;
+
+      const content = document.createElement('div');
+      const defWrap = document.createElement('div');
+      defWrap.className = 'mod-definitions';
+      const en = document.createElement('div');
+      en.className = 'sense-en';
+      en.textContent = sense.definition_en;
+      defWrap.append(en);
+      if (sense.definition_zh) {
+        const zh = document.createElement('div');
+        zh.className = 'sense-zh';
+        zh.textContent = sense.definition_zh;
+        defWrap.append(zh);
+      }
+      content.append(defWrap);
+
+      if (sense.examples && sense.examples.length) {
+        const ul = document.createElement('ul');
+        ul.className = 'mod-examples';
+        for (const ex of sense.examples) {
+          const exLi = document.createElement('li');
+          const exEn = document.createElement('div');
+          exEn.className = 'ex-en';
+          exEn.textContent = ex.en;
+          exLi.append(exEn);
+          if (ex.zh) {
+            const exZh = document.createElement('div');
+            exZh.className = 'ex-zh';
+            exZh.textContent = ex.zh;
+            exLi.append(exZh);
+          }
+          ul.append(exLi);
+        }
+        content.append(ul);
+      }
+
+      li.append(num, content);
+      ol.append(li);
+    });
+
+    gEl.append(ol);
+    if (extraItems.length > 0) {
+      const more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'expand-btn';
+      more.textContent = `Show all ${group.senses.length} senses (+${extraItems.length})`;
+      let expanded = false;
+      more.addEventListener('click', () => {
+        expanded = !expanded;
+        extraItems.forEach((el) => el.classList.toggle('hidden', !expanded));
+        more.textContent = expanded
+          ? 'Show fewer'
+          : `Show all ${group.senses.length} senses (+${extraItems.length})`;
+      });
+      gEl.append(more);
+    }
+    wrap.append(gEl);
   }
-  if (s.phrases.length) {
+
+  if (s.synonyms && s.synonyms.length) {
+    const syn = document.createElement('div');
+    syn.className = 'meta-block mod-phrases';
+    const lbl = document.createElement('span');
+    lbl.className = 'meta-label';
+    lbl.textContent = 'Synonyms:';
+    syn.append(lbl, document.createTextNode(s.synonyms.join(' · ')));
+    wrap.append(syn);
+  }
+  if (s.phrases && s.phrases.length) {
     const ph = document.createElement('div');
-    ph.className = 'mod-phrases';
-    ph.textContent = `Phrases: ${s.phrases.join(' · ')}`;
+    ph.className = 'meta-block mod-phrases';
+    const lbl = document.createElement('span');
+    lbl.className = 'meta-label';
+    lbl.textContent = 'Phrases:';
+    ph.append(lbl, document.createTextNode(s.phrases.join(' · ')));
     wrap.append(ph);
+  }
+  if (s.etymology && s.etymology.length) {
+    const et = document.createElement('div');
+    et.className = 'meta-block mod-etymology';
+    const lbl = document.createElement('span');
+    lbl.className = 'meta-label';
+    lbl.textContent = 'Etymology:';
+    et.append(lbl, document.createTextNode(s.etymology.join(' · ')));
+    wrap.append(et);
   }
   return wrap;
 }
@@ -272,7 +381,7 @@ async function runLookup(query, keepSentence = false) {
       actions.className = 'hit-actions';
 
       const hasStructured = hit.structured.status === 'structured';
-      const structView = hasStructured ? buildStructuredView(hit.structured) : null;
+      const structView = hasStructured ? buildStructuredView(hit.structured, hit.source_id) : null;
 
       const frame = document.createElement('iframe');
       frame.className = 'entry-frame';
@@ -294,7 +403,7 @@ async function runLookup(query, keepSentence = false) {
             } else if (a.dataset.externalLink) {
               status.textContent = `Blocked external link: ${a.dataset.externalLink}`;
             } else if (a.dataset.soundLink) {
-              status.textContent = `Audio link: ${a.dataset.soundLink}`;
+              playSound(hit.source_id, a.dataset.soundLink);
             }
           });
         } catch (_) {}

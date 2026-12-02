@@ -151,6 +151,9 @@ fn classify_and_validate(lower_key: &str, bytes: &[u8]) -> Option<&'static str> 
     if lower_key.ends_with(".ogg") {
         return Some("audio/ogg");
     }
+    if lower_key.ends_with(".m4a") {
+        return Some("audio/mp4");
+    }
     // Block .svg and unknown binary types until an SVG sanitizer is validated.
     None
 }
