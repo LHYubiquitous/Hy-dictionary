@@ -40,10 +40,40 @@
     <button id="tr-save" type="button">Save</button>
   </div>
 </details>
+<details id="ai-settings-box">
+  <summary>AI Settings (Manual Only)</summary>
+  <div id="ai-config-bar">
+    <input id="ai-base-url" type="url" placeholder="https://api.openai.com/v1 or http://127.0.0.1:11434/v1">
+    <input id="ai-model" type="text" placeholder="Model ID (e.g. gpt-4o-mini)">
+    <button id="ai-save" type="button">Save</button>
+    <button id="ai-test" type="button">Test</button>
+  </div>
+  <div id="ai-key-bar">
+    <input id="ai-key-input" type="password" autocomplete="off" placeholder="API Key (stored in macOS Keychain)">
+    <button id="ai-key-save" type="button">Save Key</button>
+    <button id="ai-key-clear" type="button">Clear Key</button>
+    <span id="ai-key-status" class="source-meta"></span>
+  </div>
+</details>
 </div>
 <section id="sentence-box" class="hidden"></section>
 <p id="status" role="status"></p>
 <main id="results"></main>
+<section id="ai-bar" class="hidden">
+  <div class="ai-bar-controls">
+    <span class="ai-bar-label">Manual AI Supplement:</span>
+    <select id="ai-task" aria-label="AI task">
+      <option value="term">Term / Missing Entry</option>
+      <option value="context">Context Sense</option>
+      <option value="synonyms">Context Synonyms</option>
+      <option value="etymology">Etymology &amp; Roots</option>
+      <option value="sentence">Sentence Breakdown</option>
+      <option value="slang">Slang / Acronym</option>
+    </select>
+    <button id="ai-run" type="button">Ask AI</button>
+  </div>
+  <div id="ai-result" class="hidden"></div>
+</section>
 </div>
 <script src="app.js"></script>
 </body>

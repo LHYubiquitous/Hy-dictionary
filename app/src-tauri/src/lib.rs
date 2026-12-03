@@ -11,19 +11,24 @@ use std::sync::Mutex;
 use tauri::http::{Response, StatusCode};
 use tauri::Manager;
 
+mod ai;
 mod translate;
+use ai::{AiSettings, AiSettingsView, AiSupplementResponse};
 use translate::{TranslationResult, TranslationSettings};
 
 struct Inner {
     catalog: Catalog,
     catalog_path: PathBuf,
     settings_path: PathBuf,
+    ai_settings_path: PathBuf,
     app_data_dir: PathBuf,
     index_dir: PathBuf,
     open: HashMap<u32, Result<Dictionary, String>>,
     resources: HashMap<u32, ResourceStore>,
     translation: TranslationSettings,
     tr_cache: HashMap<String, TranslationResult>,
+    ai: AiSettings,
+    ai_cache: HashMap<String, AiSupplementResponse>,
 }
 
 struct AppState(Mutex<Inner>);
@@ -374,6 +379,99 @@ async fn analyze_sentence(
 }
 
 #[tauri::command]
+fn get_ai_settings(state: tauri::State<AppState>) -> Result<AiSettingsView, String> {
+    let inner = lock(&state)?;
+    Ok(AiSettingsView {
+        base_url: inner.ai.base_url.clone(),
+        model: inner.ai.model.clone(),
+        timeout_seconds: inner.ai.timeout_seconds,
+        max_tokens: inner.ai.max_tokens,
+        has_api_key: ai::read_api_key().is_some(),
+    })
+}
+
+#[tauri::command]
+fn set_ai_settings(
+    settings: AiSettings,
+    state: tauri::State<AppState>,
+) -> Result<AiSettingsView, String> {
+    let mut inner = lock(&state)?;
+    ai::save_settings(&inner.ai_settings_path, &settings)?;
+    inner.ai = settings;
+    inner.ai_cache.clear();
+    Ok(AiSettingsView {
+        base_url: inner.ai.base_url.clone(),
+        model: inner.ai.model.clone(),
+        timeout_seconds: inner.ai.timeout_seconds,
+        max_tokens: inner.ai.max_tokens,
+        has_api_key: ai::read_api_key().is_some(),
+    })
+}
+
+#[tauri::command]
+fn save_ai_key(api_key: String, state: tauri::State<AppState>) -> Result<bool, String> {
+    ai::save_api_key(&api_key)?;
+    if let Ok(mut inner) = lock(&state) {
+        inner.ai_cache.clear();
+    }
+    Ok(true)
+}
+
+#[tauri::command]
+fn clear_ai_key(state: tauri::State<AppState>) -> Result<bool, String> {
+    ai::clear_api_key()?;
+    if let Ok(mut inner) = lock(&state) {
+        inner.ai_cache.clear();
+    }
+    Ok(false)
+}
+
+#[tauri::command]
+async fn test_ai_connection(state: tauri::State<'_, AppState>) -> Result<String, String> {
+    let settings = {
+        let inner = lock(&state)?;
+        inner.ai.clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || ai::test_connection(&settings))
+        .await
+        .map_err(|e| format!("test task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn run_ai_supplement(
+    task: String,
+    query: String,
+    context: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<AiSupplementResponse, String> {
+    let cache_key = format!(
+        "{}|{}|{}",
+        task.trim(),
+        query.trim(),
+        context.as_deref().unwrap_or("").trim()
+    );
+    let (settings, cached) = {
+        let inner = lock(&state)?;
+        (inner.ai.clone(), inner.ai_cache.get(&cache_key).cloned())
+    };
+    if let Some(mut hit) = cached {
+        hit.cached = true;
+        return Ok(hit);
+    }
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        ai::run_supplement(&task, &query, context.as_deref(), &settings)
+    })
+    .await
+    .map_err(|e| format!("AI task failed: {e}"))?;
+    if res.status == "ok" {
+        if let Ok(mut inner) = lock(&state) {
+            inner.ai_cache.insert(cache_key, res.clone());
+        }
+    }
+    Ok(res)
+}
+
+#[tauri::command]
 fn search(query: String, state: tauri::State<AppState>) -> Result<SearchResponse, String> {
     let inner = lock(&state)?;
     Ok(execute_search(&inner, &query))
@@ -389,6 +487,7 @@ fn load_translation_settings(path: &std::path::Path) -> TranslationSettings {
 fn build_state(app_data_dir: PathBuf) -> AppState {
     let catalog_path = app_data_dir.join("catalog.json");
     let settings_path = app_data_dir.join("translation.json");
+    let ai_settings_path = app_data_dir.join("ai.json");
     let index_dir = app_data_dir.join("indexes");
     let (catalog, load_error) = match Catalog::load(&catalog_path) {
         Ok(c) => (c, None),
@@ -405,16 +504,20 @@ fn build_state(app_data_dir: PathBuf) -> AppState {
         }
     }
     let translation = load_translation_settings(&settings_path);
+    let ai = ai::load_settings(&ai_settings_path);
     let mut inner = Inner {
         catalog,
         catalog_path,
         settings_path,
+        ai_settings_path,
         app_data_dir,
         index_dir,
         open,
         resources,
         translation,
         tr_cache: HashMap::new(),
+        ai,
+        ai_cache: HashMap::new(),
     };
     if let Some(e) = load_error {
         // Do not overwrite an unreadable catalog; keep it untouched on disk.
@@ -480,6 +583,12 @@ pub fn run() {
             set_module_visibility,
             get_translation_settings,
             set_translation_settings,
+            get_ai_settings,
+            set_ai_settings,
+            save_ai_key,
+            clear_ai_key,
+            test_ai_connection,
+            run_ai_supplement,
             analyze_sentence,
             search
         ])
@@ -524,12 +633,15 @@ mod tests {
             catalog,
             catalog_path: PathBuf::from("unused.json"),
             settings_path: PathBuf::from("unused_settings.json"),
+            ai_settings_path: PathBuf::from("unused_ai.json"),
             app_data_dir: PathBuf::from("unused_dir"),
             index_dir: PathBuf::from("unused"),
             open,
             resources: HashMap::new(),
             translation: TranslationSettings::default(),
             tr_cache: HashMap::new(),
+            ai: AiSettings::default(),
+            ai_cache: HashMap::new(),
         };
         let res = execute_search(&inner, "run");
         assert!(res.hits.is_empty());

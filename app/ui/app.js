@@ -11,16 +11,35 @@ const queryMode = document.getElementById('query-mode');
 const trOnline = document.getElementById('tr-online');
 const trProvider = document.getElementById('tr-provider');
 const trEndpoint = document.getElementById('tr-endpoint');
+const aiBaseUrl = document.getElementById('ai-base-url');
+const aiModel = document.getElementById('ai-model');
+const aiKeyInput = document.getElementById('ai-key-input');
+const aiKeyStatus = document.getElementById('ai-key-status');
+const aiBar = document.getElementById('ai-bar');
+const aiTask = document.getElementById('ai-task');
+const aiRunBtn = document.getElementById('ai-run');
+const aiResult = document.getElementById('ai-result');
 
 let latest = 0; // request id: older responses are dropped (cancellation)
+let currentLookupQuery = '';
+let currentSentenceContext = '';
 let modules = { phonetics: true, pos: true, definitions: true, examples: true, etymology: true, phrases: true };
+
+function resetAiResult() {
+  aiResult.replaceChildren();
+  aiResult.classList.add('hidden');
+}
 
 function clearResults(message, keepSentence = false) {
   latest += 1;
   results.replaceChildren();
+  resetAiResult();
   if (!keepSentence) {
     sentenceBox.replaceChildren();
     sentenceBox.classList.add('hidden');
+    currentSentenceContext = '';
+    currentLookupQuery = '';
+    aiBar.classList.add('hidden');
   }
   status.textContent = message || '';
 }
@@ -354,6 +373,10 @@ function renderSentencePanel(analysis) {
 
 async function runLookup(query, keepSentence = false) {
   const id = ++latest;
+  currentLookupQuery = query;
+  resetAiResult();
+  aiBar.classList.remove('hidden');
+  if (keepSentence && currentSentenceContext) aiTask.value = 'context';
   status.textContent = 'Searching…';
   try {
     const res = await invoke('search', { query });
@@ -480,8 +503,13 @@ async function runSearch() {
     const analysis = await invoke('analyze_sentence', { query, forceSentence });
     if (id !== latest) return;
     if (analysis.is_sentence) {
+      currentSentenceContext = query;
+      currentLookupQuery = query;
       renderSentencePanel(analysis);
       results.replaceChildren();
+      resetAiResult();
+      aiTask.value = 'sentence';
+      aiBar.classList.remove('hidden');
       status.textContent = 'Click any highlighted phrase or word above (or drag-select a phrase) to look it up.';
       return;
     }
@@ -549,6 +577,123 @@ invoke('get_module_visibility').then((m) => {
   });
   applyModuleVisibility();
 }).catch(() => {});
+function renderAiSettings(v) {
+  aiBaseUrl.value = v.base_url || '';
+  aiModel.value = v.model || '';
+  aiKeyStatus.textContent = v.has_api_key ? 'API key saved in macOS Keychain' : 'No API key saved';
+}
+
+document.getElementById('ai-save').addEventListener('click', async () => {
+  try {
+    const saved = await invoke('set_ai_settings', {
+      settings: {
+        base_url: aiBaseUrl.value.trim(),
+        model: aiModel.value.trim(),
+        timeout_seconds: 20,
+        max_tokens: 600,
+      },
+    });
+    renderAiSettings(saved);
+    status.textContent = 'AI settings saved';
+  } catch (e) {
+    status.textContent = `AI settings error: ${e}`;
+  }
+});
+
+document.getElementById('ai-key-save').addEventListener('click', async () => {
+  const key = aiKeyInput.value.trim();
+  if (!key) { status.textContent = 'Enter an API key first'; return; }
+  try {
+    await invoke('save_ai_key', { apiKey: key });
+    aiKeyInput.value = '';
+    aiKeyStatus.textContent = 'API key saved in macOS Keychain';
+    status.textContent = 'API key saved securely in Keychain';
+  } catch (e) {
+    status.textContent = `Keychain error: ${e}`;
+  }
+});
+
+document.getElementById('ai-key-clear').addEventListener('click', async () => {
+  try {
+    await invoke('clear_ai_key');
+    aiKeyInput.value = '';
+    aiKeyStatus.textContent = 'No API key saved';
+    status.textContent = 'API key cleared from Keychain';
+  } catch (e) {
+    status.textContent = `Keychain error: ${e}`;
+  }
+});
+
+document.getElementById('ai-test').addEventListener('click', async () => {
+  status.textContent = 'Testing AI connection…';
+  try {
+    const msg = await invoke('test_ai_connection');
+    status.textContent = `AI: ${msg}`;
+  } catch (e) {
+    status.textContent = `AI test failed: ${e}`;
+  }
+});
+
+aiRunBtn.addEventListener('click', async () => {
+  const target = currentLookupQuery || q.value.trim();
+  if (!target) return;
+  aiRunBtn.disabled = true;
+  aiResult.replaceChildren();
+  aiResult.classList.remove('hidden');
+  const loading = document.createElement('div');
+  loading.className = 'ai-notes';
+  loading.textContent = 'Requesting AI supplement…';
+  aiResult.append(loading);
+  try {
+    const res = await invoke('run_ai_supplement', {
+      task: aiTask.value,
+      query: target,
+      context: currentSentenceContext && currentSentenceContext !== target ? currentSentenceContext : null,
+    });
+    aiResult.replaceChildren();
+    const badge = document.createElement('div');
+    badge.className = 'ai-badge';
+    badge.textContent = `AI Supplement · ${res.model || 'unconfigured'} · ${res.task}${res.cached ? ' · cached' : ''} · Not dictionary text`;
+    aiResult.append(badge);
+    if (res.status === 'ok' && res.output) {
+      const sum = document.createElement('div');
+      sum.className = 'ai-summary';
+      sum.textContent = res.output.summary;
+      aiResult.append(sum);
+      if (res.output.items && res.output.items.length) {
+        const ul = document.createElement('ul');
+        ul.className = 'ai-items';
+        for (const item of res.output.items) {
+          const li = document.createElement('li');
+          li.textContent = item;
+          ul.append(li);
+        }
+        aiResult.append(ul);
+      }
+      if (res.output.notes) {
+        const notes = document.createElement('div');
+        notes.className = 'ai-notes';
+        notes.textContent = res.output.notes;
+        aiResult.append(notes);
+      }
+    } else {
+      const err = document.createElement('div');
+      err.className = 'ai-notes';
+      err.textContent = res.message || `AI error: ${res.status}`;
+      aiResult.append(err);
+    }
+  } catch (e) {
+    aiResult.replaceChildren();
+    const err = document.createElement('div');
+    err.className = 'ai-notes';
+    err.textContent = `AI error: ${e}`;
+    aiResult.append(err);
+  } finally {
+    aiRunBtn.disabled = false;
+  }
+});
+
+invoke('get_ai_settings').then(renderAiSettings).catch(() => {});
 invoke('get_translation_settings').then((s) => {
   trOnline.checked = Boolean(s.online_enabled);
   trProvider.value = s.online_provider || 'mymemory';
