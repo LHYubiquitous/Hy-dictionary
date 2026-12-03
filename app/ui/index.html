@@ -8,14 +8,17 @@
 <body>
 <header>
   <select id="query-mode" aria-label="Query mode">
-    <option value="auto">Auto 自动</option>
-    <option value="word">Word 查词</option>
-    <option value="sentence">Sentence 翻译</option>
+    <option value="auto">Auto</option>
+    <option value="word">Word</option>
+    <option value="sentence">Sentence</option>
   </select>
-  <input id="q" type="search" autofocus autocomplete="off" spellcheck="false" placeholder="Search a word, phrase, or English sentence">
-  <button id="clear" type="button" aria-label="Clear">Clear</button>
+  <textarea id="q" rows="1" autofocus autocomplete="off" spellcheck="false" placeholder="Search a word, phrase, or sentence…"></textarea>
+  <button id="go" type="button" class="btn-primary">Enter</button>
+  <button id="clear" type="button">Clear</button>
   <button id="settings-open" type="button" class="icon-btn" aria-label="Settings" title="Settings">⚙</button>
 </header>
+
+<nav id="tab-bar" class="tab-bar hidden" aria-label="Open tabs"></nav>
 
 <div class="page-wrap">
   <section id="sentence-box" class="hidden"></section>
@@ -24,47 +27,58 @@
 
   <section id="ai-bar" class="hidden">
     <div class="ai-bar-head">
-      <span class="ai-bar-label">AI Supplement 辅助补充 (手动触发)</span>
+      <span class="ai-bar-label">AI Supplement</span>
       <div class="ai-bar-right">
         <select id="ai-active-profile" aria-label="AI Profile"></select>
         <button id="ai-run" type="button" class="btn-primary">Ask AI</button>
       </div>
     </div>
     <div id="ai-tasks" class="ai-chips">
-      <label class="ai-chip"><input type="checkbox" value="term" checked> Term 术语补全</label>
-      <label class="ai-chip"><input type="checkbox" value="context"> Context 语境义项</label>
-      <label class="ai-chip"><input type="checkbox" value="synonyms"> Synonyms 同义替换</label>
-      <label class="ai-chip"><input type="checkbox" value="etymology"> Etymology 词源构词</label>
-      <label class="ai-chip"><input type="checkbox" value="sentence"> Sentence 句子拆解</label>
-      <label class="ai-chip"><input type="checkbox" value="slang"> Slang 俚语缩写</label>
+      <label class="ai-chip"><input type="checkbox" value="term" checked> Term 术语</label>
+      <label class="ai-chip"><input type="checkbox" value="context"> Context 语境</label>
+      <label class="ai-chip"><input type="checkbox" value="synonyms"> Synonyms 同义</label>
+      <label class="ai-chip"><input type="checkbox" value="etymology"> Etymology 词源</label>
+      <label class="ai-chip"><input type="checkbox" value="sentence"> Sentence 句子</label>
+      <label class="ai-chip"><input type="checkbox" value="slang"> Slang 俚语</label>
     </div>
     <div id="ai-result" class="hidden"></div>
   </section>
 </div>
 
+<div id="preview-popover" class="popover hidden" role="dialog" aria-label="Selection preview">
+  <div class="pop-head">
+    <strong id="pop-query"></strong>
+    <div class="pop-actions">
+      <button id="pop-open-tab" type="button" class="btn-primary btn-sm">Open in Tab ↗</button>
+      <button id="pop-close" type="button" class="btn-sm" aria-label="Close">✕</button>
+    </div>
+  </div>
+  <div id="pop-body" class="pop-body"></div>
+</div>
+
 <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Settings">
   <div class="modal-card">
     <div class="modal-head">
-      <h2>Settings 设置</h2>
+      <h2>Settings</h2>
       <button id="settings-close" type="button" aria-label="Close">✕</button>
     </div>
     <div class="modal-body">
       <section class="settings-sec">
         <div class="sec-head">
-          <h3 id="sources-summary">Dictionaries 词典管理</h3>
-          <button id="import" type="button">Import .mdx… 导入词典</button>
+          <h3 id="sources-summary">Dictionaries</h3>
+          <button id="import" type="button">Import .mdx…</button>
         </div>
         <div class="table-wrap">
           <table class="dict-table">
             <thead>
               <tr>
-                <th>Alias / Name 名称</th>
-                <th>Entries 词条</th>
-                <th>Search 检索</th>
-                <th>Display 显示</th>
-                <th>Priority 优先级</th>
-                <th>Top N 上限</th>
-                <th>Action 操作</th>
+                <th>Alias / Name</th>
+                <th>Entries</th>
+                <th class="center">Search</th>
+                <th class="center">Display</th>
+                <th>Priority</th>
+                <th>Top N</th>
+                <th>Action</th>
               </tr>
             </thead>
             <tbody id="sources"></tbody>
@@ -73,18 +87,18 @@
       </section>
 
       <section class="settings-sec">
-        <h3>Display &amp; Behavior 显示与交互</h3>
+        <h3>Display</h3>
         <div class="settings-row-flex">
-          <label>Default view 默认视图:
+          <label>Default view:
             <select id="default-view">
-              <option value="structured">Structured 结构化 (自动回退)</option>
-              <option value="rendered">Rendered 原始排版</option>
-              <option value="raw">Raw 源码</option>
+              <option value="structured">Structured</option>
+              <option value="rendered">Rendered</option>
+              <option value="raw">Raw</option>
             </select>
           </label>
           <label class="toggle-inline">
             <input id="clipboard-watch" type="checkbox">
-            Clipboard Watch 剪贴板自动查词 (类似 GoldenDict)
+            Clipboard Watch 剪贴板自动查词
           </label>
         </div>
         <div id="modules-bar">
@@ -98,48 +112,34 @@
       </section>
 
       <section class="settings-sec">
-        <h3>Sentence Translation 句子翻译</h3>
+        <h3>Translation</h3>
         <div id="translation-bar">
-          <label><input id="tr-online" type="checkbox"> Allow online fallback 允许在线回退 (离线模型不可用时)</label>
+          <label><input id="tr-online" type="checkbox"> Online fallback</label>
           <select id="tr-provider" aria-label="Online provider">
-            <option value="mymemory">MyMemory (free, opt-in)</option>
-            <option value="custom">Custom LibreTranslate URL</option>
+            <option value="mymemory">MyMemory</option>
+            <option value="custom">Custom URL</option>
           </select>
           <input id="tr-endpoint" type="url" placeholder="http://127.0.0.1:5000/translate">
-          <button id="tr-save" type="button">Save 保存</button>
+          <button id="tr-save" type="button">Save</button>
         </div>
       </section>
 
       <section class="settings-sec">
         <div class="sec-head">
-          <h3>AI Profiles 模型与接口 (多 API 支持 · 仅手动调用)</h3>
-          <button id="ai-add-profile" type="button">+ New Profile 新增接口</button>
-        </div>
-        <div class="ai-profile-editor">
-          <div class="ai-row">
-            <select id="ai-edit-select" aria-label="Select profile to edit"></select>
-            <input id="ai-prof-name" type="text" placeholder="Profile name (e.g. DeepSeek / OpenAI)">
-            <button id="ai-del-profile" type="button">Delete 删除</button>
-          </div>
-          <div class="ai-row">
-            <input id="ai-base-url" type="url" placeholder="Base URL (e.g. https://api.openai.com/v1)">
-          </div>
-          <div class="ai-row">
-            <input id="ai-key-input" type="password" autocomplete="off" placeholder="API Key (存 macOS 钥匙串)">
-            <button id="ai-key-save" type="button">Save Key 保存密钥</button>
-            <button id="ai-key-clear" type="button">Clear 清除</button>
-            <span id="ai-key-status" class="source-meta"></span>
-          </div>
-          <div class="ai-row">
-            <button id="ai-fetch-models" type="button">Fetch Models 拉取模型</button>
-            <select id="ai-model-select" aria-label="Fetched models">
-              <option value="">-- Click Fetch Models or type below --</option>
+          <h3>AI Providers</h3>
+          <div class="ai-add-row">
+            <select id="ai-preset-select" aria-label="Provider preset">
+              <option value="gemini">Gemini (Google AI)</option>
+              <option value="openai">OpenAI</option>
+              <option value="deepseek">DeepSeek</option>
+              <option value="antigravity">Antigravity</option>
+              <option value="ollama">Ollama</option>
+              <option value="custom">Custom</option>
             </select>
-            <input id="ai-model" type="text" placeholder="Model ID">
-            <button id="ai-save" type="button" class="btn-primary">Save Profile 保存配置</button>
+            <button id="ai-add-profile" type="button">+ Add</button>
           </div>
-          <div id="ai-editor-msg" class="source-meta"></div>
         </div>
+        <div id="ai-profiles-list" class="ai-profiles-list"></div>
       </section>
     </div>
   </div>

@@ -39,8 +39,16 @@ pub struct AiConfig {
 impl Default for AiConfig {
     fn default() -> Self {
         Self {
-            active_profile_id: "openai".to_owned(),
+            active_profile_id: "gemini".to_owned(),
             profiles: vec![
+                AiProfile {
+                    id: "gemini".to_owned(),
+                    name: "Gemini (Google AI)".to_owned(),
+                    base_url: "https://generativelanguage.googleapis.com/v1beta/openai".to_owned(),
+                    model: String::new(),
+                    timeout_seconds: default_timeout(),
+                    max_tokens: default_max_tokens(),
+                },
                 AiProfile {
                     id: "openai".to_owned(),
                     name: "OpenAI".to_owned(),
@@ -58,8 +66,16 @@ impl Default for AiConfig {
                     max_tokens: default_max_tokens(),
                 },
                 AiProfile {
+                    id: "antigravity".to_owned(),
+                    name: "Antigravity".to_owned(),
+                    base_url: "http://127.0.0.1:8045/v1".to_owned(),
+                    model: String::new(),
+                    timeout_seconds: default_timeout(),
+                    max_tokens: default_max_tokens(),
+                },
+                AiProfile {
                     id: "ollama".to_owned(),
-                    name: "Ollama (Local)".to_owned(),
+                    name: "Ollama".to_owned(),
                     base_url: "http://127.0.0.1:11434/v1".to_owned(),
                     model: String::new(),
                     timeout_seconds: default_timeout(),
@@ -278,7 +294,7 @@ pub fn fetch_models(profile: &AiProfile) -> Result<Vec<String>, String> {
     if let Some(arr) = json.get("data").and_then(|v| v.as_array()) {
         for item in arr {
             if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
-                models.push(id.to_owned());
+                models.push(id.strip_prefix("models/").unwrap_or(id).to_owned());
             }
         }
     } else if let Some(arr) = json.get("models").and_then(|v| v.as_array()) {
@@ -288,7 +304,7 @@ pub fn fetch_models(profile: &AiProfile) -> Result<Vec<String>, String> {
                 .or_else(|| item.get("id"))
                 .and_then(|v| v.as_str())
             {
-                models.push(id.to_owned());
+                models.push(id.strip_prefix("models/").unwrap_or(id).to_owned());
             }
         }
     }

@@ -361,9 +361,14 @@ fn extract_sng_senses(scope: &str) -> Vec<StructuredSense> {
 }
 
 fn extract_class_based_groups(raw: &str) -> Vec<PosGroup> {
+    // 1. Try New Oxford / ODECN style: each `<span class="def">` or `<div class="def">`
+    //    contains `<span class="en">` + `<span class="zh">` (or `<span class="cn">`) inside it,
+    //    OR consecutive EN-only and ZH-only defs that must be paired into one sense.
     let mut defs = Vec::new();
-    collect_tag_texts(raw, "def", 300, &mut defs);
-    collect_class_texts(raw, &["definition", "def", "odef", "sense", "JS"], 300, &mut defs);
+    collect_class_texts(raw, &["definition", "def", "sense", "JS"], 300, &mut defs);
+    if defs.is_empty() {
+        collect_tag_texts(raw, "def", 300, &mut defs);
+    }
     dedup_preserve(&mut defs);
     if defs.is_empty() {
         return Vec::new();
@@ -374,37 +379,60 @@ fn extract_class_based_groups(raw: &str) -> Vec<PosGroup> {
     dedup_preserve(&mut ex_texts);
 
     let pos = first_pos_in(raw);
-    let senses: Vec<StructuredSense> = defs
-        .into_iter()
-        .enumerate()
-        .map(|(i, text)| {
-            let (en, zh) = split_en_zh(&text);
-            StructuredSense {
-                definition_en: en,
-                definition_zh: zh,
-                examples: if i == 0 {
-                    ex_texts
-                        .iter()
-                        .take(6)
-                        .map(|t| {
-                            let (een, ezh) = split_en_zh(t);
-                            StructuredExample { en: een, zh: ezh }
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
-                },
+    let mut senses: Vec<StructuredSense> = Vec::new();
+    for raw_def in defs {
+        let trimmed = raw_def.trim();
+        if trimmed.is_empty() || is_grammar_note_only(trimmed) {
+            continue;
+        }
+        let (en, zh) = split_en_zh(trimmed);
+        // If this block is pure Chinese and the previous sense has English with no Chinese yet,
+        // attach it as the previous sense's `definition_zh` instead of creating a duplicate numbered item!
+        if zh.is_none() && is_mostly_cjk(&en) {
+            if let Some(prev) = senses.last_mut() {
+                if prev.definition_zh.is_none() && !is_mostly_cjk(&prev.definition_en) {
+                    prev.definition_zh = Some(en);
+                    continue;
+                }
             }
-        })
-        .collect();
+        }
+        senses.push(StructuredSense {
+            definition_en: en,
+            definition_zh: zh,
+            examples: Vec::new(),
+        });
+    }
 
+    if let Some(first) = senses.first_mut() {
+        for t in ex_texts.iter().take(6) {
+            let (een, ezh) = split_en_zh(t);
+            first.examples.push(StructuredExample { en: een, zh: ezh });
+        }
+    }
+
+    if senses.is_empty() {
+        return Vec::new();
+    }
     vec![PosGroup { pos, senses }]
+}
+
+fn is_grammar_note_only(text: &str) -> bool {
+    let low = text.trim().to_ascii_lowercase();
+    matches!(
+        low.as_str(),
+        "with obj." | "no obj." | "[with obj.]" | "[no obj.]" | "with object" | "no object" | "transitive" | "intransitive"
+    )
+}
+
+fn is_mostly_cjk(text: &str) -> bool {
+    let cjk = text.chars().filter(|&c| is_cjk(c)).count();
+    let latin = text.chars().filter(|c| c.is_ascii_alphabetic()).count();
+    cjk > 0 && cjk >= latin
 }
 
 /// Generic HTML block/line extractor for dictionaries without semantic CSS
 /// classes (e.g. Longman `<font>`/`<div>`/`<br>` layouts).
 fn extract_generic_html_groups(raw: &str) -> Vec<PosGroup> {
-    // Replace block/break tags with newlines so we get logical lines.
     let mut normalized = raw.to_owned();
     for sep in [
         "<br>", "<br/>", "<br />", "<BR>", "<hr>", "<hr/>", "<hr />", "</p>", "</div>", "</li>",
@@ -412,7 +440,6 @@ fn extract_generic_html_groups(raw: &str) -> Vec<PosGroup> {
     ] {
         normalized = normalized.replace(sep, "\n");
     }
-    // Strip `<style>` and `<script>` blocks before reading text lines.
     normalized = remove_tag_blocks(&normalized, "style");
     normalized = remove_tag_blocks(&normalized, "script");
 
@@ -422,7 +449,12 @@ fn extract_generic_html_groups(raw: &str) -> Vec<PosGroup> {
 
     for line in normalized.split('\n') {
         let text = strip_tags_and_collapse(line);
-        if text.len() < 2 {
+        if text.len() < 2 || is_grammar_note_only(&text) || is_longman_headword_line(&text) {
+            if let Some(pos) = extract_pos_from_headword_line(&text) {
+                if current_pos.is_none() {
+                    current_pos = Some(pos);
+                }
+            }
             continue;
         }
         if let Some(pos) = detect_pos_header(&text) {
@@ -435,7 +467,6 @@ fn extract_generic_html_groups(raw: &str) -> Vec<PosGroup> {
             current_pos = Some(pos);
             continue;
         }
-        // Treat lines that look like example sentences (attach to last sense if available)
         if !current_senses.is_empty() && looks_like_example(&text) {
             let (een, ezh) = split_en_zh(&text);
             if let Some(last) = current_senses.last_mut() {
@@ -449,9 +480,17 @@ fn extract_generic_html_groups(raw: &str) -> Vec<PosGroup> {
         if en.is_empty() && zh.is_none() {
             continue;
         }
-        // Skip pure single-word header echo if no Chinese and very short
         if current_senses.is_empty() && zh.is_none() && en.split_whitespace().count() <= 2 {
             continue;
+        }
+        // Pair standalone Chinese line with preceding English-only sense
+        if zh.is_none() && is_mostly_cjk(&en) {
+            if let Some(prev) = current_senses.last_mut() {
+                if prev.definition_zh.is_none() && !is_mostly_cjk(&prev.definition_en) {
+                    prev.definition_zh = Some(en);
+                    continue;
+                }
+            }
         }
         let has_en = !en.is_empty();
         current_senses.push(StructuredSense {
@@ -472,6 +511,29 @@ fn extract_generic_html_groups(raw: &str) -> Vec<PosGroup> {
         });
     }
     groups
+}
+
+/// Detects Longman-style headword/phonetic header lines like
+/// `gen·e·rate / 5dVZnE7ret ; 5dVenEreIt / verb T` so they are not numbered as sense #1.
+fn is_longman_headword_line(text: &str) -> bool {
+    let has_slash_phon = text.contains(" / ") && text.matches('/').count() >= 2;
+    let has_syllable_dot = text.contains('·');
+    (has_slash_phon || has_syllable_dot) && !text.chars().any(is_cjk)
+}
+
+fn extract_pos_from_headword_line(text: &str) -> Option<String> {
+    let low = text.to_ascii_lowercase();
+    for (pat, label) in [
+        (" verb", "verb"),
+        (" noun", "noun"),
+        (" adjective", "adjective"),
+        (" adverb", "adverb"),
+    ] {
+        if low.contains(pat) {
+            return Some(label.to_owned());
+        }
+    }
+    None
 }
 
 fn detect_pos_header(text: &str) -> Option<String> {
