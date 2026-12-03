@@ -939,7 +939,7 @@ function renderSearchHits(query, res) {
   applyModuleVisibility();
 }
 
-async function runLookup(query, keepSentence = false) {
+async function runLookup(query, keepSentence = false, autoTranslateFallback = false) {
   const id = ++latest;
   const t = activeTab();
   t.lookupQuery = query;
@@ -956,6 +956,22 @@ async function runLookup(query, keepSentence = false) {
     if (id !== latest) return;
     t.searchRes = res;
     renderSearchHits(query, res);
+
+    // Multi-word Auto query without an exact/inflection dictionary headword:
+    // show whole-phrase translation at the top AND keep phrase-fallback dict hits below.
+    const hasDirectHit = res.hits.some((h) => h.match_kind === 'exact' || h.match_kind === 'inflection');
+    const isMultiWord = query.trim().split(/\s+/).length >= 2;
+    if (autoTranslateFallback && isMultiWord && !hasDirectHit) {
+      const phraseAnalysis = await invoke('analyze_sentence', { query, forceSentence: true });
+      if (id !== latest) return;
+      if (phraseAnalysis.is_sentence) {
+        t.sentence = phraseAnalysis;
+        renderSentencePanel(phraseAnalysis);
+        if (res.hits.length === 0 && res.source_errors.length === 0) {
+          status.textContent = '';
+        }
+      }
+    }
   } catch (e) {
     if (id !== latest) return;
     results.replaceChildren();
@@ -979,7 +995,7 @@ async function runSearch() {
     t.sentence = null;
     sentenceBox.replaceChildren();
     sentenceBox.classList.add('hidden');
-    runLookup(query, false);
+    runLookup(query, false, false);
     return;
   }
   const id = ++latest;
@@ -1006,7 +1022,7 @@ async function runSearch() {
   t.sentence = null;
   sentenceBox.replaceChildren();
   sentenceBox.classList.add('hidden');
-  runLookup(query, false);
+  runLookup(query, false, mode === 'auto');
 }
 
 let isComposing = false;
