@@ -16,9 +16,22 @@
   <textarea id="q" rows="1" autofocus autocomplete="off" spellcheck="false" placeholder="Search a word, phrase, or sentence…"></textarea>
   <button id="go" type="button" class="btn-primary">Enter</button>
   <button id="clear" type="button">Clear</button>
+  <button id="history-toggle" type="button" class="icon-btn" aria-label="Search History" title="Search History">🕒</button>
   <button id="clipboard-toggle" type="button" class="icon-btn" aria-label="Clipboard Watch" aria-pressed="false" title="Clipboard Watch: OFF">📋</button>
   <button id="settings-open" type="button" class="icon-btn" aria-label="Settings" title="Settings">⚙</button>
 </header>
+
+<div id="history-popover" class="history-popover hidden" role="dialog" aria-label="Search history">
+  <div class="history-head">
+    <span id="history-title">History (0)</span>
+    <div class="history-head-actions">
+      <button id="history-clear" type="button" class="btn-sm">Clear</button>
+      <button id="history-close" type="button" class="icon-btn-sm" aria-label="Close">✕</button>
+    </div>
+  </div>
+  <input id="history-filter" type="search" placeholder="Filter history…">
+  <div id="history-list" class="history-list"></div>
+</div>
 
 <div class="page-wrap">
   <section id="sentence-box" class="hidden"></section>
@@ -159,6 +172,21 @@
               <label class="mod-toggle"><input type="checkbox" data-mod="examples" checked> <span>Examples 例句</span></label>
               <label class="mod-toggle"><input type="checkbox" data-mod="etymology" checked> <span>Etymology 词源</span></label>
               <label class="mod-toggle"><input type="checkbox" data-mod="phrases" checked> <span>Phrases 短语</span></label>
+            </div>
+          </div>
+
+          <div class="settings-group">
+            <div class="settings-group-title">Search History</div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div>Max saved items</div>
+                <div id="history-settings-meta" class="settings-hint">0 / 100 saved locally (range 10–2000).</div>
+              </div>
+              <div class="history-limit-ctrl">
+                <input id="history-max" type="number" class="num-input" min="10" max="2000" value="100" style="width: 72px;">
+                <button id="history-max-save" type="button" class="btn-primary">Save</button>
+                <button id="history-settings-clear" type="button">Clear</button>
+              </div>
             </div>
           </div>
         </section>

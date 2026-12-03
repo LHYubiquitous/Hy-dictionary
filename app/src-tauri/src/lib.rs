@@ -12,8 +12,10 @@ use tauri::http::{Response, StatusCode};
 use tauri::Manager;
 
 mod ai;
+mod history;
 mod translate;
 use ai::{AiConfig, AiConfigView, AiProfile, AiSupplementResponse};
+use history::HistoryStore;
 use translate::{TranslationResult, TranslationSettings};
 
 struct Inner {
@@ -21,6 +23,7 @@ struct Inner {
     catalog_path: PathBuf,
     settings_path: PathBuf,
     ai_settings_path: PathBuf,
+    history_path: PathBuf,
     app_data_dir: PathBuf,
     index_dir: PathBuf,
     open: HashMap<u32, Result<Dictionary, String>>,
@@ -29,6 +32,7 @@ struct Inner {
     tr_cache: HashMap<String, TranslationResult>,
     ai: AiConfig,
     ai_cache: HashMap<String, AiSupplementResponse>,
+    history: HistoryStore,
 }
 
 struct AppState(Mutex<Inner>);
@@ -569,6 +573,54 @@ fn read_clipboard() -> Result<String, String> {
 }
 
 #[tauri::command]
+fn get_history(state: tauri::State<AppState>) -> Result<HistoryStore, String> {
+    let inner = lock(&state)?;
+    Ok(inner.history.clone())
+}
+
+#[tauri::command]
+fn record_history(
+    query: String,
+    mode: String,
+    state: tauri::State<AppState>,
+) -> Result<HistoryStore, String> {
+    let mut inner = lock(&state)?;
+    inner.history.record(&query, &mode);
+    inner.history.save(&inner.history_path)?;
+    Ok(inner.history.clone())
+}
+
+#[tauri::command]
+fn set_history_limit(
+    max_items: usize,
+    state: tauri::State<AppState>,
+) -> Result<HistoryStore, String> {
+    let mut inner = lock(&state)?;
+    inner.history.set_max_items(max_items);
+    inner.history.save(&inner.history_path)?;
+    Ok(inner.history.clone())
+}
+
+#[tauri::command]
+fn remove_history_item(
+    query: String,
+    state: tauri::State<AppState>,
+) -> Result<HistoryStore, String> {
+    let mut inner = lock(&state)?;
+    inner.history.remove(&query);
+    inner.history.save(&inner.history_path)?;
+    Ok(inner.history.clone())
+}
+
+#[tauri::command]
+fn clear_history(state: tauri::State<AppState>) -> Result<HistoryStore, String> {
+    let mut inner = lock(&state)?;
+    inner.history.clear();
+    inner.history.save(&inner.history_path)?;
+    Ok(inner.history.clone())
+}
+
+#[tauri::command]
 fn search(query: String, state: tauri::State<AppState>) -> Result<SearchResponse, String> {
     let inner = lock(&state)?;
     Ok(execute_search(&inner, &query))
@@ -585,6 +637,7 @@ fn build_state(app_data_dir: PathBuf) -> AppState {
     let catalog_path = app_data_dir.join("catalog.json");
     let settings_path = app_data_dir.join("translation.json");
     let ai_settings_path = app_data_dir.join("ai.json");
+    let history_path = app_data_dir.join("history.json");
     let index_dir = app_data_dir.join("indexes");
     let (catalog, load_error) = match Catalog::load(&catalog_path) {
         Ok(c) => (c, None),
@@ -601,11 +654,13 @@ fn build_state(app_data_dir: PathBuf) -> AppState {
     }
     let translation = load_translation_settings(&settings_path);
     let ai = ai::load_config(&ai_settings_path);
+    let history = HistoryStore::load(&history_path);
     let mut inner = Inner {
         catalog,
         catalog_path,
         settings_path,
         ai_settings_path,
+        history_path,
         app_data_dir,
         index_dir,
         open,
@@ -614,6 +669,7 @@ fn build_state(app_data_dir: PathBuf) -> AppState {
         tr_cache: HashMap::new(),
         ai,
         ai_cache: HashMap::new(),
+        history,
     };
     if let Some(e) = load_error {
         // Do not overwrite an unreadable catalog; keep it untouched on disk.
@@ -691,6 +747,11 @@ pub fn run() {
             fetch_ai_models,
             run_ai_supplement,
             read_clipboard,
+            get_history,
+            record_history,
+            set_history_limit,
+            remove_history_item,
+            clear_history,
             analyze_sentence,
             search
         ])
@@ -737,6 +798,7 @@ mod tests {
             catalog_path: PathBuf::from("unused.json"),
             settings_path: PathBuf::from("unused_settings.json"),
             ai_settings_path: PathBuf::from("unused_ai.json"),
+            history_path: PathBuf::from("unused_history.json"),
             app_data_dir: PathBuf::from("unused_dir"),
             index_dir: PathBuf::from("unused"),
             open,
@@ -745,6 +807,7 @@ mod tests {
             tr_cache: HashMap::new(),
             ai: AiConfig::default(),
             ai_cache: HashMap::new(),
+            history: HistoryStore::default(),
         };
         let res = execute_search(&inner, "run");
         assert!(res.hits.is_empty());

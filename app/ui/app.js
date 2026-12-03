@@ -6,6 +6,13 @@ const sourcesEl = document.getElementById('sources');
 const sourcesSummary = document.getElementById('sources-summary');
 const sentenceBox = document.getElementById('sentence-box');
 const queryMode = document.getElementById('query-mode');
+const historyToggleBtn = document.getElementById('history-toggle');
+const historyPopover = document.getElementById('history-popover');
+const historyTitle = document.getElementById('history-title');
+const historyFilter = document.getElementById('history-filter');
+const historyList = document.getElementById('history-list');
+const historyMaxInput = document.getElementById('history-max');
+const historySettingsMeta = document.getElementById('history-settings-meta');
 const clipboardToggleBtn = document.getElementById('clipboard-toggle');
 const settingsModal = document.getElementById('settings-modal');
 const tabBar = document.getElementById('tab-bar');
@@ -36,6 +43,7 @@ let debounceTimer = null;
 let defaultView = localStorage.getItem('hy_default_view') || 'structured';
 let modules = { phonetics: true, pos: true, definitions: true, examples: true, etymology: true, phrases: true };
 let aiConfig = { active_profile_id: 'gemini', profiles: [] };
+let historyState = { max_items: 100, items: [] };
 const expandedAiIds = new Set();
 
 // In-app Tabs state
@@ -235,8 +243,110 @@ settingsModal.addEventListener('click', (ev) => {
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape') {
     hidePopover();
+    historyPopover.classList.add('hidden');
     if (!settingsModal.classList.contains('hidden')) settingsModal.classList.add('hidden');
   }
+});
+
+// Search History UI
+function formatRelTime(ts) {
+  if (!ts) return '';
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+  if (diff < 60) return 'now';
+  if (diff < 3600) return `${Math.floor(diff / 60)}m`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
+  return `${Math.floor(diff / 86400)}d`;
+}
+
+function renderHistory() {
+  const items = historyState.items || [];
+  const max = historyState.max_items || 100;
+  historyTitle.textContent = `History (${items.length})`;
+  historyMaxInput.value = String(max);
+  historySettingsMeta.textContent = `${items.length} / ${max} saved locally (range 10–2000).`;
+
+  const kw = (historyFilter.value || '').trim().toLowerCase();
+  const filtered = kw ? items.filter((it) => it.query.toLowerCase().includes(kw)) : items;
+
+  historyList.replaceChildren();
+  if (filtered.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'settings-hint';
+    empty.style.padding = '12px 6px';
+    empty.textContent = items.length === 0 ? 'No search history yet.' : 'No matching history.';
+    historyList.append(empty);
+    return;
+  }
+
+  for (const it of filtered) {
+    const row = document.createElement('div');
+    row.className = 'history-row';
+    row.title = it.query;
+    const text = document.createElement('span');
+    text.className = 'history-q';
+    text.textContent = it.query;
+    const time = document.createElement('span');
+    time.className = 'history-time';
+    time.textContent = formatRelTime(it.timestamp);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'history-del';
+    del.title = 'Remove';
+    del.textContent = '✕';
+    del.addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      try {
+        historyState = await invoke('remove_history_item', { query: it.query });
+        renderHistory();
+      } catch (_) {}
+    });
+    row.addEventListener('click', () => {
+      historyPopover.classList.add('hidden');
+      q.value = it.query;
+      autoGrowInput();
+      if (it.mode && ['auto', 'word', 'sentence'].includes(it.mode)) {
+        queryMode.value = it.mode;
+      }
+      runSearch();
+    });
+    row.append(text, time, del);
+    historyList.append(row);
+  }
+}
+
+historyToggleBtn.addEventListener('click', (ev) => {
+  ev.stopPropagation();
+  const willOpen = historyPopover.classList.contains('hidden');
+  historyPopover.classList.toggle('hidden', !willOpen);
+  if (willOpen) {
+    renderHistory();
+    historyFilter.focus();
+  }
+});
+document.getElementById('history-close').addEventListener('click', () => historyPopover.classList.add('hidden'));
+historyFilter.addEventListener('input', renderHistory);
+document.addEventListener('click', (ev) => {
+  if (!historyPopover.classList.contains('hidden')
+    && !historyPopover.contains(ev.target)
+    && ev.target !== historyToggleBtn) {
+    historyPopover.classList.add('hidden');
+  }
+});
+
+const clearAllHistory = async () => {
+  try {
+    historyState = await invoke('clear_history');
+    renderHistory();
+  } catch (_) {}
+};
+document.getElementById('history-clear').addEventListener('click', clearAllHistory);
+document.getElementById('history-settings-clear').addEventListener('click', clearAllHistory);
+document.getElementById('history-max-save').addEventListener('click', async () => {
+  const val = Math.min(2000, Math.max(10, parseInt(historyMaxInput.value, 10) || 100));
+  try {
+    historyState = await invoke('set_history_limit', { maxItems: val });
+    renderHistory();
+  } catch (_) {}
 });
 
 function syncTrRows() {
@@ -990,6 +1100,10 @@ async function runSearch() {
   t.mode = mode;
   t.title = query.slice(0, 22);
   renderTabs();
+  invoke('record_history', { query, mode }).then((h) => {
+    historyState = h;
+    if (!historyPopover.classList.contains('hidden')) renderHistory();
+  }).catch(() => {});
 
   if (mode === 'word') {
     t.sentence = null;
@@ -1461,6 +1575,7 @@ invoke('get_module_visibility').then((m) => {
   applyModuleVisibility();
 }).catch(() => {});
 invoke('get_ai_config').then((cfg) => { aiConfig = cfg; renderAiProfileCards(); }).catch(() => {});
+invoke('get_history').then((h) => { historyState = h; renderHistory(); }).catch(() => {});
 invoke('get_translation_settings').then((s) => {
   trOfflineEngine.value = s.offline_engine || 'argos-local';
   trOfflineEndpoint.value = s.offline_endpoint || '';
