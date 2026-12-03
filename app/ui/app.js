@@ -7,7 +7,7 @@ const sourcesSummary = document.getElementById('sources-summary');
 const sentenceBox = document.getElementById('sentence-box');
 const queryMode = document.getElementById('query-mode');
 const defaultViewSelect = document.getElementById('default-view');
-const clipboardWatchCb = document.getElementById('clipboard-watch');
+const clipboardToggleBtn = document.getElementById('clipboard-toggle');
 const settingsModal = document.getElementById('settings-modal');
 const tabBar = document.getElementById('tab-bar');
 const trOnline = document.getElementById('tr-online');
@@ -129,10 +129,16 @@ function autoGrowInput() {
   q.style.height = `${Math.min(140, Math.max(36, q.scrollHeight))}px`;
 }
 
-// Clipboard watch (opt-in only)
+// Clipboard watch (GoldenDict-style header toggle, opt-in only)
 let clipTimer = null;
 let lastClipText = '';
-clipboardWatchCb.checked = localStorage.getItem('hy_clipboard_watch') === '1';
+let clipEnabled = localStorage.getItem('hy_clipboard_watch') === '1';
+
+function syncClipboardBtn() {
+  clipboardToggleBtn.classList.toggle('active', clipEnabled);
+  clipboardToggleBtn.setAttribute('aria-pressed', clipEnabled ? 'true' : 'false');
+  clipboardToggleBtn.title = clipEnabled ? 'Clipboard Watch: ON' : 'Clipboard Watch: OFF';
+}
 
 async function startClipboardWatch() {
   if (clipTimer) return;
@@ -151,12 +157,15 @@ async function startClipboardWatch() {
 function stopClipboardWatch() {
   if (clipTimer) { clearInterval(clipTimer); clipTimer = null; }
 }
-clipboardWatchCb.addEventListener('change', () => {
-  localStorage.setItem('hy_clipboard_watch', clipboardWatchCb.checked ? '1' : '0');
-  if (clipboardWatchCb.checked) startClipboardWatch();
+clipboardToggleBtn.addEventListener('click', () => {
+  clipEnabled = !clipEnabled;
+  localStorage.setItem('hy_clipboard_watch', clipEnabled ? '1' : '0');
+  syncClipboardBtn();
+  if (clipEnabled) startClipboardWatch();
   else stopClipboardWatch();
 });
-if (clipboardWatchCb.checked) startClipboardWatch();
+syncClipboardBtn();
+if (clipEnabled) startClipboardWatch();
 
 // Settings modal
 document.getElementById('settings-open').addEventListener('click', () => settingsModal.classList.remove('hidden'));
@@ -884,36 +893,17 @@ function renderAiProfileCards(scrollToId = null) {
   aiProfilesList.replaceChildren();
 
   for (const p of aiConfig.profiles) {
-    const isActive = p.id === aiConfig.active_profile_id;
     const card = document.createElement('div');
-    card.className = `ai-card${isActive ? ' active' : ''}`;
+    card.className = 'ai-card';
     card.dataset.pid = p.id;
 
-    // Row 1: Name + Active/Use + Delete
+    // Row 1: Name + Delete
     const r1 = document.createElement('div');
     r1.className = 'ai-card-row';
     const nameIn = document.createElement('input');
     nameIn.type = 'text';
     nameIn.value = p.name;
     nameIn.placeholder = 'Name';
-
-    if (isActive) {
-      const pill = document.createElement('span');
-      pill.className = 'ai-active-pill';
-      pill.textContent = 'Active';
-      r1.append(nameIn, pill);
-    } else {
-      const useBtn = document.createElement('button');
-      useBtn.type = 'button';
-      useBtn.textContent = 'Use';
-      useBtn.addEventListener('click', async () => {
-        try {
-          aiConfig = await invoke('set_active_ai_profile', { id: p.id });
-          renderAiProfileCards();
-        } catch (_) {}
-      });
-      r1.append(nameIn, useBtn);
-    }
 
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
@@ -924,7 +914,7 @@ function renderAiProfileCards(scrollToId = null) {
         renderAiProfileCards();
       } catch (e) { msg.textContent = String(e); }
     });
-    r1.append(delBtn);
+    r1.append(nameIn, delBtn);
 
     // Row 2: Base URL
     const r2 = document.createElement('div');

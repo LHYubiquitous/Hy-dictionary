@@ -74,7 +74,12 @@ button:hover, select:hover { background: var(--surface-hover); }
 .icon-btn {
   width: 36px; height: 36px; padding: 0;
   display: inline-flex; align-items: center; justify-content: center;
-  font-size: 21px; line-height: 1;
+  font-size: 20px; line-height: 1;
+}
+.icon-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .page-wrap { max-width: 880px; margin: 0 auto; padding: 8px 20px 56px; }
