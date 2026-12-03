@@ -348,15 +348,7 @@ async fn analyze_sentence(
     }
     let (tokens, translation_settings, app_data_dir, cached) = {
         let inner = lock(&state)?;
-        let tokens = sentence::tokenize_sentence(&query, |candidate| {
-            inner.catalog.ordered_sources().into_iter().any(|s| {
-                s.controls.retrieve_enabled
-                    && matches!(
-                        inner.open.get(&s.id),
-                        Some(Ok(d)) if d.lookup(candidate).is_ok_and(|h| h.iter().any(|x| x.match_kind == MatchKind::Exact))
-                    )
-            })
-        });
+        let tokens = sentence::tokenize_sentence(&query, |_| false);
         let cached = inner.tr_cache.get(query.trim()).cloned();
         (
             tokens,

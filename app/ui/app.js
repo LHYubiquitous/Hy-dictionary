@@ -30,6 +30,7 @@ const aiRunBtn = document.getElementById('ai-run');
 const aiResult = document.getElementById('ai-result');
 
 let latest = 0;
+let aiReqId = 0;
 let debounceTimer = null;
 let defaultView = localStorage.getItem('hy_default_view') || 'structured';
 defaultViewSelect.value = defaultView;
@@ -177,6 +178,8 @@ defaultViewSelect.addEventListener('change', () => {
 });
 
 function resetAiResult() {
+  aiReqId += 1;
+  aiRunBtn.disabled = false;
   aiResult.replaceChildren();
   aiResult.classList.add('hidden');
 }
@@ -575,7 +578,8 @@ function renderSentencePanel(analysis) {
     const span = document.createElement('span');
     span.setAttribute('role', 'button');
     span.tabIndex = 0;
-    span.className = tok.kind === 'phrase' ? 'tok-phrase' : 'tok-word';
+    // Uniform clean word spans (no automatic blue phrase highlights; click or drag-select any phrase)
+    span.className = 'tok-word';
     span.textContent = tok.text;
     span.addEventListener('click', () => {
       const sel = window.getSelection()?.toString().trim() || '';
@@ -1084,6 +1088,7 @@ aiRunBtn.addEventListener('click', async () => {
   if (!target) return;
   const tasks = Array.from(document.querySelectorAll('#ai-tasks input:checked')).map((c) => c.value);
   if (tasks.length === 0) { status.textContent = 'Select at least one AI task.'; return; }
+  const reqId = ++aiReqId;
   aiRunBtn.disabled = true;
   aiResult.replaceChildren();
   aiResult.classList.remove('hidden');
@@ -1099,6 +1104,7 @@ aiRunBtn.addEventListener('click', async () => {
       context: ctx,
       profileId: aiActiveSelect.value || null,
     });
+    if (reqId !== aiReqId) return;
     aiResult.replaceChildren();
     if (res.status === 'ok' && res.output?.sections) {
       for (const sec of res.output.sections) {
@@ -1157,13 +1163,14 @@ aiRunBtn.addEventListener('click', async () => {
       aiResult.append(err, cfgBtn);
     }
   } catch (e) {
+    if (reqId !== aiReqId) return;
     aiResult.replaceChildren();
     const err = document.createElement('div');
     err.className = 'ai-notes';
     err.textContent = `AI error: ${e}`;
     aiResult.append(err);
   } finally {
-    aiRunBtn.disabled = false;
+    if (reqId === aiReqId) aiRunBtn.disabled = false;
   }
 });
 

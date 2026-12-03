@@ -551,12 +551,14 @@ pub fn run_supplement(
     } else {
         format!("{base}/chat/completions")
     };
-    let timeout = profile.timeout_seconds.clamp(5, 60).to_string();
+    let timeout = profile.timeout_seconds.max(60).min(120).to_string();
     let mut cmd = Command::new("curl");
     cmd.args([
-        "-fsS",
+        "-sS",
         "--max-time",
         &timeout,
+        "-w",
+        "\n%{http_code}",
         "-H",
         "Content-Type: application/json",
     ]);
@@ -566,20 +568,56 @@ pub fn run_supplement(
     if let Some(k) = &key {
         cmd.args(["-H", &format!("Authorization: Bearer {k}")]);
     }
-    cmd.args(["-d", &payload.to_string(), &url]);
+    cmd.args(["--data-binary", "@-", &url])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
 
-    let out = match cmd.output() {
-        Ok(o) if o.status.success() => o,
-        _ => {
-            return fail(
-                "network_error",
-                "AI request failed (offline, timeout, or API error). Local dictionaries still work."
-                    .to_owned(),
-            );
-        }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return fail("network_error", format!("Failed to spawn curl: {e}")),
     };
+    if let Some(mut stdin) = child.stdin.take() {
+        use std::io::Write;
+        let _ = stdin.write_all(payload.to_string().as_bytes());
+    }
+    let out = match child.wait_with_output() {
+        Ok(o) => o,
+        Err(e) => return fail("network_error", format!("AI request I/O error: {e}")),
+    };
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        return fail(
+            "network_error",
+            if stderr.is_empty() {
+                format!("AI request failed ({url}).")
+            } else {
+                format!("AI request failed: {stderr}")
+            },
+        );
+    }
 
-    let content = serde_json::from_slice::<serde_json::Value>(&out.stdout)
+    let raw_stdout = String::from_utf8_lossy(&out.stdout);
+    let (body_str, code_str) = raw_stdout
+        .rsplit_once('\n')
+        .unwrap_or((raw_stdout.as_ref(), "0"));
+    let http_code: u16 = code_str.trim().parse().unwrap_or(0);
+    if !(200..300).contains(&http_code) {
+        let api_msg = serde_json::from_str::<serde_json::Value>(body_str)
+            .ok()
+            .and_then(|v| {
+                v.get("error")
+                    .and_then(|e| e.get("message").or(Some(e)))
+                    .map(|m| m.to_string())
+            })
+            .unwrap_or_else(|| body_str.chars().take(240).collect());
+        return fail(
+            "provider_error",
+            format!("HTTP {http_code} from {url}: {api_msg}"),
+        );
+    }
+
+    let content = serde_json::from_str::<serde_json::Value>(body_str)
         .ok()
         .and_then(|v| {
             v.get("choices")?
