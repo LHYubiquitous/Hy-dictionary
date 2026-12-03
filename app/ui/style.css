@@ -8,6 +8,10 @@
   --muted: color-mix(in srgb, CanvasText 54%, Canvas);
   --accent: #3b82f6;
   --accent-soft: color-mix(in srgb, #3b82f6 15%, transparent);
+  --brand-top: #7E1322;
+  --brand-bottom: #4D0913;
+  --brand-fg: #FFFFFF;
+  --brand-fg-muted: rgba(255, 255, 255, 0.5);
   --zh-color: color-mix(in srgb, CanvasText 90%, Canvas);
 }
 * { box-sizing: border-box; }
@@ -249,6 +253,15 @@ button:hover, select:hover { background: var(--surface-hover); }
   padding: 16px 10px;
   display: flex; flex-direction: column; gap: 4px;
 }
+.settings-brand {
+  display: flex; align-items: center; gap: 9px;
+  padding: 2px 8px 12px; margin-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.brand-logo { display: block; border-radius: 6px; flex: none; }
+.settings-brand-text { display: flex; flex-direction: column; min-width: 0; }
+.settings-brand-name { font-size: 13px; font-weight: 700; line-height: 1.2; color: CanvasText; }
+.settings-brand-ver { font-size: 11px; color: var(--muted); }
 .settings-nav-title {
   font-size: 12px; font-weight: 700; color: var(--muted);
   text-transform: uppercase; letter-spacing: 0.06em;
