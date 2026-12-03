@@ -46,18 +46,13 @@ function activeTab() {
 }
 
 function renderTabs() {
-  if (tabs.length <= 1) {
-    tabBar.classList.add('hidden');
-    return;
-  }
-  tabBar.classList.remove('hidden');
   tabBar.replaceChildren();
   for (const t of tabs) {
     const el = document.createElement('div');
     el.className = `tab-item${t.id === activeTabId ? ' active' : ''}`;
     const title = document.createElement('span');
     title.className = 'tab-title';
-    title.textContent = t.title || 'New';
+    title.textContent = t.title || 'New Tab';
     el.append(title);
     if (tabs.length > 1) {
       const close = document.createElement('button');
@@ -84,6 +79,21 @@ function renderTabs() {
     });
     tabBar.append(el);
   }
+  const addBtn = document.createElement('button');
+  addBtn.type = 'button';
+  addBtn.className = 'tab-add';
+  addBtn.title = 'New Tab';
+  addBtn.textContent = '+';
+  addBtn.addEventListener('click', () => {
+    const id = nextTabId++;
+    tabs.push({ id, title: 'New Tab', query: '', mode: 'auto', sentence: null, lookupQuery: '', searchRes: null });
+    activeTabId = id;
+    restoreActiveTab();
+    renderTabs();
+    renderTabs();
+q.focus();
+  });
+  tabBar.append(addBtn);
 }
 
 function openInNewTab(query) {
@@ -803,7 +813,8 @@ q.addEventListener('keydown', (ev) => {
 });
 document.getElementById('go').addEventListener('click', () => runSearch());
 document.getElementById('clear').addEventListener('click', () => {
-  q.value = ''; autoGrowInput(); clearResults(''); q.focus();
+  q.value = ''; autoGrowInput(); clearResults(''); renderTabs();
+q.focus();
 });
 
 document.getElementById('import').addEventListener('click', async () => {
@@ -920,13 +931,16 @@ function renderAiProfileCards(scrollToId = null) {
     urlIn.placeholder = 'Base URL';
     r2.append(urlIn);
 
-    // Row 3: API Key
+    // Row 3: API Key (optional for local endpoints like Ollama)
+    const isLocalUrl = (u) => /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0|192\.168\.|10\.)/i.test((u || '').trim());
     const r3 = document.createElement('div');
     r3.className = 'ai-card-row';
     const keyIn = document.createElement('input');
     keyIn.type = 'password';
     keyIn.autocomplete = 'off';
-    keyIn.placeholder = p.has_api_key ? 'Key saved ✓ (enter new to replace)' : 'API Key';
+    keyIn.placeholder = p.has_api_key
+      ? 'Key saved ✓ (enter new to replace)'
+      : (isLocalUrl(p.base_url) ? 'API Key (optional for local)' : 'API Key');
     const keySave = document.createElement('button');
     keySave.type = 'button';
     keySave.textContent = 'Save Key';
@@ -965,8 +979,8 @@ function renderAiProfileCards(scrollToId = null) {
         name: nameIn.value.trim() || p.id,
         base_url: urlIn.value.trim(),
         model: modelIn.value.trim(),
-        timeout_seconds: 25,
-        max_tokens: 900,
+        timeout_seconds: 45,
+        max_tokens: 4096,
       };
       aiConfig = await invoke('save_ai_profile', { profile: updated });
       syncActiveProfileDropdown();
@@ -974,7 +988,17 @@ function renderAiProfileCards(scrollToId = null) {
     };
 
     keySave.addEventListener('click', async () => {
-      if (!keyIn.value.trim()) { msg.textContent = 'Enter a key first.'; return; }
+      if (!keyIn.value.trim()) {
+        if (isLocalUrl(urlIn.value)) {
+          try {
+            aiConfig = await invoke('clear_ai_profile_key', { profileId: p.id });
+            msg.textContent = 'Local endpoint — no API key required.';
+          } catch (_) {}
+          return;
+        }
+        msg.textContent = 'Enter a key first.';
+        return;
+      }
       try {
         aiConfig = await invoke('save_ai_profile_key', { profileId: p.id, apiKey: keyIn.value.trim() });
         keyIn.value = '';
@@ -1157,4 +1181,5 @@ invoke('get_translation_settings').then((s) => {
   trProvider.value = s.online_provider || 'mymemory';
   trEndpoint.value = s.online_endpoint || '';
 }).catch(() => {});
+renderTabs();
 q.focus();

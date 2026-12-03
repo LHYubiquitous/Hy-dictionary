@@ -22,10 +22,10 @@ pub struct AiProfile {
 }
 
 fn default_timeout() -> u64 {
-    25
+    45
 }
 fn default_max_tokens() -> u32 {
-    900
+    4096
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -260,9 +260,14 @@ pub fn read_api_key(profile_id: &str) -> Option<String> {
 }
 
 fn is_local_endpoint(url: &str) -> bool {
-    url.starts_with("http://127.0.0.1")
-        || url.starts_with("http://localhost")
-        || url.starts_with("http://[::1]")
+    let low = url.trim().to_ascii_lowercase();
+    low.starts_with("http://127.0.0.1")
+        || low.starts_with("http://localhost")
+        || low.starts_with("http://[::1]")
+        || low.starts_with("http://0.0.0.0")
+        || low.starts_with("http://192.168.")
+        || low.starts_with("http://10.")
+        || low.starts_with("http://host.docker.internal")
 }
 
 /// Fetches available model IDs from `{base_url}/models` (OpenAI-compatible).
@@ -352,8 +357,19 @@ pub fn task_meta(task: &str) -> (&'static str, &'static str, &'static str) {
 }
 
 pub fn parse_multi_output(raw: &str, fallback_task: &str) -> Result<AiMultiOutput, String> {
-    let trimmed = raw.trim();
-    let stripped = trimmed
+    // Strip optional `<think>...</think>` blocks from reasoning models
+    let no_think = if let (Some(s), Some(e)) = (raw.find("<think>"), raw.find("</think>")) {
+        if e > s {
+            format!("{}{}", &raw[..s], &raw[e + "</think>".len()..])
+        } else {
+            raw.to_owned()
+        }
+    } else {
+        raw.to_owned()
+    };
+
+    let trimmed = no_think.trim();
+    let unfenced = trimmed
         .strip_prefix("```json")
         .or_else(|| trimmed.strip_prefix("```"))
         .map(|s| s.trim_start())
@@ -361,35 +377,64 @@ pub fn parse_multi_output(raw: &str, fallback_task: &str) -> Result<AiMultiOutpu
         .map(|s| s.trim())
         .unwrap_or(trimmed);
 
-    if let Ok(multi) = serde_json::from_str::<AiMultiOutput>(stripped) {
+    // Extract outermost `{ ... }` if surrounded by extra prose
+    let candidate = match (unfenced.find('{'), unfenced.rfind('}')) {
+        (Some(start), Some(end)) if end > start => &unfenced[start..=end],
+        _ => unfenced,
+    };
+
+    if let Ok(multi) = serde_json::from_str::<AiMultiOutput>(candidate) {
         if !multi.sections.is_empty() {
             return Ok(multi);
         }
     }
-    // Graceful fallback if a model returns a single section object
-    let single: AiSection =
-        serde_json::from_str(stripped).map_err(|e| format!("Invalid AI JSON output: {e}"))?;
-    if single.summary.trim().is_empty() {
-        return Err("AI JSON output has empty summary".to_owned());
+    if let Ok(single) = serde_json::from_str::<AiSection>(candidate) {
+        if !single.summary.trim().is_empty() {
+            let (_, default_title, _) = task_meta(fallback_task);
+            return Ok(AiMultiOutput {
+                sections: vec![AiSection {
+                    task: if single.task.is_empty() {
+                        fallback_task.to_owned()
+                    } else {
+                        single.task
+                    },
+                    title: if single.title.is_empty() {
+                        default_title.to_owned()
+                    } else {
+                        single.title
+                    },
+                    summary: single.summary,
+                    items: single.items,
+                    notes: single.notes,
+                }],
+            });
+        }
     }
-    let (_, default_title, _) = task_meta(fallback_task);
-    Ok(AiMultiOutput {
-        sections: vec![AiSection {
-            task: if single.task.is_empty() {
-                fallback_task.to_owned()
-            } else {
-                single.task
-            },
-            title: if single.title.is_empty() {
-                default_title.to_owned()
-            } else {
-                single.title
-            },
-            summary: single.summary,
-            items: single.items,
-            notes: single.notes,
-        }],
-    })
+
+    // If non-empty plain text / truncated JSON was returned, show it cleanly
+    // instead of discarding the response.
+    if !trimmed.is_empty() {
+        let (_, default_title, _) = task_meta(fallback_task);
+        let lines: Vec<String> = trimmed
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !matches!(*l, "{" | "}" | "[" | "]" | "```" | "```json"))
+            .map(str::to_owned)
+            .collect();
+        if !lines.is_empty() {
+            return Ok(AiMultiOutput {
+                sections: vec![AiSection {
+                    task: fallback_task.to_owned(),
+                    title: default_title.to_owned(),
+                    summary: lines[0].clone(),
+                    items: lines.into_iter().skip(1).collect(),
+                    notes: "Unstructured AI output fallback".to_owned(),
+                }],
+            });
+        }
+    }
+
+    Err("Empty AI response".to_owned())
 }
 
 pub fn run_supplement(
@@ -461,7 +506,7 @@ pub fn run_supplement(
     let payload = serde_json::json!({
         "model": model,
         "temperature": 0.2,
-        "max_tokens": profile.max_tokens.clamp(128, 4096),
+        "max_tokens": profile.max_tokens.max(2048).min(8192),
         "messages": [
             { "role": "system", "content": system_prompt },
             { "role": "user", "content": user_prompt }
@@ -546,7 +591,9 @@ mod tests {
         let single =
             parse_multi_output(r#"{"summary":"ok","items":["a"],"notes":""}"#, "term").unwrap();
         assert_eq!(single.sections[0].task, "term");
-        assert!(parse_multi_output("not json", "term").is_err());
+        let fallback = parse_multi_output("plain answer line", "term").unwrap();
+        assert_eq!(fallback.sections[0].summary, "plain answer line");
+        assert!(parse_multi_output("   ", "term").is_err());
     }
 
     #[test]
