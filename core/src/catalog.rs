@@ -39,6 +39,8 @@ impl Default for SourceControls {
 pub struct Source {
     pub id: u32,
     pub name: String,
+    #[serde(default)]
+    pub alias: Option<String>,
     pub mdx: PathBuf,
     /// `None` when no paired MDD exists next to the MDX.
     pub mdd: Option<PathBuf>,
@@ -46,6 +48,16 @@ pub struct Source {
     pub resource_count: Option<u64>,
     #[serde(default)]
     pub controls: SourceControls,
+}
+
+impl Source {
+    pub fn display_name(&self) -> &str {
+        self.alias
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.name)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,6 +124,7 @@ pub fn inspect(mdx: &Path) -> Result<Source, ImportError> {
     Ok(Source {
         id: 0,
         name,
+        alias: None,
         mdx: mdx.to_owned(),
         mdd: mdd_path,
         entry_count,
@@ -222,6 +235,14 @@ impl Catalog {
             return false;
         };
         src.controls = controls;
+        true
+    }
+
+    pub fn set_alias(&mut self, id: u32, alias: Option<String>) -> bool {
+        let Some(src) = self.sources.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        src.alias = alias.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
         true
     }
 }

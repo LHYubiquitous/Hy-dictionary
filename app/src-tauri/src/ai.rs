@@ -1,18 +1,17 @@
 //! Phase 4 manual-only AI supplement module (D-03 / PRD §8).
-//! - Never invoked automatically during lookup.
-//! - API key stored in macOS Keychain (`security` CLI), never in plaintext JSON.
-//! - OpenAI-compatible chat completions with strict JSON response validation.
+//! Supports multiple OpenAI-compatible provider profiles, macOS Keychain
+//! per-profile API keys, automatic `/models` fetching, and multi-task prompts.
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::Command;
 
 const KEYCHAIN_SERVICE: &str = "dev.hy.dictionary.ai";
-const KEYCHAIN_ACCOUNT: &str = "openai_compatible_api_key";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AiSettings {
-    #[serde(default = "default_base_url")]
+pub struct AiProfile {
+    pub id: String,
+    pub name: String,
     pub base_url: String,
     #[serde(default)]
     pub model: String,
@@ -22,29 +21,59 @@ pub struct AiSettings {
     pub max_tokens: u32,
 }
 
-fn default_base_url() -> String {
-    "https://api.openai.com/v1".to_owned()
-}
 fn default_timeout() -> u64 {
-    20
+    25
 }
 fn default_max_tokens() -> u32 {
-    600
+    900
 }
 
-impl Default for AiSettings {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiConfig {
+    #[serde(default)]
+    pub active_profile_id: String,
+    #[serde(default)]
+    pub profiles: Vec<AiProfile>,
+}
+
+impl Default for AiConfig {
     fn default() -> Self {
         Self {
-            base_url: default_base_url(),
-            model: String::new(),
-            timeout_seconds: default_timeout(),
-            max_tokens: default_max_tokens(),
+            active_profile_id: "openai".to_owned(),
+            profiles: vec![
+                AiProfile {
+                    id: "openai".to_owned(),
+                    name: "OpenAI".to_owned(),
+                    base_url: "https://api.openai.com/v1".to_owned(),
+                    model: String::new(),
+                    timeout_seconds: default_timeout(),
+                    max_tokens: default_max_tokens(),
+                },
+                AiProfile {
+                    id: "deepseek".to_owned(),
+                    name: "DeepSeek".to_owned(),
+                    base_url: "https://api.deepseek.com/v1".to_owned(),
+                    model: String::new(),
+                    timeout_seconds: default_timeout(),
+                    max_tokens: default_max_tokens(),
+                },
+                AiProfile {
+                    id: "ollama".to_owned(),
+                    name: "Ollama (Local)".to_owned(),
+                    base_url: "http://127.0.0.1:11434/v1".to_owned(),
+                    model: String::new(),
+                    timeout_seconds: default_timeout(),
+                    max_tokens: default_max_tokens(),
+                },
+            ],
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct AiSettingsView {
+pub struct AiProfileView {
+    pub id: String,
+    pub name: String,
     pub base_url: String,
     pub model: String,
     pub timeout_seconds: u64,
@@ -52,8 +81,18 @@ pub struct AiSettingsView {
     pub has_api_key: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct AiConfigView {
+    pub active_profile_id: String,
+    pub profiles: Vec<AiProfileView>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AiStructuredOutput {
+pub struct AiSection {
+    #[serde(default)]
+    pub task: String,
+    #[serde(default)]
+    pub title: String,
     pub summary: String,
     #[serde(default)]
     pub items: Vec<String>,
@@ -61,39 +100,73 @@ pub struct AiStructuredOutput {
     pub notes: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiMultiOutput {
+    pub sections: Vec<AiSection>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AiSupplementResponse {
     pub status: &'static str,
     pub provenance: &'static str,
-    pub task: String,
+    pub profile_name: String,
     pub model: String,
-    pub output: Option<AiStructuredOutput>,
+    pub tasks: Vec<String>,
+    pub output: Option<AiMultiOutput>,
     pub message: Option<String>,
     pub cached: bool,
 }
 
-pub fn load_settings(path: &Path) -> AiSettings {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+pub fn load_config(path: &Path) -> AiConfig {
+    if let Ok(text) = std::fs::read_to_string(path) {
+        if let Ok(cfg) = serde_json::from_str::<AiConfig>(&text) {
+            if !cfg.profiles.is_empty() {
+                return cfg;
+            }
+        }
+    }
+    AiConfig::default()
 }
 
-pub fn save_settings(path: &Path, settings: &AiSettings) -> Result<(), String> {
+pub fn save_config(path: &Path, cfg: &AiConfig) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
     std::fs::write(path, text).map_err(|e| e.to_string())
 }
 
-pub fn save_api_key(api_key: &str) -> Result<(), String> {
+pub fn config_view(cfg: &AiConfig) -> AiConfigView {
+    AiConfigView {
+        active_profile_id: cfg.active_profile_id.clone(),
+        profiles: cfg
+            .profiles
+            .iter()
+            .map(|p| AiProfileView {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                base_url: p.base_url.clone(),
+                model: p.model.clone(),
+                timeout_seconds: p.timeout_seconds,
+                max_tokens: p.max_tokens,
+                has_api_key: read_api_key(&p.id).is_some(),
+            })
+            .collect(),
+    }
+}
+
+fn keychain_account(profile_id: &str) -> String {
+    format!("profile_{profile_id}")
+}
+
+pub fn save_api_key(profile_id: &str, api_key: &str) -> Result<(), String> {
     let trimmed = api_key.trim();
     if trimmed.is_empty() {
         return Err("API key cannot be empty".to_owned());
     }
     #[cfg(target_os = "macos")]
     {
+        let acct = keychain_account(profile_id);
         let status = Command::new("security")
             .args([
                 "add-generic-password",
@@ -101,7 +174,7 @@ pub fn save_api_key(api_key: &str) -> Result<(), String> {
                 "-s",
                 KEYCHAIN_SERVICE,
                 "-a",
-                KEYCHAIN_ACCOUNT,
+                &acct,
                 "-w",
                 trimmed,
             ])
@@ -115,41 +188,44 @@ pub fn save_api_key(api_key: &str) -> Result<(), String> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = trimmed;
+        let _ = (profile_id, trimmed);
         Err("Keychain storage is currently implemented for macOS only".to_owned())
     }
 }
 
-pub fn clear_api_key() -> Result<(), String> {
+pub fn clear_api_key(profile_id: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
+        let acct = keychain_account(profile_id);
         let _ = Command::new("security")
             .args([
                 "delete-generic-password",
                 "-s",
                 KEYCHAIN_SERVICE,
                 "-a",
-                KEYCHAIN_ACCOUNT,
+                &acct,
             ])
             .status();
         Ok(())
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = profile_id;
         Ok(())
     }
 }
 
-pub fn read_api_key() -> Option<String> {
+pub fn read_api_key(profile_id: &str) -> Option<String> {
     #[cfg(target_os = "macos")]
     {
+        let acct = keychain_account(profile_id);
         let out = Command::new("security")
             .args([
                 "find-generic-password",
                 "-s",
                 KEYCHAIN_SERVICE,
                 "-a",
-                KEYCHAIN_ACCOUNT,
+                &acct,
                 "-w",
             ])
             .output()
@@ -162,41 +238,104 @@ pub fn read_api_key() -> Option<String> {
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = profile_id;
         None
     }
 }
 
-pub fn task_instruction(task: &str) -> (&'static str, &'static str) {
+fn is_local_endpoint(url: &str) -> bool {
+    url.starts_with("http://127.0.0.1")
+        || url.starts_with("http://localhost")
+        || url.starts_with("http://[::1]")
+}
+
+/// Fetches available model IDs from `{base_url}/models` (OpenAI-compatible).
+pub fn fetch_models(profile: &AiProfile) -> Result<Vec<String>, String> {
+    let base = profile.base_url.trim().trim_end_matches('/');
+    if !base.starts_with("https://") && !base.starts_with("http://") {
+        return Err("Base URL must start with http:// or https://".to_owned());
+    }
+    let key = read_api_key(&profile.id);
+    if key.is_none() && !is_local_endpoint(base) {
+        return Err("Save an API key for this profile first.".to_owned());
+    }
+    let url = format!("{base}/models");
+    let timeout = profile.timeout_seconds.clamp(5, 30).to_string();
+    let mut cmd = Command::new("curl");
+    cmd.args(["-fsS", "--max-time", &timeout]);
+    if let Some(k) = &key {
+        cmd.args(["-H", &format!("Authorization: Bearer {k}")]);
+    }
+    cmd.arg(&url);
+    let out = cmd.output().map_err(|e| format!("curl failed: {e}"))?;
+    if !out.status.success() {
+        return Err("Failed to fetch /models (check Base URL, network, or API key).".to_owned());
+    }
+    let json: serde_json::Value =
+        serde_json::from_slice(&out.stdout).map_err(|e| format!("Invalid /models JSON: {e}"))?;
+
+    let mut models = Vec::new();
+    if let Some(arr) = json.get("data").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                models.push(id.to_owned());
+            }
+        }
+    } else if let Some(arr) = json.get("models").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(id) = item
+                .get("name")
+                .or_else(|| item.get("id"))
+                .and_then(|v| v.as_str())
+            {
+                models.push(id.to_owned());
+            }
+        }
+    }
+    models.sort();
+    models.dedup();
+    if models.is_empty() {
+        return Err("Endpoint responded, but returned 0 models.".to_owned());
+    }
+    Ok(models)
+}
+
+pub fn task_meta(task: &str) -> (&'static str, &'static str, &'static str) {
     match task {
         "context" => (
             "context",
-            "Explain the exact meaning of the target word/phrase in the given sentence context without deleting or contradicting standard dictionary senses.",
+            "Context 语境义项",
+            "Explain the exact meaning of the target word/phrase in the given sentence context without contradicting standard dictionary senses.",
         ),
         "synonyms" => (
             "synonyms",
-            "Suggest natural context-appropriate synonyms or replacements, noting register, collocation, and nuance differences.",
+            "Synonyms 同义替换",
+            "Suggest 3-5 natural context-appropriate synonyms or replacements with register, collocation, and nuance differences in Chinese/English.",
         ),
         "etymology" => (
             "etymology",
-            "Explain word formation (roots/affixes) and historical etymology concisely. Do not speculate or invent etymologies.",
+            "Etymology 词源构词",
+            "Explain word formation (roots/affixes) and historical etymology concisely in Chinese/English. Never fabricate etymologies.",
         ),
         "sentence" => (
             "sentence",
-            "Provide an accurate, natural Chinese translation and break down key grammar/idiom points.",
+            "Sentence 句子拆解",
+            "Provide a natural Chinese translation and break down key grammar, idioms, and phrasing.",
         ),
         "slang" => (
             "slang",
-            "Explain the modern slang, acronym, or emerging term concisely with register and usage notes.",
+            "Slang 俚语缩写",
+            "Explain modern slang, acronym, or emerging usage concisely with register and tone.",
         ),
         _ => (
             "term",
+            "Term 术语补全",
             "Explain this technical term or missing dictionary entry concisely in Chinese and English.",
         ),
     }
 }
 
-/// Validates and parses JSON output from the model (strips optional ```json fences).
-pub fn parse_structured_output(raw: &str) -> Result<AiStructuredOutput, String> {
+pub fn parse_multi_output(raw: &str, fallback_task: &str) -> Result<AiMultiOutput, String> {
     let trimmed = raw.trim();
     let stripped = trimmed
         .strip_prefix("```json")
@@ -206,58 +345,55 @@ pub fn parse_structured_output(raw: &str) -> Result<AiStructuredOutput, String> 
         .map(|s| s.trim())
         .unwrap_or(trimmed);
 
-    let parsed: AiStructuredOutput =
+    if let Ok(multi) = serde_json::from_str::<AiMultiOutput>(stripped) {
+        if !multi.sections.is_empty() {
+            return Ok(multi);
+        }
+    }
+    // Graceful fallback if a model returns a single section object
+    let single: AiSection =
         serde_json::from_str(stripped).map_err(|e| format!("Invalid AI JSON output: {e}"))?;
-    if parsed.summary.trim().is_empty() {
+    if single.summary.trim().is_empty() {
         return Err("AI JSON output has empty summary".to_owned());
     }
-    Ok(parsed)
-}
-
-fn is_local_endpoint(url: &str) -> bool {
-    url.starts_with("http://127.0.0.1")
-        || url.starts_with("http://localhost")
-        || url.starts_with("http://[::1]")
-}
-
-pub fn test_connection(settings: &AiSettings) -> Result<String, String> {
-    let base = settings.base_url.trim().trim_end_matches('/');
-    if !base.starts_with("https://") && !base.starts_with("http://") {
-        return Err("Base URL must start with http:// or https://".to_owned());
-    }
-    let key = read_api_key();
-    if key.is_none() && !is_local_endpoint(base) {
-        return Err("No API key saved in Keychain (required for remote endpoints).".to_owned());
-    }
-    let url = format!("{base}/models");
-    let timeout = settings.timeout_seconds.clamp(3, 60).to_string();
-    let mut cmd = Command::new("curl");
-    cmd.args(["-fsS", "--max-time", &timeout]);
-    if let Some(k) = &key {
-        cmd.args(["-H", &format!("Authorization: Bearer {k}")]);
-    }
-    cmd.arg(&url);
-    let out = cmd.output().map_err(|e| format!("curl failed: {e}"))?;
-    if out.status.success() {
-        Ok("Connection OK".to_owned())
-    } else {
-        Err("Connection failed (check Base URL, network, or API key).".to_owned())
-    }
+    let (_, default_title, _) = task_meta(fallback_task);
+    Ok(AiMultiOutput {
+        sections: vec![AiSection {
+            task: if single.task.is_empty() {
+                fallback_task.to_owned()
+            } else {
+                single.task
+            },
+            title: if single.title.is_empty() {
+                default_title.to_owned()
+            } else {
+                single.title
+            },
+            summary: single.summary,
+            items: single.items,
+            notes: single.notes,
+        }],
+    })
 }
 
 pub fn run_supplement(
-    task: &str,
+    tasks: &[String],
     query: &str,
     context: Option<&str>,
-    settings: &AiSettings,
+    profile: &AiProfile,
 ) -> AiSupplementResponse {
-    let (task_id, instruction) = task_instruction(task);
-    let model = settings.model.trim().to_owned();
+    let active_tasks: Vec<String> = if tasks.is_empty() {
+        vec!["term".to_owned()]
+    } else {
+        tasks.to_vec()
+    };
+    let model = profile.model.trim().to_owned();
     let fail = |status: &'static str, msg: String| AiSupplementResponse {
         status,
         provenance: "ai-supplement",
-        task: task_id.to_owned(),
+        profile_name: profile.name.clone(),
         model: model.clone(),
+        tasks: active_tasks.clone(),
         output: None,
         message: Some(msg),
         cached: false,
@@ -266,29 +402,40 @@ pub fn run_supplement(
     if query.trim().is_empty() {
         return fail("invalid_input", "Query is empty.".to_owned());
     }
-    let base = settings.base_url.trim().trim_end_matches('/');
+    let base = profile.base_url.trim().trim_end_matches('/');
     if !base.starts_with("https://") && !base.starts_with("http://") {
         return fail("not_configured", "Invalid AI Base URL.".to_owned());
     }
     if model.is_empty() {
         return fail(
             "not_configured",
-            "No AI model configured. Set Model ID in AI Settings.".to_owned(),
+            "No model selected. Open ⚙ Settings → AI Supplement → Fetch Models to pick one."
+                .to_owned(),
         );
     }
-    let key = read_api_key();
+    let key = read_api_key(&profile.id);
     if key.is_none() && !is_local_endpoint(base) {
         return fail(
             "not_configured",
-            "No API key stored in macOS Keychain. Save your key in AI Settings.".to_owned(),
+            "No API key saved in macOS Keychain for this profile.".to_owned(),
         );
     }
 
+    let task_specs: Vec<String> = active_tasks
+        .iter()
+        .map(|t| {
+            let (id, title, desc) = task_meta(t);
+            format!("- task=\"{id}\" (title=\"{title}\"): {desc}")
+        })
+        .collect();
+
     let system_prompt = format!(
-        "You are a concise dictionary assistant. {instruction} \
-         Rules: be minimal, accurate, no greetings, do not fabricate dictionary sources. \
-         Respond ONLY with valid JSON matching: \
-         {{\"summary\": \"short Chinese/English summary\", \"items\": [\"bullet 1\", \"bullet 2\"], \"notes\": \"optional nuance or caveats\"}}."
+        "You are a concise, authoritative bilingual (Chinese + English) dictionary assistant.\n\
+         Complete ALL requested sections below:\n{}\n\
+         Rules: be minimal, accurate, no greetings, do not fabricate dictionary sources.\n\
+         Respond ONLY with valid JSON matching:\n\
+         {{\"sections\": [{{\"task\": \"...\", \"title\": \"...\", \"summary\": \"concise bilingual summary\", \"items\": [\"bullet 1\", \"bullet 2\"], \"notes\": \"optional caveats\"}}]}}",
+        task_specs.join("\n")
     );
     let user_prompt = match context.map(str::trim).filter(|c| !c.is_empty()) {
         Some(ctx) => format!("Target: {}\nSentence context: {}", query.trim(), ctx),
@@ -298,7 +445,7 @@ pub fn run_supplement(
     let payload = serde_json::json!({
         "model": model,
         "temperature": 0.2,
-        "max_tokens": settings.max_tokens.clamp(64, 2048),
+        "max_tokens": profile.max_tokens.clamp(128, 4096),
         "messages": [
             { "role": "system", "content": system_prompt },
             { "role": "user", "content": user_prompt }
@@ -306,7 +453,7 @@ pub fn run_supplement(
     });
 
     let url = format!("{base}/chat/completions");
-    let timeout = settings.timeout_seconds.clamp(5, 60).to_string();
+    let timeout = profile.timeout_seconds.clamp(5, 60).to_string();
     let mut cmd = Command::new("curl");
     cmd.args([
         "-fsS",
@@ -349,12 +496,13 @@ pub fn run_supplement(
         );
     };
 
-    match parse_structured_output(&content) {
+    match parse_multi_output(&content, &active_tasks[0]) {
         Ok(output) => AiSupplementResponse {
             status: "ok",
             provenance: "ai-supplement",
-            task: task_id.to_owned(),
+            profile_name: profile.name.clone(),
             model,
+            tasks: active_tasks,
             output: Some(output),
             message: None,
             cached: false,
@@ -368,23 +516,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_clean_and_fenced_json_and_rejects_bad_output() {
-        let ok = parse_structured_output(
+    fn parses_multi_and_single_fenced_json() {
+        let multi = parse_multi_output(
             r#"```json
-{"summary":"退出交易","items":["back out of = withdraw from"],"notes":"informal"}
+{"sections":[{"task":"context","title":"Context 语境义项","summary":"退出交易","items":["withdraw from"],"notes":""}]}
 ```"#,
+            "context",
         )
         .unwrap();
-        assert_eq!(ok.summary, "退出交易");
-        assert_eq!(ok.items.len(), 1);
-        assert!(parse_structured_output("not json at all").is_err());
-        assert!(parse_structured_output(r#"{"summary":"   "}"#).is_err());
+        assert_eq!(multi.sections.len(), 1);
+        assert_eq!(multi.sections[0].summary, "退出交易");
+
+        let single =
+            parse_multi_output(r#"{"summary":"ok","items":["a"],"notes":""}"#, "term").unwrap();
+        assert_eq!(single.sections[0].task, "term");
+        assert!(parse_multi_output("not json", "term").is_err());
     }
 
     #[test]
-    fn unconfigured_model_never_hits_network() {
-        let res = run_supplement("term", "quasar", None, &AiSettings::default());
+    fn unconfigured_profile_never_hits_network() {
+        let cfg = AiConfig::default();
+        let res = run_supplement(&["term".into(), "etymology".into()], "quasar", None, &cfg.profiles[0]);
         assert_eq!(res.status, "not_configured");
-        assert_eq!(res.provenance, "ai-supplement");
+        assert_eq!(res.tasks.len(), 2);
     }
 }

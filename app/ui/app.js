@@ -1,5 +1,5 @@
 // Structured primary view (Phase 2) + sentence interaction (Phase 3) +
-// manual-only AI (Phase 4) + sanitized iframe & lossless raw fallback (Phase 1).
+// multi-profile manual AI (Phase 4) + clipboard watch + debounced auto-search.
 const { invoke } = window.__TAURI__.core;
 const q = document.getElementById('q');
 const status = document.getElementById('status');
@@ -9,25 +9,67 @@ const sourcesSummary = document.getElementById('sources-summary');
 const sentenceBox = document.getElementById('sentence-box');
 const queryMode = document.getElementById('query-mode');
 const defaultViewSelect = document.getElementById('default-view');
+const clipboardWatchCb = document.getElementById('clipboard-watch');
 const settingsModal = document.getElementById('settings-modal');
 const trOnline = document.getElementById('tr-online');
 const trProvider = document.getElementById('tr-provider');
 const trEndpoint = document.getElementById('tr-endpoint');
+
+// AI UI elements
+const aiActiveSelect = document.getElementById('ai-active-profile');
+const aiEditSelect = document.getElementById('ai-edit-select');
+const aiProfName = document.getElementById('ai-prof-name');
 const aiBaseUrl = document.getElementById('ai-base-url');
+const aiModelSelect = document.getElementById('ai-model-select');
 const aiModel = document.getElementById('ai-model');
 const aiKeyInput = document.getElementById('ai-key-input');
 const aiKeyStatus = document.getElementById('ai-key-status');
+const aiEditorMsg = document.getElementById('ai-editor-msg');
 const aiBar = document.getElementById('ai-bar');
-const aiTask = document.getElementById('ai-task');
 const aiRunBtn = document.getElementById('ai-run');
 const aiResult = document.getElementById('ai-result');
 
 let latest = 0;
+let debounceTimer = null;
 let currentLookupQuery = '';
 let currentSentenceContext = '';
 let defaultView = localStorage.getItem('hy_default_view') || 'structured';
 defaultViewSelect.value = defaultView;
 let modules = { phonetics: true, pos: true, definitions: true, examples: true, etymology: true, phrases: true };
+let aiConfig = { active_profile_id: 'openai', profiles: [] };
+
+// Clipboard watch (opt-in only, off by default per PRD §9.2)
+let clipTimer = null;
+let lastClipText = '';
+clipboardWatchCb.checked = localStorage.getItem('hy_clipboard_watch') === '1';
+
+async function startClipboardWatch() {
+  if (clipTimer) return;
+  try { lastClipText = (await invoke('read_clipboard') || '').trim(); } catch (_) {}
+  clipTimer = setInterval(async () => {
+    try {
+      const txt = (await invoke('read_clipboard') || '').trim();
+      if (!txt || txt === lastClipText || txt.length > 300) return;
+      lastClipText = txt;
+      q.value = txt;
+      runSearch();
+    } catch (_) {}
+  }, 800);
+}
+function stopClipboardWatch() {
+  if (clipTimer) { clearInterval(clipTimer); clipTimer = null; }
+}
+clipboardWatchCb.addEventListener('change', () => {
+  localStorage.setItem('hy_clipboard_watch', clipboardWatchCb.checked ? '1' : '0');
+  if (clipboardWatchCb.checked) {
+    startClipboardWatch();
+    status.textContent = 'Clipboard Watch enabled (copies will auto-search)';
+  } else {
+    stopClipboardWatch();
+    status.textContent = 'Clipboard Watch disabled';
+  }
+});
+if (clipboardWatchCb.checked) startClipboardWatch();
 
 // Settings modal open/close
 document.getElementById('settings-open').addEventListener('click', () => {
@@ -78,29 +120,49 @@ function applyModuleVisibility() {
   }
 }
 
-function makeControl(labelText, input) {
-  const label = document.createElement('label');
-  label.className = 'source-ctrl';
-  label.append(labelText, input);
-  return label;
-}
-
+// Render Dictionaries Table (Item #1 alias + Item #2 table)
 function renderSources(list) {
-  sourcesSummary.textContent = `Dictionaries (${list.length})`;
+  sourcesSummary.textContent = `Dictionaries 词典管理 (${list.length})`;
   sourcesEl.replaceChildren();
+  if (list.length === 0) {
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 7;
+    td.className = 'source-meta';
+    td.textContent = 'No dictionary imported yet. Click “Import .mdx…” above.';
+    tr.append(td);
+    sourcesEl.append(tr);
+    status.textContent = 'No dictionary imported. Open ⚙ Settings to import an .mdx file.';
+    return;
+  }
+
   for (const s of list) {
-    const li = document.createElement('li');
-    li.className = 'source-row';
+    const tr = document.createElement('tr');
 
-    const name = document.createElement('span');
-    name.className = 'source-name';
-    name.textContent = s.name;
+    // Alias / Name cell
+    const tdName = document.createElement('td');
+    const aliasInput = document.createElement('input');
+    aliasInput.type = 'text';
+    aliasInput.className = 'alias-input';
+    aliasInput.value = s.alias || '';
+    aliasInput.placeholder = s.name;
+    aliasInput.title = `Original: ${s.name}`;
+    aliasInput.addEventListener('change', async () => {
+      try {
+        const updated = await invoke('rename_source', {
+          id: s.id,
+          alias: aliasInput.value.trim() || null,
+        });
+        renderSources(updated);
+        if (currentLookupQuery) runLookup(currentLookupQuery, Boolean(currentSentenceContext));
+      } catch (e) { status.textContent = `Rename error: ${e}`; }
+    });
+    tdName.append(aliasInput);
 
-    const meta = document.createElement('span');
-    meta.className = 'source-meta';
-    const parts = [`${s.entry_count} entries`, s.has_mdd ? `${s.resource_count} res` : 'no MDD'];
-    if (s.error) parts.push(`ERROR: ${s.error}`);
-    meta.textContent = parts.join(' · ');
+    // Entries / MDD cell
+    const tdMeta = document.createElement('td');
+    tdMeta.className = 'source-meta';
+    tdMeta.textContent = s.error ? `ERR: ${s.error}` : `${s.entry_count.toLocaleString()}`;
 
     const retrieve = document.createElement('input');
     retrieve.type = 'checkbox';
@@ -112,10 +174,12 @@ function renderSources(list) {
 
     const priority = document.createElement('input');
     priority.type = 'number';
+    priority.className = 'num-input';
     priority.value = String(s.priority);
 
     const topN = document.createElement('input');
     topN.type = 'number';
+    topN.className = 'num-input';
     topN.min = '1';
     topN.placeholder = 'all';
     topN.value = s.top_n == null ? '' : String(s.top_n);
@@ -133,9 +197,7 @@ function renderSources(list) {
         });
         renderSources(updated);
         if (currentLookupQuery) runLookup(currentLookupQuery, Boolean(currentSentenceContext));
-      } catch (e) {
-        status.textContent = `Error: ${e}`;
-      }
+      } catch (e) { status.textContent = `Error: ${e}`; }
     };
 
     retrieve.addEventListener('change', saveControls);
@@ -143,6 +205,12 @@ function renderSources(list) {
     priority.addEventListener('change', saveControls);
     topN.addEventListener('change', saveControls);
 
+    const tdRet = document.createElement('td'); tdRet.className = 'center'; tdRet.append(retrieve);
+    const tdDisp = document.createElement('td'); tdDisp.className = 'center'; tdDisp.append(display);
+    const tdPrio = document.createElement('td'); tdPrio.append(priority);
+    const tdTop = document.createElement('td'); tdTop.append(topN);
+
+    const tdAct = document.createElement('td');
     const rm = document.createElement('button');
     rm.type = 'button';
     rm.textContent = 'Remove';
@@ -150,19 +218,11 @@ function renderSources(list) {
       try { renderSources(await invoke('remove_source', { id: s.id })); clearResults('Removed'); }
       catch (e) { status.textContent = `Error: ${e}`; }
     });
+    tdAct.append(rm);
 
-    li.append(
-      name,
-      meta,
-      makeControl('Search', retrieve),
-      makeControl('Display', display),
-      makeControl('Priority', priority),
-      makeControl('Top N', topN),
-      rm,
-    );
-    sourcesEl.append(li);
+    tr.append(tdName, tdMeta, tdRet, tdDisp, tdPrio, tdTop, tdAct);
+    sourcesEl.append(tr);
   }
-  if (list.length === 0) status.textContent = 'No dictionary imported. Open ⚙ Settings to import an .mdx file.';
 }
 
 function playSound(sourceId, key) {
@@ -178,7 +238,6 @@ function buildStructuredView(s, sourceId) {
   const wrap = document.createElement('div');
   wrap.className = 'structured-body';
 
-  // POS groups & senses first
   for (const group of (s.groups || [])) {
     const gEl = document.createElement('div');
     gEl.className = 'pos-group';
@@ -270,7 +329,6 @@ function buildStructuredView(s, sourceId) {
     wrap.append(gEl);
   }
 
-  // Phonetics placed compactly BELOW definitions
   if (s.phonetics && s.phonetics.length) {
     const pRow = document.createElement('div');
     pRow.className = 'mod-phonetics';
@@ -328,6 +386,31 @@ function buildStructuredView(s, sourceId) {
   return wrap;
 }
 
+// Item #8: Expand partial drag-selection to full word boundaries!
+function expandSelectionToWholeWords(container) {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return '';
+  const range = sel.getRangeAt(0);
+  if (!container.contains(range.commonAncestorContainer)) return '';
+
+  const findToken = (node) => {
+    const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    return el?.closest?.('.tok-word, .tok-phrase') || null;
+  };
+  const startTok = findToken(range.startContainer);
+  const endTok = findToken(range.endContainer);
+
+  const expanded = document.createRange();
+  if (startTok) expanded.setStartBefore(startTok);
+  else expanded.setStart(range.startContainer, range.startOffset);
+  if (endTok) expanded.setEndAfter(endTok);
+  else expanded.setEnd(range.endContainer, range.endOffset);
+
+  sel.removeAllRanges();
+  sel.addRange(expanded);
+  return sel.toString().replace(/\s+/g, ' ').trim();
+}
+
 function renderSentencePanel(analysis) {
   sentenceBox.replaceChildren();
   const tokRow = document.createElement('div');
@@ -337,7 +420,6 @@ function renderSentencePanel(analysis) {
       tokRow.append(document.createTextNode(tok.text));
       continue;
     }
-    // Use <span> (not <button>) so users can drag-select arbitrary phrases across words!
     const span = document.createElement('span');
     span.setAttribute('role', 'button');
     span.tabIndex = 0;
@@ -345,7 +427,6 @@ function renderSentencePanel(analysis) {
     span.textContent = tok.text;
     span.title = tok.kind === 'phrase' ? `Look up phrase: ${tok.lookup}` : `Look up: ${tok.lookup}`;
     span.addEventListener('click', () => {
-      // If user just finished dragging a multi-word selection, let mouseup handle it
       const sel = window.getSelection()?.toString().trim() || '';
       if (sel.length > 0 && sel !== tok.text) return;
       tokRow.querySelectorAll('.tok-active').forEach((el) => el.classList.remove('tok-active'));
@@ -356,7 +437,6 @@ function renderSentencePanel(analysis) {
   }
   sentenceBox.append(tokRow);
 
-  // Drag-selection action bar for arbitrary phrase lookup & translation
   const selBar = document.createElement('div');
   selBar.className = 'sel-lookup hidden';
   const selLookupBtn = document.createElement('button');
@@ -369,11 +449,11 @@ function renderSentencePanel(analysis) {
   sentenceBox.append(selBar);
 
   tokRow.addEventListener('mouseup', () => {
-    const sel = window.getSelection()?.toString().replace(/\s+/g, ' ').trim() || '';
-    if (sel.length >= 2 && sel.length <= 120) {
-      selLookupBtn.textContent = `Look up “${sel}”`;
+    const sel = expandSelectionToWholeWords(tokRow);
+    if (sel.length >= 2 && sel.length <= 140) {
+      selLookupBtn.textContent = `Look up 查词 “${sel}”`;
       selLookupBtn.onclick = () => runLookup(sel, true);
-      selTranslateBtn.textContent = `Translate “${sel}”`;
+      selTranslateBtn.textContent = `Translate 翻译 “${sel}”`;
       selTrOut.classList.add('hidden');
       selTrOut.textContent = '';
       selTranslateBtn.onclick = async () => {
@@ -432,7 +512,6 @@ async function runLookup(query, keepSentence = false) {
   currentLookupQuery = query;
   resetAiResult();
   aiBar.classList.remove('hidden');
-  if (keepSentence && currentSentenceContext) aiTask.value = 'context';
   status.textContent = 'Searching…';
   try {
     const res = await invoke('search', { query });
@@ -448,7 +527,6 @@ async function runLookup(query, keepSentence = false) {
       const head = document.createElement('div');
       head.className = 'hit-head';
       const h = document.createElement('h2');
-      // Only the headword prominently in the header!
       h.textContent = hit.headword;
 
       const actions = document.createElement('div');
@@ -460,12 +538,16 @@ async function runLookup(query, keepSentence = false) {
       const frame = document.createElement('iframe');
       frame.className = 'entry-frame';
       frame.sandbox = 'allow-same-origin';
-      frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:4px 0;font-family:-apple-system,system-ui,sans-serif;line-height:1.45;color:#111;background:#fff;}img{max-width:100%;height:auto;}</style></head><body>${hit.rendered_html}</body></html>`;
+      frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:8px;font-family:-apple-system,system-ui,sans-serif;line-height:1.5;color:#111;background:#fff;}img{max-width:100%;height:auto;}</style></head><body>${hit.rendered_html}</body></html>`;
       frame.addEventListener('load', () => {
         try {
           const doc = frame.contentDocument;
           if (!doc) return;
-          frame.style.height = `${Math.max(80, doc.documentElement.scrollHeight + 12)}px`;
+          const resize = () => {
+            frame.style.height = `${Math.max(90, doc.documentElement.scrollHeight + 16)}px`;
+          };
+          resize();
+          setTimeout(resize, 150);
           doc.addEventListener('click', (ev) => {
             const a = ev.target.closest('a');
             if (!a) return;
@@ -494,7 +576,7 @@ async function runLookup(query, keepSentence = false) {
           b.classList.toggle('active', b.dataset.mode === mode);
         });
         if (mode === 'rendered' && frame.contentDocument) {
-          frame.style.height = `${Math.max(80, frame.contentDocument.documentElement.scrollHeight + 12)}px`;
+          frame.style.height = `${Math.max(90, frame.contentDocument.documentElement.scrollHeight + 16)}px`;
         }
       };
 
@@ -525,7 +607,6 @@ async function runLookup(query, keepSentence = false) {
       actions.append(bRend, bRaw);
       head.append(h, actions);
 
-      // Subtle footer for source name & match/redirect provenance
       const foot = document.createElement('div');
       foot.className = 'hit-foot';
       const metaParts = [hit.source_name];
@@ -557,6 +638,7 @@ async function runLookup(query, keepSentence = false) {
 }
 
 async function runSearch() {
+  if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
   const query = q.value.trim();
   if (!query) { clearResults(''); return; }
   const mode = queryMode.value;
@@ -577,9 +659,8 @@ async function runSearch() {
       renderSentencePanel(analysis);
       results.replaceChildren();
       resetAiResult();
-      aiTask.value = 'sentence';
       aiBar.classList.remove('hidden');
-      status.textContent = 'Click any word/phrase above, or drag-select any phrase to look up or translate.';
+      status.textContent = 'Click any word/phrase above, or drag across words to select a phrase.';
       return;
     }
   } catch (e) {
@@ -590,6 +671,13 @@ async function runSearch() {
   runLookup(query, false);
 }
 
+// Item #10: Debounced auto-search (650ms after typing stops), Enter searches immediately
+q.addEventListener('input', () => {
+  if (debounceTimer) clearTimeout(debounceTimer);
+  const val = q.value.trim();
+  if (!val) { clearResults(''); return; }
+  debounceTimer = setTimeout(() => { runSearch(); }, 650);
+});
 q.addEventListener('keydown', (ev) => {
   if (ev.key === 'Enter') { ev.preventDefault(); runSearch(); }
   else if (ev.key === 'Escape') { q.value = ''; clearResults(''); }
@@ -597,6 +685,7 @@ q.addEventListener('keydown', (ev) => {
 document.getElementById('clear').addEventListener('click', () => {
   q.value = ''; clearResults(''); q.focus();
 });
+
 document.getElementById('import').addEventListener('click', async () => {
   try {
     const path = await window.__TAURI__.dialog.open({
@@ -638,66 +727,148 @@ document.getElementById('tr-save').addEventListener('click', async () => {
   }
 });
 
-function renderAiSettings(v) {
-  aiBaseUrl.value = v.base_url || '';
-  aiModel.value = v.model || '';
-  aiKeyStatus.textContent = v.has_api_key ? 'API key saved in macOS Keychain' : 'No API key saved';
+// Multi-Profile AI Settings & Model Fetcher (Items #4, #5, #6)
+function fillProfileEditor(profileId) {
+  const p = aiConfig.profiles.find((x) => x.id === profileId) || aiConfig.profiles[0];
+  if (!p) return;
+  aiEditSelect.value = p.id;
+  aiProfName.value = p.name;
+  aiBaseUrl.value = p.base_url;
+  aiModel.value = p.model || '';
+  aiKeyInput.value = '';
+  aiKeyStatus.textContent = p.has_api_key ? 'Key saved in Keychain ✓' : 'No key saved';
+  aiEditorMsg.textContent = '';
 }
 
-document.getElementById('ai-save').addEventListener('click', async () => {
-  try {
-    const saved = await invoke('set_ai_settings', {
-      settings: {
-        base_url: aiBaseUrl.value.trim(),
-        model: aiModel.value.trim(),
-        timeout_seconds: 20,
-        max_tokens: 600,
-      },
-    });
-    renderAiSettings(saved);
-    status.textContent = 'AI settings saved';
-  } catch (e) {
-    status.textContent = `AI settings error: ${e}`;
+function renderAiConfig(cfg) {
+  aiConfig = cfg;
+  const prevEdit = aiEditSelect.value || cfg.active_profile_id;
+  aiActiveSelect.replaceChildren();
+  aiEditSelect.replaceChildren();
+  for (const p of cfg.profiles) {
+    const opt1 = document.createElement('option');
+    opt1.value = p.id;
+    opt1.textContent = p.model ? `${p.name} (${p.model})` : `${p.name} (no model)`;
+    aiActiveSelect.append(opt1);
+
+    const opt2 = document.createElement('option');
+    opt2.value = p.id;
+    opt2.textContent = p.name;
+    aiEditSelect.append(opt2);
   }
+  aiActiveSelect.value = cfg.active_profile_id;
+  fillProfileEditor(cfg.profiles.some((p) => p.id === prevEdit) ? prevEdit : cfg.active_profile_id);
+}
+
+aiEditSelect.addEventListener('change', () => fillProfileEditor(aiEditSelect.value));
+aiActiveSelect.addEventListener('change', async () => {
+  try { renderAiConfig(await invoke('set_active_ai_profile', { id: aiActiveSelect.value })); } catch (_) {}
+});
+
+document.getElementById('ai-add-profile').addEventListener('click', async () => {
+  const id = `custom_${Date.now()}`;
+  const profile = {
+    id,
+    name: 'Custom API',
+    base_url: 'https://api.openai.com/v1',
+    model: '',
+    timeout_seconds: 25,
+    max_tokens: 900,
+  };
+  try {
+    renderAiConfig(await invoke('save_ai_profile', { profile }));
+    fillProfileEditor(id);
+    aiEditorMsg.textContent = 'New profile created — enter Base URL, Key, then Fetch Models.';
+  } catch (e) { aiEditorMsg.textContent = `Error: ${e}`; }
+});
+
+document.getElementById('ai-del-profile').addEventListener('click', async () => {
+  try {
+    renderAiConfig(await invoke('delete_ai_profile', { id: aiEditSelect.value }));
+    aiEditorMsg.textContent = 'Profile deleted.';
+  } catch (e) { aiEditorMsg.textContent = `Error: ${e}`; }
+});
+
+document.getElementById('ai-save').addEventListener('click', async () => {
+  const id = aiEditSelect.value;
+  const profile = {
+    id,
+    name: aiProfName.value.trim() || id,
+    base_url: aiBaseUrl.value.trim(),
+    model: aiModel.value.trim(),
+    timeout_seconds: 25,
+    max_tokens: 900,
+  };
+  try {
+    renderAiConfig(await invoke('save_ai_profile', { profile }));
+    aiEditorMsg.textContent = 'Profile saved ✓';
+  } catch (e) { aiEditorMsg.textContent = `Error: ${e}`; }
 });
 
 document.getElementById('ai-key-save').addEventListener('click', async () => {
   const key = aiKeyInput.value.trim();
-  if (!key) { status.textContent = 'Enter an API key first'; return; }
+  if (!key) { aiEditorMsg.textContent = 'Enter an API key first.'; return; }
   try {
-    await invoke('save_ai_key', { apiKey: key });
+    renderAiConfig(await invoke('save_ai_profile_key', { profileId: aiEditSelect.value, apiKey: key }));
     aiKeyInput.value = '';
-    aiKeyStatus.textContent = 'API key saved in macOS Keychain';
-    status.textContent = 'API key saved securely in Keychain';
-  } catch (e) {
-    status.textContent = `Keychain error: ${e}`;
-  }
+    aiEditorMsg.textContent = 'API key saved securely to macOS Keychain ✓';
+  } catch (e) { aiEditorMsg.textContent = `Keychain error: ${e}`; }
 });
 
 document.getElementById('ai-key-clear').addEventListener('click', async () => {
   try {
-    await invoke('clear_ai_key');
-    aiKeyInput.value = '';
-    aiKeyStatus.textContent = 'No API key saved';
-    status.textContent = 'API key cleared from Keychain';
+    renderAiConfig(await invoke('clear_ai_profile_key', { profileId: aiEditSelect.value }));
+    aiEditorMsg.textContent = 'API key cleared.';
+  } catch (e) { aiEditorMsg.textContent = `Keychain error: ${e}`; }
+});
+
+document.getElementById('ai-fetch-models').addEventListener('click', async () => {
+  // Save Base URL first so fetch uses the latest URL
+  const id = aiEditSelect.value;
+  aiEditorMsg.textContent = 'Fetching /models…';
+  try {
+    await invoke('save_ai_profile', {
+      profile: {
+        id,
+        name: aiProfName.value.trim() || id,
+        base_url: aiBaseUrl.value.trim(),
+        model: aiModel.value.trim(),
+        timeout_seconds: 25,
+        max_tokens: 900,
+      },
+    });
+    const list = await invoke('fetch_ai_models', { profileId: id });
+    aiModelSelect.replaceChildren();
+    for (const m of list) {
+      const opt = document.createElement('option');
+      opt.value = m;
+      opt.textContent = m;
+      aiModelSelect.append(opt);
+    }
+    if (aiModel.value && list.includes(aiModel.value)) {
+      aiModelSelect.value = aiModel.value;
+    } else if (list.length > 0) {
+      aiModelSelect.value = list[0];
+      aiModel.value = list[0];
+    }
+    aiEditorMsg.textContent = `Loaded ${list.length} models — pick one and click Save Profile.`;
   } catch (e) {
-    status.textContent = `Keychain error: ${e}`;
+    aiEditorMsg.textContent = `Fetch failed: ${e}`;
   }
 });
 
-document.getElementById('ai-test').addEventListener('click', async () => {
-  status.textContent = 'Testing AI connection…';
-  try {
-    const msg = await invoke('test_ai_connection');
-    status.textContent = `AI: ${msg}`;
-  } catch (e) {
-    status.textContent = `AI test failed: ${e}`;
-  }
+aiModelSelect.addEventListener('change', () => {
+  if (aiModelSelect.value) aiModel.value = aiModelSelect.value;
 });
 
 aiRunBtn.addEventListener('click', async () => {
   const target = currentLookupQuery || q.value.trim();
   if (!target) return;
+  const tasks = Array.from(document.querySelectorAll('#ai-tasks input:checked')).map((c) => c.value);
+  if (tasks.length === 0) {
+    status.textContent = 'Select at least one AI task chip first.';
+    return;
+  }
   aiRunBtn.disabled = true;
   aiResult.replaceChildren();
   aiResult.classList.remove('hidden');
@@ -707,41 +878,65 @@ aiRunBtn.addEventListener('click', async () => {
   aiResult.append(loading);
   try {
     const res = await invoke('run_ai_supplement', {
-      task: aiTask.value,
+      tasks,
       query: target,
       context: currentSentenceContext && currentSentenceContext !== target ? currentSentenceContext : null,
+      profileId: aiActiveSelect.value || null,
     });
     aiResult.replaceChildren();
-    const badge = document.createElement('div');
-    badge.className = 'ai-badge';
-    badge.textContent = `AI Supplement · ${res.model || 'unconfigured'} · ${res.task}${res.cached ? ' · cached' : ''} · Not dictionary text`;
-    aiResult.append(badge);
-    if (res.status === 'ok' && res.output) {
-      const sum = document.createElement('div');
-      sum.className = 'ai-summary';
-      sum.textContent = res.output.summary;
-      aiResult.append(sum);
-      if (res.output.items && res.output.items.length) {
-        const ul = document.createElement('ul');
-        ul.className = 'ai-items';
-        for (const item of res.output.items) {
-          const li = document.createElement('li');
-          li.textContent = item;
-          ul.append(li);
+    if (res.status === 'ok' && res.output && res.output.sections) {
+      for (const sec of res.output.sections) {
+        const card = document.createElement('div');
+        card.className = 'ai-sec-card';
+        const title = document.createElement('div');
+        title.className = 'ai-sec-title';
+        title.textContent = sec.title || sec.task;
+        const sum = document.createElement('div');
+        sum.className = 'ai-summary';
+        sum.textContent = sec.summary;
+        card.append(title, sum);
+        if (sec.items && sec.items.length) {
+          const ul = document.createElement('ul');
+          ul.className = 'ai-items';
+          for (const item of sec.items) {
+            const li = document.createElement('li');
+            li.textContent = item;
+            ul.append(li);
+          }
+          card.append(ul);
         }
-        aiResult.append(ul);
+        if (sec.notes) {
+          const notes = document.createElement('div');
+          notes.className = 'ai-notes';
+          notes.textContent = sec.notes;
+          card.append(notes);
+        }
+        aiResult.append(card);
       }
-      if (res.output.notes) {
-        const notes = document.createElement('div');
-        notes.className = 'ai-notes';
-        notes.textContent = res.output.notes;
-        aiResult.append(notes);
-      }
+      const foot = document.createElement('div');
+      foot.className = 'ai-foot';
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.textContent = 'Copy AI';
+      copyBtn.addEventListener('click', () => {
+        const plain = res.output.sections
+          .map((s) => `${s.title}\n${s.summary}\n${(s.items || []).map((i) => `- ${i}`).join('\n')}`)
+          .join('\n\n');
+        navigator.clipboard?.writeText(plain).catch(() => {});
+      });
+      const badge = document.createElement('span');
+      badge.textContent = `AI Supplement · ${res.profile_name} (${res.model})${res.cached ? ' · cached' : ''} · Not dictionary text`;
+      foot.append(copyBtn, badge);
+      aiResult.append(foot);
     } else {
       const err = document.createElement('div');
       err.className = 'ai-notes';
       err.textContent = res.message || `AI error: ${res.status}`;
-      aiResult.append(err);
+      const cfgBtn = document.createElement('button');
+      cfgBtn.type = 'button';
+      cfgBtn.textContent = 'Open ⚙ AI Settings';
+      cfgBtn.addEventListener('click', () => settingsModal.classList.remove('hidden'));
+      aiResult.append(err, cfgBtn);
     }
   } catch (e) {
     aiResult.replaceChildren();
@@ -762,7 +957,7 @@ invoke('get_module_visibility').then((m) => {
   });
   applyModuleVisibility();
 }).catch(() => {});
-invoke('get_ai_settings').then(renderAiSettings).catch(() => {});
+invoke('get_ai_config').then(renderAiConfig).catch(() => {});
 invoke('get_translation_settings').then((s) => {
   trOnline.checked = Boolean(s.online_enabled);
   trProvider.value = s.online_provider || 'mymemory';

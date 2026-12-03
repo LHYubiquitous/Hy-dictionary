@@ -71,7 +71,8 @@ const fn hex_val(b: u8) -> Option<u8> {
 }
 
 pub struct ResourceStore {
-    mdd: MddFile,
+    mdd: Option<MddFile>,
+    base_dir: Option<std::path::PathBuf>,
 }
 
 pub struct ResourcePayload {
@@ -80,31 +81,35 @@ pub struct ResourcePayload {
 }
 
 impl ResourceStore {
+    /// Opens an MDD file only (used in unit tests).
     pub fn open(path: &Path) -> Result<Self, String> {
         let options = OpenOptions::new().with_checksum_policy(ChecksumPolicy::Verify);
         let mdd = MddFile::open_with_options(path, &options).map_err(|e| e.to_string())?;
-        Ok(Self { mdd })
+        Ok(Self {
+            mdd: Some(mdd),
+            base_dir: None,
+        })
+    }
+
+    /// Opens a same-source resource store backed by an optional paired `.mdd`
+    /// and the MDX's own directory (for companion loose `.css`/media files).
+    pub fn open_for_source(mdx_path: &Path, mdd_path: Option<&Path>) -> Self {
+        let options = OpenOptions::new().with_checksum_policy(ChecksumPolicy::Verify);
+        let mdd = mdd_path.and_then(|p| MddFile::open_with_options(p, &options).ok());
+        let base_dir = mdx_path.parent().and_then(|d| d.canonicalize().ok());
+        Self { mdd, base_dir }
     }
 
     /// Reads an allowlisted resource by normalized `/a/b.ext` key.
+    /// Checks loose companion files inside `base_dir` first, then the paired MDD.
     /// Rejects non-UTF-8 CSS and mismatched image magic bytes; blocks raw SVG.
     pub fn get(&self, raw_url: &str) -> Option<ResourcePayload> {
         let ResourcePolicyResult::Allowed(slash_key) = resolve_resource_key(raw_url) else {
             return None;
         };
-        let backslash_key = slash_key.replace('/', "\\");
-        let record = self
-            .mdd
-            .lookup(&backslash_key)
-            .ok()
-            .flatten()
-            .or_else(|| self.mdd.lookup(&slash_key).ok().flatten())
-            .or_else(|| {
-                let no_lead = slash_key.strip_prefix('/').unwrap_or(&slash_key);
-                self.mdd.lookup(no_lead).ok().flatten()
-            })?;
+        let rel = slash_key.strip_prefix('/').unwrap_or(&slash_key);
+        let bytes = self.read_loose(rel).or_else(|| self.read_mdd(&slash_key, rel))?;
 
-        let bytes = record.bytes().to_vec();
         let lower = slash_key.to_ascii_lowercase();
         let mime = classify_and_validate(&lower, &bytes)?;
         if mime == "text/css" {
@@ -116,6 +121,31 @@ impl ResourceStore {
             });
         }
         Some(ResourcePayload { mime, bytes })
+    }
+
+    fn read_loose(&self, rel: &str) -> Option<Vec<u8>> {
+        let base = self.base_dir.as_ref()?;
+        let candidate = base.join(rel).canonicalize().ok()?;
+        if !candidate.starts_with(base) || !candidate.is_file() {
+            return None;
+        }
+        let meta = std::fs::metadata(&candidate).ok()?;
+        if meta.len() > 16 * 1024 * 1024 {
+            return None;
+        }
+        std::fs::read(&candidate).ok()
+    }
+
+    fn read_mdd(&self, slash_key: &str, rel: &str) -> Option<Vec<u8>> {
+        let mdd = self.mdd.as_ref()?;
+        let backslash_key = slash_key.replace('/', "\\");
+        let record = mdd
+            .lookup(&backslash_key)
+            .ok()
+            .flatten()
+            .or_else(|| mdd.lookup(slash_key).ok().flatten())
+            .or_else(|| mdd.lookup(rel).ok().flatten())?;
+        Some(record.bytes().to_vec())
     }
 }
 
@@ -153,6 +183,18 @@ fn classify_and_validate(lower_key: &str, bytes: &[u8]) -> Option<&'static str> 
     }
     if lower_key.ends_with(".m4a") {
         return Some("audio/mp4");
+    }
+    if lower_key.ends_with(".woff2") {
+        return Some("font/woff2");
+    }
+    if lower_key.ends_with(".woff") {
+        return Some("font/woff");
+    }
+    if lower_key.ends_with(".ttf") {
+        return Some("font/ttf");
+    }
+    if lower_key.ends_with(".otf") {
+        return Some("font/otf");
     }
     // Block .svg and unknown binary types until an SVG sanitizer is validated.
     None

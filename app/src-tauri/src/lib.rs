@@ -13,7 +13,7 @@ use tauri::Manager;
 
 mod ai;
 mod translate;
-use ai::{AiSettings, AiSettingsView, AiSupplementResponse};
+use ai::{AiConfig, AiConfigView, AiProfile, AiSupplementResponse};
 use translate::{TranslationResult, TranslationSettings};
 
 struct Inner {
@@ -27,7 +27,7 @@ struct Inner {
     resources: HashMap<u32, ResourceStore>,
     translation: TranslationSettings,
     tr_cache: HashMap<String, TranslationResult>,
-    ai: AiSettings,
+    ai: AiConfig,
     ai_cache: HashMap<String, AiSupplementResponse>,
 }
 
@@ -60,6 +60,8 @@ struct SearchResponse {
 struct SourceDto {
     id: u32,
     name: String,
+    alias: Option<String>,
+    display_name: String,
     entry_count: u64,
     has_mdd: bool,
     resource_count: Option<u64>,
@@ -116,6 +118,8 @@ fn sources_dto(inner: &Inner) -> Vec<SourceDto> {
         .map(|s| SourceDto {
             id: s.id,
             name: s.name.clone(),
+            alias: s.alias.clone(),
+            display_name: s.display_name().to_owned(),
             entry_count: s.entry_count,
             has_mdd: s.mdd.is_some(),
             resource_count: s.resource_count,
@@ -151,11 +155,9 @@ fn import_path(inner: &mut Inner, path: PathBuf) -> Result<(), String> {
     let id = inner.catalog.add(source).map_err(|e| describe(&e))?;
     let opened = open_source(&inner.index_dir, &mdx);
     inner.open.insert(id, opened);
-    if let Some(mdd_path) = mdd {
-        if let Ok(store) = ResourceStore::open(&mdd_path) {
-            inner.resources.insert(id, store);
-        }
-    }
+    inner
+        .resources
+        .insert(id, ResourceStore::open_for_source(&mdx, mdd.as_deref()));
     inner.catalog.save(&inner.catalog_path)
 }
 
@@ -178,10 +180,7 @@ async fn import_dictionary(
     let (source, opened, store) = tauri::async_runtime::spawn_blocking(move || {
         let source = catalog::inspect(&mdx_input).map_err(|e| describe(&e))?;
         let opened = open_source(&index_dir, &source.mdx);
-        let store = source
-            .mdd
-            .as_ref()
-            .and_then(|p| ResourceStore::open(p).ok());
+        let store = ResourceStore::open_for_source(&source.mdx, source.mdd.as_deref());
         Ok::<_, String>((source, opened, store))
     })
     .await
@@ -190,8 +189,20 @@ async fn import_dictionary(
     let mut inner = lock(&state)?;
     let id = inner.catalog.add(source).map_err(|e| describe(&e))?;
     inner.open.insert(id, opened);
-    if let Some(s) = store {
-        inner.resources.insert(id, s);
+    inner.resources.insert(id, store);
+    inner.catalog.save(&inner.catalog_path)?;
+    Ok(sources_dto(&inner))
+}
+
+#[tauri::command]
+fn rename_source(
+    id: u32,
+    alias: Option<String>,
+    state: tauri::State<AppState>,
+) -> Result<Vec<SourceDto>, String> {
+    let mut inner = lock(&state)?;
+    if !inner.catalog.set_alias(id, alias) {
+        return Err(format!("unknown source id {id}"));
     }
     inner.catalog.save(&inner.catalog_path)?;
     Ok(sources_dto(&inner))
@@ -249,7 +260,7 @@ fn execute_search(inner: &Inner, query: &str) -> SearchResponse {
                         continue;
                     }
                     for h in found {
-                        let (rank, dto) = to_dto(s.id, &s.name, h);
+                        let (rank, dto) = to_dto(s.id, s.display_name(), h);
                         ranked.push(((rank, s.controls.priority, s.id), dto));
                     }
                 }
@@ -379,87 +390,137 @@ async fn analyze_sentence(
 }
 
 #[tauri::command]
-fn get_ai_settings(state: tauri::State<AppState>) -> Result<AiSettingsView, String> {
+fn get_ai_config(state: tauri::State<AppState>) -> Result<AiConfigView, String> {
     let inner = lock(&state)?;
-    Ok(AiSettingsView {
-        base_url: inner.ai.base_url.clone(),
-        model: inner.ai.model.clone(),
-        timeout_seconds: inner.ai.timeout_seconds,
-        max_tokens: inner.ai.max_tokens,
-        has_api_key: ai::read_api_key().is_some(),
-    })
+    Ok(ai::config_view(&inner.ai))
 }
 
 #[tauri::command]
-fn set_ai_settings(
-    settings: AiSettings,
+fn save_ai_profile(
+    profile: AiProfile,
     state: tauri::State<AppState>,
-) -> Result<AiSettingsView, String> {
+) -> Result<AiConfigView, String> {
     let mut inner = lock(&state)?;
-    ai::save_settings(&inner.ai_settings_path, &settings)?;
-    inner.ai = settings;
+    if let Some(existing) = inner.ai.profiles.iter_mut().find(|p| p.id == profile.id) {
+        *existing = profile;
+    } else {
+        inner.ai.profiles.push(profile);
+    }
+    ai::save_config(&inner.ai_settings_path, &inner.ai)?;
     inner.ai_cache.clear();
-    Ok(AiSettingsView {
-        base_url: inner.ai.base_url.clone(),
-        model: inner.ai.model.clone(),
-        timeout_seconds: inner.ai.timeout_seconds,
-        max_tokens: inner.ai.max_tokens,
-        has_api_key: ai::read_api_key().is_some(),
-    })
+    Ok(ai::config_view(&inner.ai))
 }
 
 #[tauri::command]
-fn save_ai_key(api_key: String, state: tauri::State<AppState>) -> Result<bool, String> {
-    ai::save_api_key(&api_key)?;
-    if let Ok(mut inner) = lock(&state) {
-        inner.ai_cache.clear();
+fn delete_ai_profile(id: String, state: tauri::State<AppState>) -> Result<AiConfigView, String> {
+    let mut inner = lock(&state)?;
+    if inner.ai.profiles.len() <= 1 {
+        return Err("At least one AI profile must remain.".to_owned());
     }
-    Ok(true)
-}
-
-#[tauri::command]
-fn clear_ai_key(state: tauri::State<AppState>) -> Result<bool, String> {
-    ai::clear_api_key()?;
-    if let Ok(mut inner) = lock(&state) {
-        inner.ai_cache.clear();
+    inner.ai.profiles.retain(|p| p.id != id);
+    let _ = ai::clear_api_key(&id);
+    if inner.ai.active_profile_id == id {
+        inner.ai.active_profile_id = inner.ai.profiles[0].id.clone();
     }
-    Ok(false)
+    ai::save_config(&inner.ai_settings_path, &inner.ai)?;
+    inner.ai_cache.clear();
+    Ok(ai::config_view(&inner.ai))
 }
 
 #[tauri::command]
-async fn test_ai_connection(state: tauri::State<'_, AppState>) -> Result<String, String> {
-    let settings = {
+fn set_active_ai_profile(id: String, state: tauri::State<AppState>) -> Result<AiConfigView, String> {
+    let mut inner = lock(&state)?;
+    if !inner.ai.profiles.iter().any(|p| p.id == id) {
+        return Err(format!("Unknown AI profile: {id}"));
+    }
+    inner.ai.active_profile_id = id;
+    ai::save_config(&inner.ai_settings_path, &inner.ai)?;
+    Ok(ai::config_view(&inner.ai))
+}
+
+#[tauri::command]
+fn save_ai_profile_key(
+    profile_id: String,
+    api_key: String,
+    state: tauri::State<AppState>,
+) -> Result<AiConfigView, String> {
+    ai::save_api_key(&profile_id, &api_key)?;
+    let mut inner = lock(&state)?;
+    inner.ai_cache.clear();
+    Ok(ai::config_view(&inner.ai))
+}
+
+#[tauri::command]
+fn clear_ai_profile_key(
+    profile_id: String,
+    state: tauri::State<AppState>,
+) -> Result<AiConfigView, String> {
+    ai::clear_api_key(&profile_id)?;
+    let mut inner = lock(&state)?;
+    inner.ai_cache.clear();
+    Ok(ai::config_view(&inner.ai))
+}
+
+#[tauri::command]
+async fn fetch_ai_models(
+    profile_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    let profile = {
         let inner = lock(&state)?;
-        inner.ai.clone()
+        inner
+            .ai
+            .profiles
+            .iter()
+            .find(|p| p.id == profile_id)
+            .cloned()
+            .ok_or_else(|| format!("Unknown AI profile: {profile_id}"))?
     };
-    tauri::async_runtime::spawn_blocking(move || ai::test_connection(&settings))
+    tauri::async_runtime::spawn_blocking(move || ai::fetch_models(&profile))
         .await
-        .map_err(|e| format!("test task failed: {e}"))?
+        .map_err(|e| format!("fetch models failed: {e}"))?
 }
 
 #[tauri::command]
 async fn run_ai_supplement(
-    task: String,
+    tasks: Vec<String>,
     query: String,
     context: Option<String>,
+    profile_id: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<AiSupplementResponse, String> {
-    let cache_key = format!(
-        "{}|{}|{}",
-        task.trim(),
-        query.trim(),
-        context.as_deref().unwrap_or("").trim()
-    );
-    let (settings, cached) = {
+    let (profile, cache_key, cached) = {
         let inner = lock(&state)?;
-        (inner.ai.clone(), inner.ai_cache.get(&cache_key).cloned())
+        let pid = profile_id
+            .as_deref()
+            .unwrap_or(&inner.ai.active_profile_id);
+        let profile = inner
+            .ai
+            .profiles
+            .iter()
+            .find(|p| p.id == pid)
+            .or_else(|| inner.ai.profiles.first())
+            .cloned()
+            .ok_or_else(|| "No AI profile configured".to_owned())?;
+        let mut sorted_tasks = tasks.clone();
+        sorted_tasks.sort();
+        let key = format!(
+            "{}|{}|{}|{}|{}",
+            profile.id,
+            profile.model,
+            sorted_tasks.join(","),
+            query.trim(),
+            context.as_deref().unwrap_or("").trim()
+        );
+        let cached = inner.ai_cache.get(&key).cloned();
+        (profile, key, cached)
     };
     if let Some(mut hit) = cached {
         hit.cached = true;
         return Ok(hit);
     }
     let res = tauri::async_runtime::spawn_blocking(move || {
-        ai::run_supplement(&task, &query, context.as_deref(), &settings)
+        ai::run_supplement(&tasks, &query, context.as_deref(), &profile)
     })
     .await
     .map_err(|e| format!("AI task failed: {e}"))?;
@@ -469,6 +530,23 @@ async fn run_ai_supplement(
         }
     }
     Ok(res)
+}
+
+/// Reads plain text from macOS clipboard. Only called when user explicitly enables
+/// Clipboard Watch (PRD §9.2).
+#[tauri::command]
+fn read_clipboard() -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("pbpaste")
+            .output()
+            .map_err(|e| e.to_string())?;
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(String::new())
+    }
 }
 
 #[tauri::command]
@@ -497,14 +575,13 @@ fn build_state(app_data_dir: PathBuf) -> AppState {
     let mut resources = HashMap::new();
     for s in catalog.sources() {
         open.insert(s.id, open_source(&index_dir, &s.mdx));
-        if let Some(mdd_path) = &s.mdd {
-            if let Ok(store) = ResourceStore::open(mdd_path) {
-                resources.insert(s.id, store);
-            }
-        }
+        resources.insert(
+            s.id,
+            ResourceStore::open_for_source(&s.mdx, s.mdd.as_deref()),
+        );
     }
     let translation = load_translation_settings(&settings_path);
-    let ai = ai::load_settings(&ai_settings_path);
+    let ai = ai::load_config(&ai_settings_path);
     let mut inner = Inner {
         catalog,
         catalog_path,
@@ -577,18 +654,22 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             list_sources,
             import_dictionary,
+            rename_source,
             remove_source,
             update_source_controls,
             get_module_visibility,
             set_module_visibility,
             get_translation_settings,
             set_translation_settings,
-            get_ai_settings,
-            set_ai_settings,
-            save_ai_key,
-            clear_ai_key,
-            test_ai_connection,
+            get_ai_config,
+            save_ai_profile,
+            delete_ai_profile,
+            set_active_ai_profile,
+            save_ai_profile_key,
+            clear_ai_profile_key,
+            fetch_ai_models,
             run_ai_supplement,
+            read_clipboard,
             analyze_sentence,
             search
         ])
@@ -609,6 +690,7 @@ mod tests {
         let make_src = |name: &str| catalog::Source {
             id: 0,
             name: name.to_owned(),
+            alias: None,
             mdx: PathBuf::from(format!("{name}.mdx")),
             mdd: None,
             entry_count: 1,
@@ -640,7 +722,7 @@ mod tests {
             resources: HashMap::new(),
             translation: TranslationSettings::default(),
             tr_cache: HashMap::new(),
-            ai: AiSettings::default(),
+            ai: AiConfig::default(),
             ai_cache: HashMap::new(),
         };
         let res = execute_search(&inner, "run");
