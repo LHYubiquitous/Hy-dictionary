@@ -270,30 +270,63 @@ fn is_local_endpoint(url: &str) -> bool {
         || low.starts_with("http://host.docker.internal")
 }
 
-/// Fetches available model IDs from `{base_url}/models` (OpenAI-compatible).
+/// Fetches available model IDs from `{base_url}/models` (OpenAI-compatible),
+/// with automatic `--noproxy '*'` for local endpoints and Ollama `/api/tags` fallback.
 pub fn fetch_models(profile: &AiProfile) -> Result<Vec<String>, String> {
     let base = profile.base_url.trim().trim_end_matches('/');
     if !base.starts_with("https://") && !base.starts_with("http://") {
         return Err("Base URL must start with http:// or https://".to_owned());
     }
+    let local = is_local_endpoint(base);
     let key = read_api_key(&profile.id);
-    if key.is_none() && !is_local_endpoint(base) {
+    if key.is_none() && !local {
         return Err("Save an API key for this profile first.".to_owned());
     }
-    let url = format!("{base}/models");
     let timeout = profile.timeout_seconds.clamp(5, 30).to_string();
-    let mut cmd = Command::new("curl");
-    cmd.args(["-fsS", "--max-time", &timeout]);
-    if let Some(k) = &key {
-        cmd.args(["-H", &format!("Authorization: Bearer {k}")]);
+
+    let mut urls = vec![format!("{base}/models")];
+    if local {
+        if !base.ends_with("/v1") {
+            urls.push(format!("{base}/v1/models"));
+        }
+        let root = base.strip_suffix("/v1").unwrap_or(base);
+        urls.push(format!("{root}/api/tags"));
     }
-    cmd.arg(&url);
-    let out = cmd.output().map_err(|e| format!("curl failed: {e}"))?;
-    if !out.status.success() {
-        return Err("Failed to fetch /models (check Base URL, network, or API key).".to_owned());
+
+    let mut last_err = String::new();
+    let mut body: Option<Vec<u8>> = None;
+    for url in &urls {
+        let mut cmd = Command::new("curl");
+        cmd.args(["-fsS", "--max-time", &timeout]);
+        if local {
+            cmd.args(["--noproxy", "*"]);
+        }
+        if let Some(k) = &key {
+            cmd.args(["-H", &format!("Authorization: Bearer {k}")]);
+        }
+        cmd.arg(url);
+        match cmd.output() {
+            Ok(out) if out.status.success() => {
+                body = Some(out.stdout);
+                break;
+            }
+            Ok(out) => {
+                let err_txt = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+                last_err = if err_txt.is_empty() {
+                    format!("{url} failed")
+                } else {
+                    format!("{url}: {err_txt}")
+                };
+            }
+            Err(e) => last_err = format!("curl failed: {e}"),
+        }
     }
+
+    let Some(stdout) = body else {
+        return Err(format!("Fetch failed ({last_err})"));
+    };
     let json: serde_json::Value =
-        serde_json::from_slice(&out.stdout).map_err(|e| format!("Invalid /models JSON: {e}"))?;
+        serde_json::from_slice(&stdout).map_err(|e| format!("Invalid models JSON: {e}"))?;
 
     let mut models = Vec::new();
     if let Some(arr) = json.get("data").and_then(|v| v.as_array()) {
@@ -513,7 +546,11 @@ pub fn run_supplement(
         ]
     });
 
-    let url = format!("{base}/chat/completions");
+    let url = if is_local_endpoint(base) && !base.ends_with("/v1") {
+        format!("{base}/v1/chat/completions")
+    } else {
+        format!("{base}/chat/completions")
+    };
     let timeout = profile.timeout_seconds.clamp(5, 60).to_string();
     let mut cmd = Command::new("curl");
     cmd.args([
@@ -523,6 +560,9 @@ pub fn run_supplement(
         "-H",
         "Content-Type: application/json",
     ]);
+    if is_local_endpoint(base) {
+        cmd.args(["--noproxy", "*"]);
+    }
     if let Some(k) = &key {
         cmd.args(["-H", &format!("Authorization: Bearer {k}")]);
     }
