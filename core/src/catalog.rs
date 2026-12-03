@@ -245,6 +245,23 @@ impl Catalog {
         src.alias = alias.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
         true
     }
+
+    /// Reassigns contiguous 1-based priorities matching `ordered_ids` (top = 1).
+    pub fn reorder_sources(&mut self, ordered_ids: &[u32]) {
+        let mut next = 1i32;
+        for &id in ordered_ids {
+            if let Some(src) = self.sources.iter_mut().find(|s| s.id == id) {
+                src.controls.priority = next;
+                next += 1;
+            }
+        }
+        for src in &mut self.sources {
+            if !ordered_ids.contains(&src.id) {
+                src.controls.priority = next;
+                next += 1;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -360,6 +377,17 @@ mod tests {
         assert_eq!(ordered[1].id, id_a);
         assert!(!ordered[0].controls.display_enabled);
         assert_eq!(ordered[0].controls.top_n, Some(2));
+
+        c.reorder_sources(&[id_a, id_b]);
+        assert_eq!(
+            c.ordered_sources().iter().map(|s| (s.id, s.controls.priority)).collect::<Vec<_>>(),
+            vec![(id_a, 1), (id_b, 2)]
+        );
+        c.reorder_sources(&[id_b, id_a]);
+        assert_eq!(
+            c.ordered_sources().iter().map(|s| (s.id, s.controls.priority)).collect::<Vec<_>>(),
+            vec![(id_b, 1), (id_a, 2)]
+        );
         std::fs::remove_dir_all(d).unwrap();
     }
 }

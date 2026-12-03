@@ -167,8 +167,40 @@ clipboardToggleBtn.addEventListener('click', () => {
 syncClipboardBtn();
 if (clipEnabled) startClipboardWatch();
 
-// Settings modal
-document.getElementById('settings-open').addEventListener('click', () => settingsModal.classList.remove('hidden'));
+// Settings modal + sidebar tabs
+const settingsPaneTitle = document.getElementById('settings-pane-title');
+const sourcesCountBadge = document.getElementById('sources-count');
+const trEndpointRow = document.getElementById('tr-endpoint-row');
+const trMsg = document.getElementById('tr-msg');
+const SETTINGS_TITLES = {
+  dictionaries: 'Dictionaries',
+  display: 'Display',
+  translation: 'Translation',
+  ai: 'AI Providers',
+};
+
+function switchSettingsTab(tabKey) {
+  const key = SETTINGS_TITLES[tabKey] ? tabKey : 'dictionaries';
+  settingsPaneTitle.textContent = SETTINGS_TITLES[key];
+  document.querySelectorAll('.settings-tab').forEach((btn) => {
+    const active = btn.dataset.tab === key;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  document.querySelectorAll('.settings-panel').forEach((panel) => {
+    panel.classList.toggle('hidden', panel.dataset.panel !== key);
+  });
+}
+
+function openSettings(tabKey) {
+  if (tabKey) switchSettingsTab(tabKey);
+  settingsModal.classList.remove('hidden');
+}
+
+document.querySelectorAll('.settings-tab').forEach((btn) => {
+  btn.addEventListener('click', () => switchSettingsTab(btn.dataset.tab));
+});
+document.getElementById('settings-open').addEventListener('click', () => openSettings());
 document.getElementById('settings-close').addEventListener('click', () => settingsModal.classList.add('hidden'));
 settingsModal.addEventListener('click', (ev) => {
   if (ev.target === settingsModal) settingsModal.classList.add('hidden');
@@ -179,6 +211,13 @@ document.addEventListener('keydown', (ev) => {
     if (!settingsModal.classList.contains('hidden')) settingsModal.classList.add('hidden');
   }
 });
+
+function syncTrEndpointRow() {
+  trEndpointRow.classList.toggle('hidden', trProvider.value !== 'custom');
+}
+trProvider.addEventListener('change', syncTrEndpointRow);
+syncTrEndpointRow();
+
 defaultViewSelect.addEventListener('change', () => {
   defaultView = defaultViewSelect.value;
   localStorage.setItem('hy_default_view', defaultView);
@@ -336,26 +375,99 @@ document.addEventListener('mouseup', (ev) => {
   }
 });
 
-// Dictionaries Table
+// Dictionaries Table (Pointer-based sliding drag-to-reorder priority)
+function refreshOrderNumbers() {
+  Array.from(sourcesEl.querySelectorAll('tr.dict-row')).forEach((row, idx) => {
+    const numEl = row.querySelector('.order-num');
+    if (numEl) numEl.textContent = `#${idx + 1}`;
+  });
+}
+
+function attachRowDrag(tr, handle) {
+  handle.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    handle.setPointerCapture(ev.pointerId);
+    tr.classList.add('dragging');
+    const initialIds = Array.from(sourcesEl.querySelectorAll('tr.dict-row')).map((r) => Number(r.dataset.id));
+
+    const onMove = (moveEv) => {
+      const rows = Array.from(sourcesEl.querySelectorAll('tr.dict-row'));
+      for (const other of rows) {
+        if (other === tr) continue;
+        const rect = other.getBoundingClientRect();
+        const mid = rect.top + rect.height / 2;
+        if (moveEv.clientY < mid && tr.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_PRECEDING) {
+          sourcesEl.insertBefore(tr, other);
+          refreshOrderNumbers();
+          break;
+        }
+        if (moveEv.clientY > mid && tr.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING) {
+          sourcesEl.insertBefore(tr, other.nextSibling);
+          refreshOrderNumbers();
+          break;
+        }
+      }
+    };
+
+    const onUp = async () => {
+      tr.classList.remove('dragging');
+      handle.removeEventListener('pointermove', onMove);
+      handle.removeEventListener('pointerup', onUp);
+      handle.removeEventListener('pointercancel', onUp);
+      const newIds = Array.from(sourcesEl.querySelectorAll('tr.dict-row')).map((r) => Number(r.dataset.id));
+      const changed = newIds.length === initialIds.length && newIds.some((id, i) => id !== initialIds[i]);
+      if (changed) {
+        try {
+          renderSources(await invoke('reorder_sources', { ids: newIds }));
+        } catch (e) { status.textContent = `Reorder error: ${e}`; }
+      }
+    };
+
+    handle.addEventListener('pointermove', onMove);
+    handle.addEventListener('pointerup', onUp);
+    handle.addEventListener('pointercancel', onUp);
+  });
+}
+
 function renderSources(list) {
   sourcesSummary.textContent = `Dictionaries (${list.length})`;
+  sourcesCountBadge.textContent = String(list.length);
   sourcesEl.replaceChildren();
   if (list.length === 0) {
     const tr = document.createElement('tr');
     const td = document.createElement('td');
-    td.colSpan = 7;
+    td.colSpan = 6;
     td.className = 'source-meta';
-    td.textContent = 'No dictionaries imported.';
+    td.textContent = 'No dictionaries imported yet. Click "+ Import .mdx…" above.';
     tr.append(td);
     sourcesEl.append(tr);
     status.textContent = 'No dictionary imported. Open ⚙ Settings to import an .mdx file.';
     return;
   }
 
-  for (const s of list) {
+  list.forEach((s, idx) => {
     const tr = document.createElement('tr');
+    tr.className = 'dict-row';
+    tr.dataset.id = String(s.id);
+
+    const tdOrder = document.createElement('td');
+    tdOrder.className = 'col-order';
+    const handle = document.createElement('span');
+    handle.className = 'drag-handle';
+    handle.title = 'Drag to reorder';
+    const grip = document.createElement('span');
+    grip.textContent = '⋮⋮';
+    const num = document.createElement('span');
+    num.className = 'order-num';
+    num.textContent = `#${idx + 1}`;
+    handle.append(grip, num);
+    tdOrder.append(handle);
+    attachRowDrag(tr, handle);
 
     const tdName = document.createElement('td');
+    const nameWrap = document.createElement('div');
+    nameWrap.className = 'dict-name-cell';
     const aliasInput = document.createElement('input');
     aliasInput.type = 'text';
     aliasInput.className = 'alias-input';
@@ -367,11 +479,11 @@ function renderSources(list) {
         renderSources(await invoke('rename_source', { id: s.id, alias: aliasInput.value.trim() || null }));
       } catch (e) { status.textContent = `Rename error: ${e}`; }
     });
-    tdName.append(aliasInput);
-
-    const tdMeta = document.createElement('td');
-    tdMeta.className = 'source-meta';
-    tdMeta.textContent = s.error ? `ERR` : `${s.entry_count.toLocaleString()}`;
+    const subMeta = document.createElement('div');
+    subMeta.className = 'dict-submeta';
+    subMeta.textContent = s.error ? `Error: ${s.error}` : `${s.entry_count.toLocaleString()} entries`;
+    nameWrap.append(aliasInput, subMeta);
+    tdName.append(nameWrap);
 
     const retrieve = document.createElement('input');
     retrieve.type = 'checkbox';
@@ -380,11 +492,6 @@ function renderSources(list) {
     const display = document.createElement('input');
     display.type = 'checkbox';
     display.checked = s.display_enabled;
-
-    const priority = document.createElement('input');
-    priority.type = 'number';
-    priority.className = 'num-input';
-    priority.value = String(s.priority);
 
     const topN = document.createElement('input');
     topN.type = 'number';
@@ -395,13 +502,12 @@ function renderSources(list) {
 
     const saveControls = async () => {
       const parsedTop = topN.value.trim() === '' ? null : Math.max(1, parseInt(topN.value, 10) || 1);
-      const parsedPrio = parseInt(priority.value, 10);
       try {
         renderSources(await invoke('update_source_controls', {
           id: s.id,
           retrieveEnabled: retrieve.checked,
           displayEnabled: display.checked,
-          priority: Number.isNaN(parsedPrio) ? 0 : parsedPrio,
+          priority: s.priority,
           topN: parsedTop,
         }));
       } catch (e) { status.textContent = `Error: ${e}`; }
@@ -409,15 +515,14 @@ function renderSources(list) {
 
     retrieve.addEventListener('change', saveControls);
     display.addEventListener('change', saveControls);
-    priority.addEventListener('change', saveControls);
     topN.addEventListener('change', saveControls);
 
     const tdRet = document.createElement('td'); tdRet.className = 'center'; tdRet.append(retrieve);
     const tdDisp = document.createElement('td'); tdDisp.className = 'center'; tdDisp.append(display);
-    const tdPrio = document.createElement('td'); tdPrio.append(priority);
-    const tdTop = document.createElement('td'); tdTop.append(topN);
+    const tdTop = document.createElement('td'); tdTop.className = 'center'; tdTop.append(topN);
 
     const tdAct = document.createElement('td');
+    tdAct.className = 'center';
     const rm = document.createElement('button');
     rm.type = 'button';
     rm.className = 'btn-sm';
@@ -428,9 +533,9 @@ function renderSources(list) {
     });
     tdAct.append(rm);
 
-    tr.append(tdName, tdMeta, tdRet, tdDisp, tdPrio, tdTop, tdAct);
+    tr.append(tdOrder, tdName, tdRet, tdDisp, tdTop, tdAct);
     sourcesEl.append(tr);
-  }
+  });
 }
 
 function buildStructuredView(s) {
@@ -863,8 +968,10 @@ document.getElementById('tr-save').addEventListener('click', async () => {
     trOnline.checked = saved.online_enabled;
     trProvider.value = saved.online_provider || 'mymemory';
     trEndpoint.value = saved.online_endpoint;
-    status.textContent = 'Saved';
-  } catch (e) { status.textContent = `Error: ${e}`; }
+    syncTrEndpointRow();
+    trMsg.textContent = 'Saved ✓';
+    setTimeout(() => { trMsg.textContent = ''; }, 1800);
+  } catch (e) { trMsg.textContent = `Error: ${e}`; }
 });
 
 // Clean Card-Based AI Profiles Editor (Items #12, #13, #14)
@@ -897,16 +1004,30 @@ function renderAiProfileCards(scrollToId = null) {
     card.className = 'ai-card';
     card.dataset.pid = p.id;
 
-    // Row 1: Name + Delete
-    const r1 = document.createElement('div');
-    r1.className = 'ai-card-row';
+    const makeField = (labelText, ...ctrls) => {
+      const row = document.createElement('div');
+      row.className = 'ai-field';
+      const lbl = document.createElement('div');
+      lbl.className = 'ai-field-label';
+      lbl.textContent = labelText;
+      const ctrl = document.createElement('div');
+      ctrl.className = 'ai-field-ctrl';
+      ctrl.append(...ctrls);
+      row.append(lbl, ctrl);
+      return row;
+    };
+
+    // Header: Provider Name + Delete
+    const headRow = document.createElement('div');
+    headRow.className = 'ai-card-head';
     const nameIn = document.createElement('input');
     nameIn.type = 'text';
     nameIn.value = p.name;
-    nameIn.placeholder = 'Name';
+    nameIn.placeholder = 'Provider Name';
 
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
+    delBtn.className = 'btn-sm';
     delBtn.textContent = 'Delete';
     delBtn.addEventListener('click', async () => {
       try {
@@ -914,41 +1035,35 @@ function renderAiProfileCards(scrollToId = null) {
         renderAiProfileCards();
       } catch (e) { msg.textContent = String(e); }
     });
-    r1.append(nameIn, delBtn);
+    headRow.append(nameIn, delBtn);
 
-    // Row 2: Base URL
-    const r2 = document.createElement('div');
-    r2.className = 'ai-card-row';
+    // Field: Base URL
     const urlIn = document.createElement('input');
     urlIn.type = 'url';
     urlIn.value = p.base_url;
-    urlIn.placeholder = 'Base URL';
-    r2.append(urlIn);
+    urlIn.placeholder = 'https://api.openai.com/v1';
+    const fUrl = makeField('Base URL', urlIn);
 
-    // Row 3: API Key (optional for local endpoints like Ollama)
+    // Field: API Key (optional for local endpoints like Ollama)
     const isLocalUrl = (u) => /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0|192\.168\.|10\.)/i.test((u || '').trim());
-    const r3 = document.createElement('div');
-    r3.className = 'ai-card-row';
     const keyIn = document.createElement('input');
     keyIn.type = 'password';
     keyIn.autocomplete = 'off';
     keyIn.placeholder = p.has_api_key
       ? 'Key saved ✓ (enter new to replace)'
-      : (isLocalUrl(p.base_url) ? 'API Key (optional for local)' : 'API Key');
+      : (isLocalUrl(p.base_url) ? 'Optional for local endpoint' : 'Enter API key');
     const keySave = document.createElement('button');
     keySave.type = 'button';
     keySave.textContent = 'Save Key';
     const keyClear = document.createElement('button');
     keyClear.type = 'button';
     keyClear.textContent = 'Clear';
-    r3.append(keyIn, keySave, keyClear);
+    const fKey = makeField('API Key', keyIn, keySave, keyClear);
 
-    // Row 4: Model Fetch + Select + Input + Save
-    const r4 = document.createElement('div');
-    r4.className = 'ai-card-row';
+    // Field: Model
     const fetchBtn = document.createElement('button');
     fetchBtn.type = 'button';
-    fetchBtn.textContent = 'Fetch Models';
+    fetchBtn.textContent = 'Fetch';
     const modelSel = document.createElement('select');
     const initOpt = document.createElement('option');
     initOpt.value = p.model || '';
@@ -958,14 +1073,18 @@ function renderAiProfileCards(scrollToId = null) {
     modelIn.type = 'text';
     modelIn.value = p.model || '';
     modelIn.placeholder = 'Model ID';
+    const fModel = makeField('Model', fetchBtn, modelSel, modelIn);
+
+    // Footer: status msg + Save
+    const footRow = document.createElement('div');
+    footRow.className = 'ai-card-foot';
+    const msg = document.createElement('span');
+    msg.className = 'settings-hint';
     const saveBtn = document.createElement('button');
     saveBtn.type = 'button';
     saveBtn.className = 'btn-primary';
     saveBtn.textContent = 'Save';
-    r4.append(fetchBtn, modelSel, modelIn, saveBtn);
-
-    const msg = document.createElement('div');
-    msg.className = 'source-meta';
+    footRow.append(msg, saveBtn);
 
     const persistProfile = async () => {
       const updated = {
@@ -973,7 +1092,7 @@ function renderAiProfileCards(scrollToId = null) {
         name: nameIn.value.trim() || p.id,
         base_url: urlIn.value.trim(),
         model: modelIn.value.trim(),
-        timeout_seconds: 45,
+        timeout_seconds: 60,
         max_tokens: 4096,
       };
       aiConfig = await invoke('save_ai_profile', { profile: updated });
@@ -1038,7 +1157,7 @@ function renderAiProfileCards(scrollToId = null) {
       } catch (e) { msg.textContent = String(e); }
     });
 
-    card.append(r1, r2, r3, r4, msg);
+    card.append(headRow, fUrl, fKey, fModel, footRow);
     aiProfilesList.append(card);
     if (scrollToId === p.id) {
       card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -1056,8 +1175,8 @@ document.getElementById('ai-add-profile').addEventListener('click', async () => 
     name: preset.name,
     base_url: preset.base_url,
     model: '',
-    timeout_seconds: 25,
-    max_tokens: 900,
+    timeout_seconds: 60,
+    max_tokens: 4096,
   };
   try {
     aiConfig = await invoke('save_ai_profile', { profile });
@@ -1149,7 +1268,7 @@ aiRunBtn.addEventListener('click', async () => {
       cfgBtn.type = 'button';
       cfgBtn.className = 'btn-sm';
       cfgBtn.textContent = 'Open Settings';
-      cfgBtn.addEventListener('click', () => settingsModal.classList.remove('hidden'));
+      cfgBtn.addEventListener('click', () => openSettings('ai'));
       aiResult.append(err, cfgBtn);
     }
   } catch (e) {
@@ -1177,6 +1296,7 @@ invoke('get_translation_settings').then((s) => {
   trOnline.checked = Boolean(s.online_enabled);
   trProvider.value = s.online_provider || 'mymemory';
   trEndpoint.value = s.online_endpoint || '';
+  syncTrEndpointRow();
 }).catch(() => {});
 renderTabs();
 q.focus();

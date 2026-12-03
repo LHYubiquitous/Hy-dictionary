@@ -241,6 +241,14 @@ fn update_source_controls(
     Ok(sources_dto(&inner))
 }
 
+#[tauri::command]
+fn reorder_sources(ids: Vec<u32>, state: tauri::State<AppState>) -> Result<Vec<SourceDto>, String> {
+    let mut inner = lock(&state)?;
+    inner.catalog.reorder_sources(&ids);
+    inner.catalog.save(&inner.catalog_path)?;
+    Ok(sources_dto(&inner))
+}
+
 fn execute_search(inner: &Inner, query: &str) -> SearchResponse {
     let mut ranked: Vec<((u8, i32, u32), HitDto)> = Vec::new();
     let mut hidden_hits = 0usize;
@@ -649,6 +657,7 @@ pub fn run() {
             rename_source,
             remove_source,
             update_source_controls,
+            reorder_sources,
             get_module_visibility,
             set_module_visibility,
             get_translation_settings,

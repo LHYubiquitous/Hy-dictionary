@@ -57,84 +57,144 @@
 </div>
 
 <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Settings">
-  <div class="modal-card">
-    <div class="modal-head">
-      <h2>Settings</h2>
-      <button id="settings-close" type="button" aria-label="Close">✕</button>
-    </div>
-    <div class="modal-body">
-      <section class="settings-sec">
-        <div class="sec-head">
-          <h3 id="sources-summary">Dictionaries</h3>
-          <button id="import" type="button">Import .mdx…</button>
-        </div>
-        <div class="table-wrap">
-          <table class="dict-table">
-            <thead>
-              <tr>
-                <th>Alias / Name</th>
-                <th>Entries</th>
-                <th class="center">Search</th>
-                <th class="center">Display</th>
-                <th>Priority</th>
-                <th>Top N</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody id="sources"></tbody>
-          </table>
-        </div>
-      </section>
+  <div class="modal-card settings-shell">
+    <aside class="settings-nav" role="tablist" aria-label="Settings sections">
+      <div class="settings-nav-title">Settings</div>
+      <button type="button" class="settings-tab active" data-tab="dictionaries" role="tab" aria-selected="true">
+        <span>Dictionaries</span>
+        <span id="sources-count" class="nav-badge">0</span>
+      </button>
+      <button type="button" class="settings-tab" data-tab="display" role="tab" aria-selected="false">
+        <span>Display</span>
+      </button>
+      <button type="button" class="settings-tab" data-tab="translation" role="tab" aria-selected="false">
+        <span>Translation</span>
+      </button>
+      <button type="button" class="settings-tab" data-tab="ai" role="tab" aria-selected="false">
+        <span>AI Providers</span>
+      </button>
+    </aside>
 
-      <section class="settings-sec">
-        <h3>Display</h3>
-        <div class="settings-row-flex">
-          <label>Default view:
-            <select id="default-view">
-              <option value="structured">Structured</option>
-              <option value="rendered">Rendered</option>
-              <option value="raw">Raw</option>
+    <div class="settings-main">
+      <div class="modal-head">
+        <h2 id="settings-pane-title">Dictionaries</h2>
+        <button id="settings-close" type="button" class="icon-btn-sm" aria-label="Close">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <!-- Tab 1: Dictionaries -->
+        <section class="settings-panel" data-panel="dictionaries">
+          <div class="panel-toolbar">
+            <div class="toolbar-info">
+              <div id="sources-summary" class="settings-group-title">Dictionaries (0)</div>
+              <div class="settings-hint">Drag ⋮⋮ to reorder priority (top = highest).</div>
+            </div>
+            <button id="import" type="button" class="btn-primary">+ Import .mdx…</button>
+          </div>
+          <div class="table-wrap">
+            <table class="dict-table">
+              <thead>
+                <tr>
+                  <th class="col-order">Order</th>
+                  <th>Dictionary</th>
+                  <th class="center">Search</th>
+                  <th class="center">Display</th>
+                  <th class="center">Top N</th>
+                  <th class="center">Action</th>
+                </tr>
+              </thead>
+              <tbody id="sources"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Tab 2: Display -->
+        <section class="settings-panel hidden" data-panel="display">
+          <div class="settings-group">
+            <div class="settings-group-title">Entry View</div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div>Default view mode</div>
+                <div class="settings-hint">Preferred layout when opening a dictionary entry.</div>
+              </div>
+              <select id="default-view">
+                <option value="structured">Structured</option>
+                <option value="rendered">Rendered</option>
+                <option value="raw">Raw</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="settings-group">
+            <div class="settings-group-title">Structured Modules</div>
+            <div class="settings-hint" style="margin-bottom: 10px;">Choose which sections appear in Structured view.</div>
+            <div id="modules-bar" class="modules-grid">
+              <label class="mod-toggle"><input type="checkbox" data-mod="phonetics" checked> <span>Phonetics 音标</span></label>
+              <label class="mod-toggle"><input type="checkbox" data-mod="pos" checked> <span>POS 词性</span></label>
+              <label class="mod-toggle"><input type="checkbox" data-mod="definitions" checked> <span>Definitions 释义</span></label>
+              <label class="mod-toggle"><input type="checkbox" data-mod="examples" checked> <span>Examples 例句</span></label>
+              <label class="mod-toggle"><input type="checkbox" data-mod="etymology" checked> <span>Etymology 词源</span></label>
+              <label class="mod-toggle"><input type="checkbox" data-mod="phrases" checked> <span>Phrases 短语</span></label>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 3: Translation -->
+        <section class="settings-panel hidden" data-panel="translation">
+          <div class="settings-group">
+            <div class="settings-group-title">Offline Engine</div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div>Argos Local (EN → ZH)</div>
+                <div class="settings-hint">Runs locally on-device by default.</div>
+              </div>
+              <span class="status-pill">Active</span>
+            </div>
+          </div>
+
+          <div class="settings-group">
+            <div class="settings-group-title">Online Fallback</div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div>Enable online translation</div>
+                <div class="settings-hint">Used only when enabled or when offline engine is unavailable.</div>
+              </div>
+              <input id="tr-online" type="checkbox">
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">Provider</div>
+              <select id="tr-provider" aria-label="Online provider">
+                <option value="mymemory">MyMemory</option>
+                <option value="custom">Custom URL</option>
+              </select>
+            </div>
+            <div id="tr-endpoint-row" class="setting-row">
+              <div class="setting-label">Endpoint URL</div>
+              <input id="tr-endpoint" type="url" placeholder="http://127.0.0.1:5000/translate">
+            </div>
+            <div class="group-footer">
+              <span id="tr-msg" class="settings-hint"></span>
+              <button id="tr-save" type="button" class="btn-primary">Save</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 4: AI Providers -->
+        <section class="settings-panel hidden" data-panel="ai">
+          <div id="ai-profiles-list" class="ai-profiles-list"></div>
+          <div class="ai-add-footer">
+            <select id="ai-preset-select" aria-label="Provider preset">
+              <option value="gemini">Gemini (Google AI)</option>
+              <option value="openai">OpenAI</option>
+              <option value="deepseek">DeepSeek</option>
+              <option value="antigravity">Antigravity</option>
+              <option value="ollama">Ollama</option>
+              <option value="custom">Custom</option>
             </select>
-          </label>
-        </div>
-        <div id="modules-bar">
-          <label><input type="checkbox" data-mod="phonetics" checked> Phonetics 音标</label>
-          <label><input type="checkbox" data-mod="pos" checked> POS 词性</label>
-          <label><input type="checkbox" data-mod="definitions" checked> Definitions 释义</label>
-          <label><input type="checkbox" data-mod="examples" checked> Examples 例句</label>
-          <label><input type="checkbox" data-mod="etymology" checked> Etymology 词源</label>
-          <label><input type="checkbox" data-mod="phrases" checked> Phrases 短语</label>
-        </div>
-      </section>
-
-      <section class="settings-sec">
-        <h3>Translation</h3>
-        <div id="translation-bar">
-          <label><input id="tr-online" type="checkbox"> Online fallback</label>
-          <select id="tr-provider" aria-label="Online provider">
-            <option value="mymemory">MyMemory</option>
-            <option value="custom">Custom URL</option>
-          </select>
-          <input id="tr-endpoint" type="url" placeholder="http://127.0.0.1:5000/translate">
-          <button id="tr-save" type="button">Save</button>
-        </div>
-      </section>
-
-      <section class="settings-sec">
-        <h3>AI Providers</h3>
-        <div id="ai-profiles-list" class="ai-profiles-list"></div>
-        <div class="ai-add-footer">
-          <select id="ai-preset-select" aria-label="Provider preset">
-            <option value="gemini">Gemini (Google AI)</option>
-            <option value="openai">OpenAI</option>
-            <option value="deepseek">DeepSeek</option>
-            <option value="antigravity">Antigravity</option>
-            <option value="ollama">Ollama</option>
-            <option value="custom">Custom</option>
-          </select>
-          <button id="ai-add-profile" type="button">+ Add</button>
-        </div>
-      </section>
+            <button id="ai-add-profile" type="button" class="btn-primary">+ Add Provider</button>
+          </div>
+        </section>
+      </div>
     </div>
   </div>
 </div>
