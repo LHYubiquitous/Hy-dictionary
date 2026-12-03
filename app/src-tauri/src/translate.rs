@@ -3,22 +3,30 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const MAX_TEXT_BYTES: usize = 12288;
+const TR_KEYCHAIN_SERVICE: &str = "dev.hy.dictionary.translate";
+const DEEPL_KEYCHAIN_ACCOUNT: &str = "deepl_api_key";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TranslationSettings {
-    /// `"argos-local"` or `"custom-local"` (extensible offline engine selector).
+    /// `"argos-local"` | `"ollama-local"` | `"custom-local"`
     #[serde(default = "default_offline_engine")]
     pub offline_engine: String,
-    /// Optional local HTTP endpoint when `offline_engine == "custom-local"`.
+    /// Optional local HTTP endpoint for `"ollama-local"` or `"custom-local"`.
     #[serde(default)]
     pub offline_endpoint: String,
+    /// Local model ID when `offline_engine == "ollama-local"` (e.g. `qwen2.5:7b`).
+    #[serde(default)]
+    pub offline_model: String,
     #[serde(default)]
     pub online_enabled: bool,
-    /// `"mymemory"` or `"custom"` (only used when `online_enabled` is true).
+    /// `"mymemory"` | `"deepl"` | `"ai-profile"` | `"custom"` (only used when `online_enabled` is true).
     #[serde(default = "default_online_provider")]
     pub online_provider: String,
     #[serde(default)]
     pub online_endpoint: String,
+    /// Optional AI profile ID when `online_provider == "ai-profile"` (empty = active profile).
+    #[serde(default)]
+    pub online_ai_profile_id: String,
 }
 
 fn default_offline_engine() -> String {
@@ -34,11 +42,105 @@ impl Default for TranslationSettings {
         Self {
             offline_engine: default_offline_engine(),
             offline_endpoint: String::new(),
+            offline_model: String::new(),
             online_enabled: false,
             online_provider: default_online_provider(),
             online_endpoint: String::new(),
+            online_ai_profile_id: String::new(),
         }
     }
+}
+
+pub fn save_deepl_key(api_key: &str) -> Result<(), String> {
+    let trimmed = api_key.trim();
+    if trimmed.is_empty() {
+        return Err("DeepL API key cannot be empty".to_owned());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let status = Command::new("security")
+            .args([
+                "add-generic-password",
+                "-U",
+                "-s",
+                TR_KEYCHAIN_SERVICE,
+                "-a",
+                DEEPL_KEYCHAIN_ACCOUNT,
+                "-w",
+                trimmed,
+            ])
+            .status()
+            .map_err(|e| format!("Keychain error: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("Failed to save DeepL key to macOS Keychain".to_owned())
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = trimmed;
+        Err("Keychain storage is currently implemented for macOS only".to_owned())
+    }
+}
+
+pub fn clear_deepl_key() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("security")
+            .args([
+                "delete-generic-password",
+                "-s",
+                TR_KEYCHAIN_SERVICE,
+                "-a",
+                DEEPL_KEYCHAIN_ACCOUNT,
+            ])
+            .status();
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(())
+    }
+}
+
+pub fn read_deepl_key() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("security")
+            .args([
+                "find-generic-password",
+                "-s",
+                TR_KEYCHAIN_SERVICE,
+                "-a",
+                DEEPL_KEYCHAIN_ACCOUNT,
+                "-w",
+            ])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let key = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+        (!key.is_empty()).then_some(key)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+fn is_primarily_chinese(text: &str) -> bool {
+    let mut cjk = 0usize;
+    let mut alpha = 0usize;
+    for ch in text.chars() {
+        if ('\u{4E00}'..='\u{9FFF}').contains(&ch) {
+            cjk += 1;
+        } else if ch.is_ascii_alphabetic() {
+            alpha += 1;
+        }
+    }
+    cjk > 0 && cjk * 2 >= alpha
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,6 +172,15 @@ pub fn translate_sentence(
     settings: &TranslationSettings,
     app_data_dir: &Path,
 ) -> TranslationResult {
+    translate_sentence_with_ai(text, settings, app_data_dir, None)
+}
+
+pub fn translate_sentence_with_ai(
+    text: &str,
+    settings: &TranslationSettings,
+    app_data_dir: &Path,
+    ai_profile: Option<&crate::ai::AiProfile>,
+) -> TranslationResult {
     let trimmed = text.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_TEXT_BYTES {
         return TranslationResult {
@@ -85,19 +196,38 @@ pub fn translate_sentence(
     }
 
     // 1. Offline-first: dispatch by selected offline engine.
-    if settings.offline_engine == "custom-local" {
-        let ep = settings.offline_endpoint.trim();
-        if ep.starts_with("http://127.0.0.1") || ep.starts_with("http://localhost") {
-            let mut res = call_libretranslate_endpoint(ep, trimmed);
-            if res.status == "translated" {
-                res.provider = "custom-local";
-                res.network = "offline";
-                return res;
+    match settings.offline_engine.as_str() {
+        "ollama-local" => {
+            let ep = if settings.offline_endpoint.trim().is_empty() {
+                "http://127.0.0.1:11434/v1"
+            } else {
+                settings.offline_endpoint.trim()
+            };
+            let model = settings.offline_model.trim();
+            if !model.is_empty() {
+                let res = call_openai_translate(ep, model, None, trimmed, true, "ollama-local");
+                if res.status == "translated" || !settings.online_enabled {
+                    return res;
+                }
             }
         }
-    } else if let Some((py, root)) = find_local_argos(app_data_dir) {
-        if let Ok(out) = run_local_argos(&py, &root, trimmed) {
-            return out;
+        "custom-local" => {
+            let ep = settings.offline_endpoint.trim();
+            if ep.starts_with("http://127.0.0.1") || ep.starts_with("http://localhost") {
+                let mut res = call_libretranslate_endpoint(ep, trimmed);
+                if res.status == "translated" {
+                    res.provider = "custom-local";
+                    res.network = "offline";
+                    return res;
+                }
+            }
+        }
+        _ => {
+            if let Some((py, root)) = find_local_argos(app_data_dir) {
+                if let Ok(out) = run_local_argos(&py, &root, trimmed) {
+                    return out;
+                }
+            }
         }
     }
 
@@ -112,32 +242,72 @@ pub fn translate_sentence(
             provenance: "translation",
             network: "offline",
             message: Some(
-                "Offline model not installed; enable online translation in Settings → Translation."
+                "Offline engine unavailable; install offline model or enable online fallback in Settings → Translation."
                     .to_owned(),
             ),
         };
     }
 
-    if settings.online_provider == "custom" {
-        let endpoint = settings.online_endpoint.trim();
-        if endpoint.is_empty()
-            || (!endpoint.starts_with("https://") && !endpoint.starts_with("http://"))
-        {
-            return TranslationResult {
-                source: text.to_owned(),
-                translation: String::new(),
-                segments: Vec::new(),
-                status: "endpoint_not_configured",
-                provider: "online-custom",
-                provenance: "translation",
-                network: "offline",
-                message: Some("Custom online provider selected, but no valid http(s) URL is set.".to_owned()),
+    match settings.online_provider.as_str() {
+        "deepl" => call_deepl(trimmed),
+        "ai-profile" => {
+            let Some(profile) = ai_profile else {
+                return TranslationResult {
+                    source: text.to_owned(),
+                    translation: String::new(),
+                    segments: Vec::new(),
+                    status: "not_configured",
+                    provider: "ai-profile",
+                    provenance: "translation",
+                    network: "offline",
+                    message: Some("No AI profile configured for translation.".to_owned()),
+                };
             };
+            if profile.model.trim().is_empty() {
+                return TranslationResult {
+                    source: text.to_owned(),
+                    translation: String::new(),
+                    segments: Vec::new(),
+                    status: "not_configured",
+                    provider: "ai-profile",
+                    provenance: "translation",
+                    network: "offline",
+                    message: Some("Selected AI profile has no model set.".to_owned()),
+                };
+            }
+            let key = crate::ai::read_api_key(&profile.id);
+            call_openai_translate(
+                profile.base_url.trim(),
+                profile.model.trim(),
+                key.as_deref(),
+                trimmed,
+                false,
+                "ai-profile",
+            )
         }
-        return call_libretranslate_endpoint(endpoint, trimmed);
+        "custom" => {
+            let endpoint = settings.online_endpoint.trim();
+            if endpoint.is_empty()
+                || (!endpoint.starts_with("https://") && !endpoint.starts_with("http://"))
+            {
+                return TranslationResult {
+                    source: text.to_owned(),
+                    translation: String::new(),
+                    segments: Vec::new(),
+                    status: "endpoint_not_configured",
+                    provider: "online-custom",
+                    provenance: "translation",
+                    network: "offline",
+                    message: Some(
+                        "Custom online provider selected, but no valid http(s) URL is set."
+                            .to_owned(),
+                    ),
+                };
+            }
+            call_libretranslate_endpoint(endpoint, trimmed)
+        }
+        _ => call_mymemory(trimmed),
     }
-
-    call_mymemory(trimmed)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -478,6 +648,266 @@ print(json.dumps({"translation": full_tr, "segments": segments}, ensure_ascii=Tr
         network: "offline",
         message: None,
     })
+}
+
+fn build_line_segments(source: &str, translated: &str) -> Vec<TranslatedSegment> {
+    let src_lines: Vec<&str> = source
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let tr_lines: Vec<&str> = translated
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if src_lines.len() == tr_lines.len() && !src_lines.is_empty() {
+        return src_lines
+            .into_iter()
+            .zip(tr_lines)
+            .map(|(s, t)| TranslatedSegment {
+                prefix: String::new(),
+                source: s.to_owned(),
+                translation: t.to_owned(),
+                line_break: true,
+            })
+            .collect();
+    }
+    vec![TranslatedSegment {
+        prefix: String::new(),
+        source: source.to_owned(),
+        translation: translated.to_owned(),
+        line_break: true,
+    }]
+}
+
+fn call_deepl(text: &str) -> TranslationResult {
+    let Some(key) = read_deepl_key() else {
+        return TranslationResult {
+            source: text.to_owned(),
+            translation: String::new(),
+            segments: Vec::new(),
+            status: "not_configured",
+            provider: "deepl",
+            provenance: "translation",
+            network: "offline",
+            message: Some("No DeepL API key saved in macOS Keychain.".to_owned()),
+        };
+    };
+    let url = if key.ends_with(":fx") {
+        "https://api-free.deepl.com/v2/translate"
+    } else {
+        "https://api.deepl.com/v2/translate"
+    };
+    let target_lang = if is_primarily_chinese(text) { "EN" } else { "ZH" };
+    let payload = serde_json::json!({
+        "text": [text],
+        "target_lang": target_lang,
+    });
+    let output = Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "15",
+            "-H",
+            "Content-Type: application/json",
+            "-H",
+            &format!("Authorization: DeepL-Auth-Key {key}"),
+            "--data-binary",
+            &payload.to_string(),
+            url,
+        ])
+        .output();
+
+    match output {
+        Ok(res) if res.status.success() => {
+            if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&res.stdout) {
+                if let Some(tr) = json
+                    .get("translations")
+                    .and_then(|arr| arr.get(0))
+                    .and_then(|item| item.get("text"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let segments = build_line_segments(text, tr);
+                    return TranslationResult {
+                        source: text.to_owned(),
+                        translation: tr.to_owned(),
+                        segments,
+                        status: "translated",
+                        provider: "deepl",
+                        provenance: "translation",
+                        network: "online",
+                        message: None,
+                    };
+                }
+                if let Some(msg) = json.get("message").and_then(|v| v.as_str()) {
+                    return TranslationResult {
+                        source: text.to_owned(),
+                        translation: String::new(),
+                        segments: Vec::new(),
+                        status: "provider_error",
+                        provider: "deepl",
+                        provenance: "translation",
+                        network: "online",
+                        message: Some(format!("DeepL error: {msg}")),
+                    };
+                }
+            }
+            TranslationResult {
+                source: text.to_owned(),
+                translation: String::new(),
+                segments: Vec::new(),
+                status: "provider_error",
+                provider: "deepl",
+                provenance: "translation",
+                network: "online",
+                message: Some("Unexpected response from DeepL API.".to_owned()),
+            }
+        }
+        _ => TranslationResult {
+            source: text.to_owned(),
+            translation: String::new(),
+            segments: Vec::new(),
+            status: "network_error",
+            provider: "deepl",
+            provenance: "translation",
+            network: "offline",
+            message: Some("DeepL request failed (offline or unreachable).".to_owned()),
+        },
+    }
+}
+
+fn call_openai_translate(
+    base_url: &str,
+    model: &str,
+    api_key: Option<&str>,
+    text: &str,
+    is_local: bool,
+    provider: &'static str,
+) -> TranslationResult {
+    let base = base_url.trim().trim_end_matches('/');
+    let url = if is_local && !base.ends_with("/v1") {
+        format!("{base}/v1/chat/completions")
+    } else {
+        format!("{base}/chat/completions")
+    };
+    let direction = if is_primarily_chinese(text) {
+        "Simplified Chinese to natural English"
+    } else {
+        "English to natural Simplified Chinese"
+    };
+    let sys = format!(
+        "You are a precise translator. Translate from {direction}. \
+         Preserve all line breaks and list markers exactly. Output ONLY the translation, nothing else."
+    );
+    let payload = serde_json::json!({
+        "model": model,
+        "temperature": 0.1,
+        "max_tokens": 2048,
+        "messages": [
+            { "role": "system", "content": sys },
+            { "role": "user", "content": text }
+        ]
+    });
+
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "-sS",
+        "--max-time",
+        "45",
+        "-H",
+        "Content-Type: application/json",
+    ]);
+    if is_local {
+        cmd.args(["--noproxy", "*"]);
+    }
+    if let Some(k) = api_key {
+        cmd.args(["-H", &format!("Authorization: Bearer {k}")]);
+    }
+    cmd.args(["--data-binary", "@-", &url])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            return TranslationResult {
+                source: text.to_owned(),
+                translation: String::new(),
+                segments: Vec::new(),
+                status: "network_error",
+                provider,
+                provenance: "translation",
+                network: if is_local { "offline" } else { "online" },
+                message: Some(format!("Failed to invoke curl: {e}")),
+            }
+        }
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        use std::io::Write;
+        let _ = stdin.write_all(payload.to_string().as_bytes());
+    }
+    let Ok(out) = child.wait_with_output() else {
+        return TranslationResult {
+            source: text.to_owned(),
+            translation: String::new(),
+            segments: Vec::new(),
+            status: "network_error",
+            provider,
+            provenance: "translation",
+            network: if is_local { "offline" } else { "online" },
+            message: Some("Translation request I/O error.".to_owned()),
+        };
+    };
+
+    if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+        if let Some(raw) = json
+            .get("choices")
+            .and_then(|c| c.get(0))
+            .and_then(|c0| c0.get("message"))
+            .and_then(|m| m.get("content"))
+            .and_then(|v| v.as_str())
+        {
+            // Strip optional <think>...</think>
+            let cleaned = if let (Some(s), Some(e)) = (raw.find("<think>"), raw.find("</think>")) {
+                if e > s {
+                    format!("{}{}", &raw[..s], &raw[e + "</think>".len()..])
+                } else {
+                    raw.to_owned()
+                }
+            } else {
+                raw.to_owned()
+            };
+            let tr = cleaned.trim();
+            if !tr.is_empty() {
+                let segments = build_line_segments(text, tr);
+                return TranslationResult {
+                    source: text.to_owned(),
+                    translation: tr.to_owned(),
+                    segments,
+                    status: "translated",
+                    provider,
+                    provenance: "translation",
+                    network: if is_local { "offline" } else { "online" },
+                    message: None,
+                };
+            }
+        }
+    }
+
+    TranslationResult {
+        source: text.to_owned(),
+        translation: String::new(),
+        segments: Vec::new(),
+        status: "provider_error",
+        provider,
+        provenance: "translation",
+        network: if is_local { "offline" } else { "online" },
+        message: Some(format!("Translation failed via {provider} ({model}).")),
+    }
 }
 
 fn call_mymemory(text: &str) -> TranslationResult {

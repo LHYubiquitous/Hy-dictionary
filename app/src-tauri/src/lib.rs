@@ -358,14 +358,27 @@ async fn analyze_sentence(
             translation: None,
         });
     }
-    let (tokens, translation_settings, app_data_dir, cached) = {
+    let (tokens, translation_settings, app_data_dir, ai_profile, cached) = {
         let inner = lock(&state)?;
         let tokens = sentence::tokenize_sentence(&query, |_| false);
         let cached = inner.tr_cache.get(query.trim()).cloned();
+        let pid = if inner.translation.online_ai_profile_id.trim().is_empty() {
+            inner.ai.active_profile_id.as_str()
+        } else {
+            inner.translation.online_ai_profile_id.trim()
+        };
+        let ai_profile = inner
+            .ai
+            .profiles
+            .iter()
+            .find(|p| p.id == pid)
+            .or_else(|| inner.ai.profiles.first())
+            .cloned();
         (
             tokens,
             inner.translation.clone(),
             inner.app_data_dir.clone(),
+            ai_profile,
             cached,
         )
     };
@@ -374,7 +387,12 @@ async fn analyze_sentence(
     } else {
         let q_clone = query.clone();
         let res = tauri::async_runtime::spawn_blocking(move || {
-            translate::translate_sentence(&q_clone, &translation_settings, &app_data_dir)
+            translate::translate_sentence_with_ai(
+                &q_clone,
+                &translation_settings,
+                &app_data_dir,
+                ai_profile.as_ref(),
+            )
         })
         .await
         .map_err(|e| format!("translation task failed: {e}"))?;
@@ -604,6 +622,29 @@ async fn install_offline_model(
 }
 
 #[tauri::command]
+fn has_deepl_key() -> bool {
+    translate::read_deepl_key().is_some()
+}
+
+#[tauri::command]
+fn save_deepl_key(api_key: String, state: tauri::State<AppState>) -> Result<bool, String> {
+    translate::save_deepl_key(&api_key)?;
+    if let Ok(mut inner) = lock(&state) {
+        inner.tr_cache.clear();
+    }
+    Ok(true)
+}
+
+#[tauri::command]
+fn clear_deepl_key(state: tauri::State<AppState>) -> Result<bool, String> {
+    translate::clear_deepl_key()?;
+    if let Ok(mut inner) = lock(&state) {
+        inner.tr_cache.clear();
+    }
+    Ok(false)
+}
+
+#[tauri::command]
 fn remove_offline_model(state: tauri::State<AppState>) -> Result<OfflineModelStatus, String> {
     let mut inner = lock(&state)?;
     let status = translate::remove_offline_model(&inner.app_data_dir)?;
@@ -797,6 +838,9 @@ pub fn run() {
             get_offline_model_status,
             install_offline_model,
             remove_offline_model,
+            has_deepl_key,
+            save_deepl_key,
+            clear_deepl_key,
             get_ai_config,
             save_ai_profile,
             reorder_ai_profiles,

@@ -18,9 +18,12 @@ const settingsModal = document.getElementById('settings-modal');
 const tabBar = document.getElementById('tab-bar');
 const trOfflineEngine = document.getElementById('tr-offline-engine');
 const trOfflineEndpoint = document.getElementById('tr-offline-endpoint');
+const trOfflineModel = document.getElementById('tr-offline-model');
 const trOnline = document.getElementById('tr-online');
 const trProvider = document.getElementById('tr-provider');
 const trEndpoint = document.getElementById('tr-endpoint');
+const trAiProfileSelect = document.getElementById('tr-ai-profile');
+const trDeeplKeyInput = document.getElementById('tr-deepl-key');
 
 // Popover elements
 const popover = document.getElementById('preview-popover');
@@ -368,10 +371,14 @@ document.getElementById('history-max-save').addEventListener('click', async () =
 });
 
 function syncTrRows() {
-  const isCustomLocal = trOfflineEngine.value === 'custom-local';
-  trOfflineEndpointRow.classList.toggle('hidden', !isCustomLocal);
-  document.getElementById('offline-pkg-row')?.classList.toggle('hidden', isCustomLocal);
-  trEndpointRow.classList.toggle('hidden', trProvider.value !== 'custom');
+  const off = trOfflineEngine.value;
+  document.getElementById('offline-pkg-row')?.classList.toggle('hidden', off !== 'argos-local');
+  trOfflineEndpointRow.classList.toggle('hidden', off === 'argos-local');
+  document.getElementById('tr-offline-model-row')?.classList.toggle('hidden', off !== 'ollama-local');
+  const prov = trProvider.value;
+  document.getElementById('tr-deepl-row')?.classList.toggle('hidden', prov !== 'deepl');
+  document.getElementById('tr-ai-profile-row')?.classList.toggle('hidden', prov !== 'ai-profile');
+  trEndpointRow.classList.toggle('hidden', prov !== 'custom');
 }
 trOfflineEngine.addEventListener('change', syncTrRows);
 trProvider.addEventListener('change', syncTrRows);
@@ -1440,20 +1447,44 @@ document.getElementById('tr-save').addEventListener('click', async () => {
       settings: {
         offline_engine: trOfflineEngine.value,
         offline_endpoint: trOfflineEndpoint.value.trim(),
+        offline_model: trOfflineModel.value.trim(),
         online_enabled: trOnline.checked,
         online_provider: trProvider.value,
         online_endpoint: trEndpoint.value.trim(),
+        online_ai_profile_id: trAiProfileSelect.value || '',
       },
     });
     trOfflineEngine.value = saved.offline_engine || 'argos-local';
     trOfflineEndpoint.value = saved.offline_endpoint || '';
+    trOfflineModel.value = saved.offline_model || '';
     trOnline.checked = saved.online_enabled;
     trProvider.value = saved.online_provider || 'mymemory';
     trEndpoint.value = saved.online_endpoint;
+    trAiProfileSelect.value = saved.online_ai_profile_id || '';
     syncTrRows();
     trMsg.textContent = 'Saved ✓';
     setTimeout(() => { trMsg.textContent = ''; }, 1800);
   } catch (e) { trMsg.textContent = `Error: ${e}`; }
+});
+
+document.getElementById('tr-deepl-save').addEventListener('click', async () => {
+  const k = trDeeplKeyInput.value.trim();
+  if (!k) { trMsg.textContent = 'Enter a DeepL API key first.'; return; }
+  try {
+    await invoke('save_deepl_key', { apiKey: k });
+    trDeeplKeyInput.value = '';
+    trDeeplKeyInput.placeholder = 'DeepL key saved ✓';
+    trMsg.textContent = 'DeepL key saved in Keychain ✓';
+  } catch (e) { trMsg.textContent = String(e); }
+});
+
+document.getElementById('tr-deepl-clear').addEventListener('click', async () => {
+  try {
+    await invoke('clear_deepl_key');
+    trDeeplKeyInput.value = '';
+    trDeeplKeyInput.placeholder = 'Enter DeepL key';
+    trMsg.textContent = 'DeepL key cleared.';
+  } catch (e) { trMsg.textContent = String(e); }
 });
 
 // Clean Card-Based AI Profiles Editor (Items #12, #13, #14)
@@ -1467,14 +1498,26 @@ const PRESETS = {
 };
 
 function syncActiveProfileDropdown() {
+  const prevTrAi = trAiProfileSelect.value;
   aiActiveSelect.replaceChildren();
+  trAiProfileSelect.replaceChildren();
+  const autoOpt = document.createElement('option');
+  autoOpt.value = '';
+  autoOpt.textContent = 'Use active AI profile';
+  trAiProfileSelect.append(autoOpt);
   for (const p of aiConfig.profiles) {
+    const label = p.model ? `${p.name} · ${p.model}` : p.name;
     const opt = document.createElement('option');
     opt.value = p.id;
-    opt.textContent = p.model ? `${p.name} · ${p.model}` : p.name;
+    opt.textContent = label;
     aiActiveSelect.append(opt);
+    const opt2 = document.createElement('option');
+    opt2.value = p.id;
+    opt2.textContent = label;
+    trAiProfileSelect.append(opt2);
   }
   aiActiveSelect.value = aiConfig.active_profile_id;
+  if (prevTrAi) trAiProfileSelect.value = prevTrAi;
 }
 
 function renderAiProfileCards(expandAndFocusId = null) {
@@ -1849,12 +1892,17 @@ invoke('get_module_visibility').then((m) => {
 }).catch(() => {});
 invoke('get_ai_config').then((cfg) => { aiConfig = cfg; renderAiProfileCards(); }).catch(() => {});
 invoke('get_history').then((h) => { historyState = h; renderHistory(); }).catch(() => {});
+invoke('has_deepl_key').then((has) => {
+  if (has) trDeeplKeyInput.placeholder = 'DeepL key saved ✓';
+}).catch(() => {});
 invoke('get_translation_settings').then((s) => {
   trOfflineEngine.value = s.offline_engine || 'argos-local';
   trOfflineEndpoint.value = s.offline_endpoint || '';
+  trOfflineModel.value = s.offline_model || '';
   trOnline.checked = Boolean(s.online_enabled);
   trProvider.value = s.online_provider || 'mymemory';
   trEndpoint.value = s.online_endpoint || '';
+  trAiProfileSelect.value = s.online_ai_profile_id || '';
   syncTrRows();
 }).catch(() => {});
 renderTabs();

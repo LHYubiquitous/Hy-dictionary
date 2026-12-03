@@ -206,10 +206,11 @@
             <div class="setting-row">
               <div class="setting-label">
                 <div>Engine</div>
-                <div class="settings-hint">Runs locally on-device first; extensible for future engines.</div>
+                <div class="settings-hint">Runs locally on-device first.</div>
               </div>
               <select id="tr-offline-engine" aria-label="Offline translation engine">
                 <option value="argos-local">Argos Local (EN → ZH)</option>
+                <option value="ollama-local">Local LLM (Ollama / LM Studio)</option>
                 <option value="custom-local">Custom Local Engine</option>
               </select>
             </div>
@@ -226,9 +227,16 @@
             <div id="tr-offline-endpoint-row" class="setting-row hidden">
               <div class="setting-label">
                 <div>Local Endpoint URL</div>
-                <div class="settings-hint">Localhost LibreTranslate-compatible endpoint.</div>
+                <div class="settings-hint">e.g. http://127.0.0.1:11434/v1 (Ollama) or LibreTranslate URL.</div>
               </div>
-              <input id="tr-offline-endpoint" class="tr-url-input" type="url" placeholder="http://127.0.0.1:5000/translate">
+              <input id="tr-offline-endpoint" class="tr-url-input" type="url" placeholder="http://127.0.0.1:11434/v1">
+            </div>
+            <div id="tr-offline-model-row" class="setting-row hidden">
+              <div class="setting-label">
+                <div>Local Model ID</div>
+                <div class="settings-hint">Supports EN ↔ ZH (e.g. qwen2.5:7b, gemma3:4b).</div>
+              </div>
+              <input id="tr-offline-model" class="tr-url-input" type="text" placeholder="qwen2.5:7b">
             </div>
           </div>
 
@@ -237,16 +245,36 @@
             <div class="setting-row">
               <div class="setting-label">
                 <div>Enable online translation</div>
-                <div class="settings-hint">Used only when enabled or when offline engine is unavailable.</div>
+                <div class="settings-hint">Used only when enabled and offline engine is unavailable.</div>
               </div>
               <input id="tr-online" type="checkbox">
             </div>
             <div class="setting-row">
               <div class="setting-label">Provider</div>
               <select id="tr-provider" aria-label="Online provider">
-                <option value="mymemory">MyMemory</option>
+                <option value="mymemory">MyMemory (Free)</option>
+                <option value="deepl">DeepL API (Free / Pro)</option>
+                <option value="ai-profile">AI Profile (Reuse)</option>
                 <option value="custom">Custom HTTP Provider</option>
               </select>
+            </div>
+            <div id="tr-deepl-row" class="setting-row hidden">
+              <div class="setting-label">
+                <div>DeepL API Key</div>
+                <div class="settings-hint">Stored in macOS Keychain; auto-detects Free (:fx) vs Pro.</div>
+              </div>
+              <div class="history-limit-ctrl">
+                <input id="tr-deepl-key" class="tr-url-input" style="width:185px;" type="password" autocomplete="off" placeholder="Enter DeepL key">
+                <button id="tr-deepl-save" type="button">Save Key</button>
+                <button id="tr-deepl-clear" type="button">Clear</button>
+              </div>
+            </div>
+            <div id="tr-ai-profile-row" class="setting-row hidden">
+              <div class="setting-label">
+                <div>AI Profile</div>
+                <div class="settings-hint">Reuses key &amp; model from AI Providers (EN ↔ ZH).</div>
+              </div>
+              <select id="tr-ai-profile" aria-label="AI profile for translation"></select>
             </div>
             <div id="tr-endpoint-row" class="setting-row hidden">
               <div class="setting-label">Endpoint URL</div>
