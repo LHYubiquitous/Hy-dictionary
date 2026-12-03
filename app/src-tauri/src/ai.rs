@@ -389,17 +389,17 @@ pub fn task_meta(task: &str) -> (&'static str, &'static str, &'static str) {
     }
 }
 
-pub fn parse_multi_output(raw: &str, fallback_task: &str) -> Result<AiMultiOutput, String> {
-    // Strip optional `<think>...</think>` blocks from reasoning models
-    let no_think = if let (Some(s), Some(e)) = (raw.find("<think>"), raw.find("</think>")) {
+fn strip_think_blocks(raw: &str) -> String {
+    if let (Some(s), Some(e)) = (raw.find("<think>"), raw.find("</think>")) {
         if e > s {
-            format!("{}{}", &raw[..s], &raw[e + "</think>".len()..])
-        } else {
-            raw.to_owned()
+            return format!("{}{}", &raw[..s], &raw[e + "</think>".len()..]);
         }
-    } else {
-        raw.to_owned()
-    };
+    }
+    raw.to_owned()
+}
+
+pub fn parse_multi_output(raw: &str, fallback_task: &str) -> Result<AiMultiOutput, String> {
+    let no_think = strip_think_blocks(raw);
 
     let trimmed = no_think.trim();
     let unfenced = trimmed
@@ -470,12 +470,104 @@ pub fn parse_multi_output(raw: &str, fallback_task: &str) -> Result<AiMultiOutpu
     Err("Empty AI response".to_owned())
 }
 
+pub fn parse_markdown_sections(raw: &str, fallback_task: &str) -> Result<AiMultiOutput, String> {
+    let cleaned = strip_think_blocks(raw);
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return Err("Empty AI response".to_owned());
+    }
+    // If model returned JSON anyway, reuse JSON parser.
+    if trimmed.starts_with('{') || trimmed.starts_with("```json") {
+        if let Ok(parsed) = parse_multi_output(trimmed, fallback_task) {
+            return Ok(parsed);
+        }
+    }
+
+    let (_, default_title, _) = task_meta(fallback_task);
+    let mut sections: Vec<AiSection> = Vec::new();
+    let mut cur_title = String::new();
+    let mut cur_summary = String::new();
+    let mut cur_items: Vec<String> = Vec::new();
+
+    let flush = |sections: &mut Vec<AiSection>,
+                 title: &mut String,
+                 summary: &mut String,
+                 items: &mut Vec<String>| {
+        if !summary.is_empty() || !items.is_empty() {
+            sections.push(AiSection {
+                task: fallback_task.to_owned(),
+                title: if title.is_empty() {
+                    default_title.to_owned()
+                } else {
+                    title.clone()
+                },
+                summary: std::mem::take(summary),
+                items: std::mem::take(items),
+                notes: String::new(),
+            });
+        }
+        title.clear();
+    };
+
+    for line in trimmed.lines() {
+        let l = line.trim();
+        if l.is_empty() || l == "---" {
+            continue;
+        }
+        if let Some(heading) = l
+            .strip_prefix("### ")
+            .or_else(|| l.strip_prefix("## "))
+            .or_else(|| l.strip_prefix("# "))
+        {
+            flush(&mut sections, &mut cur_title, &mut cur_summary, &mut cur_items);
+            cur_title = heading.trim().trim_matches('*').to_owned();
+            continue;
+        }
+        if let Some(bullet) = l
+            .strip_prefix("- ")
+            .or_else(|| l.strip_prefix("* "))
+            .or_else(|| l.strip_prefix("• "))
+        {
+            let clean = bullet.trim().replace("**", "");
+            if !clean.is_empty() {
+                cur_items.push(clean);
+            }
+            continue;
+        }
+        let clean = l.replace("**", "");
+        if cur_summary.is_empty() {
+            cur_summary = clean;
+        } else {
+            cur_items.push(clean);
+        }
+    }
+    flush(&mut sections, &mut cur_title, &mut cur_summary, &mut cur_items);
+
+    if sections.is_empty() {
+        return Err("Empty AI response".to_owned());
+    }
+    Ok(AiMultiOutput { sections })
+}
+
 pub fn run_supplement(
     tasks: &[String],
     query: &str,
     context: Option<&str>,
     profile: &AiProfile,
 ) -> AiSupplementResponse {
+    run_supplement_stream(tasks, query, context, profile, |_| {})
+}
+
+pub fn run_supplement_stream<F>(
+    tasks: &[String],
+    query: &str,
+    context: Option<&str>,
+    profile: &AiProfile,
+    mut on_delta: F,
+) -> AiSupplementResponse
+where
+    F: FnMut(&str),
+{
     let active_tasks: Vec<String> = if tasks.is_empty() {
         vec!["term".to_owned()]
     } else {
@@ -503,8 +595,7 @@ pub fn run_supplement(
     if model.is_empty() {
         return fail(
             "not_configured",
-            "No model selected. Open ⚙ Settings → AI Supplement → Fetch Models to pick one."
-                .to_owned(),
+            "No model selected. Open ⚙ Settings → AI Providers → Fetch to pick one.".to_owned(),
         );
     }
     let key = read_api_key(&profile.id);
@@ -518,28 +609,27 @@ pub fn run_supplement(
     let task_specs: Vec<String> = active_tasks
         .iter()
         .map(|t| {
-            let (id, title, desc) = task_meta(t);
-            format!("- task=\"{id}\" (title=\"{title}\"): {desc}")
+            let (_, title, desc) = task_meta(t);
+            format!("- ## {title}: {desc}")
         })
         .collect();
 
+    // Concise streaming Markdown prompt (much lower TTFT and fewer wasted tokens than strict JSON).
     let system_prompt = format!(
-        "You are a concise, authoritative bilingual (Chinese + English) dictionary assistant.\n\
-         Complete ALL requested sections below:\n{}\n\
-         Rules: be minimal, accurate, no greetings, do not fabricate dictionary sources.\n\
-         Respond ONLY with valid JSON matching:\n\
-         {{\"sections\": [{{\"task\": \"...\", \"title\": \"...\", \"summary\": \"concise bilingual summary\", \"items\": [\"bullet 1\", \"bullet 2\"], \"notes\": \"optional caveats\"}}]}}",
+        "Concise bilingual (Chinese + English) dictionary assistant. No greetings or filler.\n\
+         Output ONLY clean Markdown sections using `## Title`, a 1-line bilingual summary, and 2-4 short `- ` bullets:\n{}",
         task_specs.join("\n")
     );
     let user_prompt = match context.map(str::trim).filter(|c| !c.is_empty()) {
-        Some(ctx) => format!("Target: {}\nSentence context: {}", query.trim(), ctx),
+        Some(ctx) => format!("Target: {}\nContext: {}", query.trim(), ctx),
         None => format!("Target: {}", query.trim()),
     };
 
     let payload = serde_json::json!({
         "model": model,
         "temperature": 0.2,
-        "max_tokens": profile.max_tokens.max(2048).min(8192),
+        "max_tokens": profile.max_tokens.max(1024).min(4096),
+        "stream": true,
         "messages": [
             { "role": "system", "content": system_prompt },
             { "role": "user", "content": user_prompt }
@@ -554,22 +644,31 @@ pub fn run_supplement(
     let timeout = profile.timeout_seconds.max(60).min(120).to_string();
     let payload_bytes = payload.to_string().into_bytes();
 
-    // Retry transient 503 / 429 capacity spikes up to 2 times with short backoff.
-    let mut last_body = String::new();
+    // Retry transient 503 / 429 capacity spikes up to 2 times (when nothing streamed yet).
+    let mut last_non_sse = String::new();
     let mut last_code: u16 = 0;
+    let mut streamed_text = String::new();
+
     for attempt in 0..3u8 {
         if attempt > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(1500 * u64::from(attempt)));
+            std::thread::sleep(std::time::Duration::from_millis(1200 * u64::from(attempt)));
         }
+        streamed_text.clear();
+        last_non_sse.clear();
+        last_code = 0;
+
         let mut cmd = Command::new("curl");
         cmd.args([
+            "-N",
             "-sS",
             "--max-time",
             &timeout,
             "-w",
-            "\n%{http_code}",
+            "\n__HY_HTTP_CODE__%{http_code}\n",
             "-H",
             "Content-Type: application/json",
+            "-H",
+            "Accept: text/event-stream",
         ]);
         if is_local_endpoint(base) {
             cmd.args(["--noproxy", "*"]);
@@ -590,11 +689,63 @@ pub fn run_supplement(
             use std::io::Write;
             let _ = stdin.write_all(&payload_bytes);
         }
+
+        let mut in_think = false;
+        if let Some(stdout) = child.stdout.take() {
+            use std::io::{BufRead, BufReader};
+            let reader = BufReader::new(stdout);
+            for line_res in reader.lines() {
+                let Ok(line) = line_res else { break };
+                let trimmed = line.trim();
+                if let Some(code_str) = trimmed.strip_prefix("__HY_HTTP_CODE__") {
+                    last_code = code_str.trim().parse().unwrap_or(0);
+                    continue;
+                }
+                if trimmed.is_empty() || trimmed.starts_with(':') {
+                    continue;
+                }
+                if let Some(data) = trimmed.strip_prefix("data:") {
+                    let data = data.trim();
+                    if data == "[DONE]" {
+                        continue;
+                    }
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(data) {
+                        if let Some(delta) = v
+                            .get("choices")
+                            .and_then(|c| c.get(0))
+                            .and_then(|c0| c0.get("delta").or_else(|| c0.get("message")))
+                            .and_then(|m| m.get("content"))
+                            .and_then(|c| c.as_str())
+                        {
+                            streamed_text.push_str(delta);
+                            if delta.contains("<think>") {
+                                in_think = true;
+                            }
+                            if !in_think && !delta.is_empty() {
+                                on_delta(delta);
+                            }
+                            if delta.contains("</think>") {
+                                in_think = false;
+                                if let Some((_, after)) = delta.split_once("</think>") {
+                                    if !after.is_empty() {
+                                        on_delta(after);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    last_non_sse.push_str(trimmed);
+                    last_non_sse.push('\n');
+                }
+            }
+        }
+
         let out = match child.wait_with_output() {
             Ok(o) => o,
             Err(e) => return fail("network_error", format!("AI request I/O error: {e}")),
         };
-        if !out.status.success() {
+        if !out.status.success() && streamed_text.is_empty() {
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
             return fail(
                 "network_error",
@@ -606,20 +757,16 @@ pub fn run_supplement(
             );
         }
 
-        let raw_stdout = String::from_utf8_lossy(&out.stdout);
-        let (body_str, code_str) = raw_stdout
-            .rsplit_once('\n')
-            .unwrap_or((raw_stdout.as_ref(), "0"));
-        last_code = code_str.trim().parse().unwrap_or(0);
-        last_body = body_str.to_owned();
-
-        if (200..300).contains(&last_code) || !matches!(last_code, 429 | 503) {
+        if (200..300).contains(&last_code)
+            || !streamed_text.is_empty()
+            || !matches!(last_code, 429 | 503)
+        {
             break;
         }
     }
 
-    let body_str = last_body.as_str();
-    if !(200..300).contains(&last_code) {
+    if !(200..300).contains(&last_code) && streamed_text.is_empty() {
+        let body_str = last_non_sse.trim();
         let api_msg = serde_json::from_str::<serde_json::Value>(body_str)
             .ok()
             .and_then(|v| {
@@ -634,7 +781,7 @@ pub fn run_supplement(
             })
             .unwrap_or_else(|| body_str.chars().take(240).collect());
         let hint = if last_code == 503 {
-            " (Provider server busy — retry shortly or switch to another model.)"
+            " (Provider server busy — retry shortly or switch to a faster model.)"
         } else {
             ""
         };
@@ -644,7 +791,10 @@ pub fn run_supplement(
         );
     }
 
-    let content = serde_json::from_str::<serde_json::Value>(body_str)
+    // Fallback if server ignored `stream: true` and returned a normal completion JSON
+    let final_text = if !streamed_text.trim().is_empty() {
+        streamed_text
+    } else if let Some(non_stream) = serde_json::from_str::<serde_json::Value>(last_non_sse.trim())
         .ok()
         .and_then(|v| {
             v.get("choices")?
@@ -653,16 +803,14 @@ pub fn run_supplement(
                 .get("content")?
                 .as_str()
                 .map(str::to_owned)
-        });
-
-    let Some(content) = content else {
-        return fail(
-            "provider_error",
-            "AI response did not contain choices[0].message.content.".to_owned(),
-        );
+        })
+    {
+        non_stream
+    } else {
+        return fail("provider_error", "Empty AI response.".to_owned());
     };
 
-    match parse_multi_output(&content, &active_tasks[0]) {
+    match parse_markdown_sections(&final_text, &active_tasks[0]) {
         Ok(output) => AiSupplementResponse {
             status: "ok",
             provenance: "ai-supplement",

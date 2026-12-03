@@ -140,6 +140,180 @@ pub fn translate_sentence(
     call_mymemory(trimmed)
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct OfflineModelStatus {
+    /// `"installed_appdata"` | `"installed_dev"` | `"not_installed"`
+    pub state: &'static str,
+    pub path: Option<String>,
+    pub detail: String,
+}
+
+fn has_argos_package(root: &Path) -> bool {
+    let pkg_dir = root.join("argos-packages");
+    if !pkg_dir.is_dir() {
+        return false;
+    }
+    std::fs::read_dir(&pkg_dir)
+        .ok()
+        .map(|mut rd| rd.any(|e| e.is_ok()))
+        .unwrap_or(false)
+}
+
+pub fn offline_model_status(app_data_dir: &Path) -> OfflineModelStatus {
+    let app_py = app_data_dir.join("argos-venv/bin/python");
+    if app_py.is_file() && has_argos_package(app_data_dir) {
+        return OfflineModelStatus {
+            state: "installed_appdata",
+            path: Some(app_data_dir.display().to_string()),
+            detail: "Installed in App Data (Argos EN → ZH)".to_owned(),
+        };
+    }
+    if let Some((_, root)) = find_local_argos(app_data_dir) {
+        return OfflineModelStatus {
+            state: "installed_dev",
+            path: Some(root.display().to_string()),
+            detail: "Using workspace .tools (click Install to copy into App Data)".to_owned(),
+        };
+    }
+    OfflineModelStatus {
+        state: "not_installed",
+        path: None,
+        detail: "Not installed (~70 MB EN → ZH offline model)".to_owned(),
+    }
+}
+
+pub fn install_offline_model<F>(
+    app_data_dir: &Path,
+    mut on_progress: F,
+) -> Result<OfflineModelStatus, String>
+where
+    F: FnMut(&str),
+{
+    std::fs::create_dir_all(app_data_dir).map_err(|e| format!("Failed to create app data dir: {e}"))?;
+    let target_venv = app_data_dir.join("argos-venv");
+    let target_pkgs = app_data_dir.join("argos-packages");
+
+    // Fast path: migrate existing local `.tools` Argos runtime + model into App Data
+    if let Some((_, dev_root)) = find_local_argos(app_data_dir) {
+        if dev_root != app_data_dir {
+            on_progress("Copying local offline model into App Data…");
+            let _ = std::fs::remove_dir_all(&target_pkgs);
+            let _ = std::fs::remove_dir_all(&target_venv);
+            let st1 = Command::new("cp")
+                .args(["-R", &dev_root.join("argos-packages").to_string_lossy(), &target_pkgs.to_string_lossy()])
+                .status()
+                .map_err(|e| format!("Copy failed: {e}"))?;
+            if !st1.success() {
+                return Err("Failed to copy argos-packages into App Data.".to_owned());
+            }
+            on_progress("Copying lightweight Python runtime into App Data…");
+            let st2 = Command::new("cp")
+                .args(["-R", &dev_root.join("argos-venv").to_string_lossy(), &target_venv.to_string_lossy()])
+                .status()
+                .map_err(|e| format!("Copy failed: {e}"))?;
+            if !st2.success() {
+                return Err("Failed to copy argos-venv into App Data.".to_owned());
+            }
+            on_progress("Offline model ready in App Data ✓");
+            return Ok(offline_model_status(app_data_dir));
+        }
+    }
+
+    // Fresh download path for standalone machines
+    let python = [
+        "/opt/homebrew/bin/python3.12",
+        "/opt/homebrew/bin/python3.11",
+        "/usr/local/bin/python3.12",
+        "python3.12",
+        "python3.11",
+        "python3",
+    ]
+    .iter()
+    .find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()))
+    .copied()
+    .ok_or_else(|| "Python 3 not found. Install Python 3.11/3.12 first.".to_owned())?;
+
+    if !target_venv.join("bin/python").is_file() {
+        on_progress("Creating offline runtime environment…");
+        let st = Command::new(python)
+            .args(["-m", "venv", &target_venv.to_string_lossy()])
+            .status()
+            .map_err(|e| format!("Failed to create venv: {e}"))?;
+        if !st.success() {
+            return Err("Failed to create Python venv.".to_owned());
+        }
+    }
+
+    let pip = target_venv.join("bin/pip");
+    on_progress("Installing lightweight translation runtime (ctranslate2 + argostranslate)…");
+    let st_deps = Command::new(&pip)
+        .args([
+            "install",
+            "--quiet",
+            "ctranslate2",
+            "sentencepiece",
+            "sacremoses",
+        ])
+        .status()
+        .map_err(|e| format!("pip install failed: {e}"))?;
+    if !st_deps.success() {
+        return Err("Failed to install Python translation dependencies.".to_owned());
+    }
+    let st_argos = Command::new(&pip)
+        .args(["install", "--quiet", "--no-deps", "argostranslate"])
+        .status()
+        .map_err(|e| format!("pip install argostranslate failed: {e}"))?;
+    if !st_argos.success() {
+        return Err("Failed to install argostranslate.".to_owned());
+    }
+
+    on_progress("Downloading Argos EN → ZH model (~67 MB)…");
+    let model_file = app_data_dir.join("translate-en_zh-1_9.argosmodel");
+    let model_url = "https://data.argosopentech.com/argospm/v1/translate-en_zh-1_9.argosmodel";
+    let st_dl = Command::new("curl")
+        .args([
+            "-fSL",
+            "-C",
+            "-",
+            "--max-time",
+            "300",
+            "-o",
+            &model_file.to_string_lossy(),
+            model_url,
+        ])
+        .status()
+        .map_err(|e| format!("Download failed: {e}"))?;
+    if !st_dl.success() {
+        return Err("Failed to download Argos EN → ZH model.".to_owned());
+    }
+
+    on_progress("Unpacking offline model…");
+    std::fs::create_dir_all(&target_pkgs).map_err(|e| e.to_string())?;
+    let venv_py = target_venv.join("bin/python");
+    let st_inst = Command::new(&venv_py)
+        .args([
+            "-c",
+            "import sys, types; sys.modules.setdefault('stanza', types.ModuleType('stanza')); import argostranslate.package as p; p.install_from_path(sys.argv[1])",
+            &model_file.to_string_lossy(),
+        ])
+        .env("ARGOS_PACKAGES_DIR", &target_pkgs)
+        .status()
+        .map_err(|e| format!("Install model failed: {e}"))?;
+    let _ = std::fs::remove_file(&model_file);
+    if !st_inst.success() {
+        return Err("Failed to unpack Argos EN → ZH model.".to_owned());
+    }
+
+    on_progress("Offline model installed ✓");
+    Ok(offline_model_status(app_data_dir))
+}
+
+pub fn remove_offline_model(app_data_dir: &Path) -> Result<OfflineModelStatus, String> {
+    let _ = std::fs::remove_dir_all(app_data_dir.join("argos-packages"));
+    let _ = std::fs::remove_dir_all(app_data_dir.join("argos-venv"));
+    Ok(offline_model_status(app_data_dir))
+}
+
 fn find_local_argos(app_data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
     // Explicit env override
     if let (Some(py), Some(root)) = (

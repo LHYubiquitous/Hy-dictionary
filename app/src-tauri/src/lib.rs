@@ -9,14 +9,14 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::http::{Response, StatusCode};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 mod ai;
 mod history;
 mod translate;
 use ai::{AiConfig, AiConfigView, AiProfile, AiSupplementResponse};
 use history::HistoryStore;
-use translate::{TranslationResult, TranslationSettings};
+use translate::{OfflineModelStatus, TranslationResult, TranslationSettings};
 
 struct Inner {
     catalog: Catalog,
@@ -503,12 +503,20 @@ async fn fetch_ai_models(
         .map_err(|e| format!("fetch models failed: {e}"))?
 }
 
+#[derive(Clone, Serialize)]
+struct AiStreamChunk {
+    stream_id: String,
+    delta: String,
+}
+
 #[tauri::command]
 async fn run_ai_supplement(
     tasks: Vec<String>,
     query: String,
     context: Option<String>,
     profile_id: Option<String>,
+    stream_id: Option<String>,
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<AiSupplementResponse, String> {
     let (profile, cache_key, cached) = {
@@ -541,8 +549,20 @@ async fn run_ai_supplement(
         hit.cached = true;
         return Ok(hit);
     }
+    let sid = stream_id.unwrap_or_default();
+    let app_clone = app.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
-        ai::run_supplement(&tasks, &query, context.as_deref(), &profile)
+        ai::run_supplement_stream(&tasks, &query, context.as_deref(), &profile, |delta| {
+            if !sid.is_empty() {
+                let _ = app_clone.emit(
+                    "ai-stream-chunk",
+                    AiStreamChunk {
+                        stream_id: sid.clone(),
+                        delta: delta.to_owned(),
+                    },
+                );
+            }
+        })
     })
     .await
     .map_err(|e| format!("AI task failed: {e}"))?;
@@ -552,6 +572,43 @@ async fn run_ai_supplement(
         }
     }
     Ok(res)
+}
+
+#[tauri::command]
+fn get_offline_model_status(state: tauri::State<AppState>) -> Result<OfflineModelStatus, String> {
+    let inner = lock(&state)?;
+    Ok(translate::offline_model_status(&inner.app_data_dir))
+}
+
+#[tauri::command]
+async fn install_offline_model(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<OfflineModelStatus, String> {
+    let app_data_dir = {
+        let inner = lock(&state)?;
+        inner.app_data_dir.clone()
+    };
+    let app_clone = app.clone();
+    let status = tauri::async_runtime::spawn_blocking(move || {
+        translate::install_offline_model(&app_data_dir, |msg| {
+            let _ = app_clone.emit("offline-model-progress", msg.to_owned());
+        })
+    })
+    .await
+    .map_err(|e| format!("Install task failed: {e}"))??;
+    if let Ok(mut inner) = lock(&state) {
+        inner.tr_cache.clear();
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+fn remove_offline_model(state: tauri::State<AppState>) -> Result<OfflineModelStatus, String> {
+    let mut inner = lock(&state)?;
+    let status = translate::remove_offline_model(&inner.app_data_dir)?;
+    inner.tr_cache.clear();
+    Ok(status)
 }
 
 /// Reads plain text from macOS clipboard. Only called when user explicitly enables
@@ -737,6 +794,9 @@ pub fn run() {
             set_module_visibility,
             get_translation_settings,
             set_translation_settings,
+            get_offline_model_status,
+            install_offline_model,
+            remove_offline_model,
             get_ai_config,
             save_ai_profile,
             reorder_ai_profiles,

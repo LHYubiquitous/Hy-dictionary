@@ -56,7 +56,7 @@ function createTab(id, title = 'New', query = '') {
     sentence: null,
     lookupQuery: query,
     searchRes: null,
-    ai: { state: 'idle', reqId: 0, res: null, error: null },
+    ai: { state: 'idle', reqId: 0, streamId: '', streamText: '', res: null, error: null },
   };
 }
 
@@ -368,7 +368,9 @@ document.getElementById('history-max-save').addEventListener('click', async () =
 });
 
 function syncTrRows() {
-  trOfflineEndpointRow.classList.toggle('hidden', trOfflineEngine.value !== 'custom-local');
+  const isCustomLocal = trOfflineEngine.value === 'custom-local';
+  trOfflineEndpointRow.classList.toggle('hidden', !isCustomLocal);
+  document.getElementById('offline-pkg-row')?.classList.toggle('hidden', isCustomLocal);
   trEndpointRow.classList.toggle('hidden', trProvider.value !== 'custom');
 }
 trOfflineEngine.addEventListener('change', syncTrRows);
@@ -395,9 +397,11 @@ document.querySelectorAll('#view-mode-picker .view-card').forEach((card) => {
 syncViewModePicker();
 
 function resetAiResult(tab = activeTab()) {
-  if (!tab.ai) tab.ai = { state: 'idle', reqId: 0, res: null, error: null };
+  if (!tab.ai) tab.ai = { state: 'idle', reqId: 0, streamId: '', streamText: '', res: null, error: null };
   tab.ai.reqId += 1;
   tab.ai.state = 'idle';
+  tab.ai.streamId = '';
+  tab.ai.streamText = '';
   tab.ai.res = null;
   tab.ai.error = null;
   if (tab.id === activeTabId) {
@@ -407,7 +411,7 @@ function resetAiResult(tab = activeTab()) {
 }
 
 function renderTabAiState(tab) {
-  const ai = tab.ai || { state: 'idle', reqId: 0, res: null, error: null };
+  const ai = tab.ai || { state: 'idle', reqId: 0, streamId: '', streamText: '', res: null, error: null };
   aiRunBtn.disabled = ai.state === 'loading';
   aiResult.replaceChildren();
 
@@ -418,10 +422,17 @@ function renderTabAiState(tab) {
 
   aiResult.classList.remove('hidden');
   if (ai.state === 'loading') {
-    const loading = document.createElement('div');
-    loading.className = 'ai-notes';
-    loading.textContent = 'Requesting AI…';
-    aiResult.append(loading);
+    if (ai.streamText) {
+      const live = document.createElement('div');
+      live.className = 'ai-stream-live';
+      live.textContent = ai.streamText;
+      aiResult.append(live);
+    } else {
+      const loading = document.createElement('div');
+      loading.className = 'ai-notes';
+      loading.textContent = 'Requesting AI…';
+      aiResult.append(loading);
+    }
     return;
   }
 
@@ -1705,6 +1716,27 @@ aiActiveSelect.addEventListener('change', async () => {
   } catch (_) {}
 });
 
+// Listen for real-time AI SSE stream chunks (per-tab background safe)
+if (window.__TAURI__?.event?.listen) {
+  window.__TAURI__.event.listen('ai-stream-chunk', ({ payload }) => {
+    if (!payload?.stream_id || !payload?.delta) return;
+    const t = tabs.find((x) => x.ai && x.ai.streamId === payload.stream_id && x.ai.state === 'loading');
+    if (!t) return;
+    t.ai.streamText = (t.ai.streamText || '') + payload.delta;
+    if (t.id === activeTabId) {
+      let live = aiResult.querySelector('.ai-stream-live');
+      if (!live) {
+        aiResult.replaceChildren();
+        aiResult.classList.remove('hidden');
+        live = document.createElement('div');
+        live.className = 'ai-stream-live';
+        aiResult.append(live);
+      }
+      live.textContent = t.ai.streamText;
+    }
+  });
+}
+
 aiRunBtn.addEventListener('click', async () => {
   const t = activeTab();
   const target = t.lookupQuery || q.value.trim();
@@ -1712,9 +1744,12 @@ aiRunBtn.addEventListener('click', async () => {
   const tasks = Array.from(document.querySelectorAll('#ai-tasks input:checked')).map((c) => c.value);
   if (tasks.length === 0) { status.textContent = 'Select at least one AI task.'; return; }
 
-  if (!t.ai) t.ai = { state: 'idle', reqId: 0, res: null, error: null };
+  if (!t.ai) t.ai = { state: 'idle', reqId: 0, streamId: '', streamText: '', res: null, error: null };
   const reqId = ++t.ai.reqId;
+  const streamId = `tab_${t.id}_${reqId}_${Date.now()}`;
   t.ai.state = 'loading';
+  t.ai.streamId = streamId;
+  t.ai.streamText = '';
   t.ai.res = null;
   t.ai.error = null;
   if (t.id === activeTabId) renderTabAiState(t);
@@ -1727,6 +1762,7 @@ aiRunBtn.addEventListener('click', async () => {
       query: target,
       context: ctx,
       profileId: aiActiveSelect.value || null,
+      streamId,
     });
     if (reqId !== t.ai.reqId) return;
     t.ai.state = 'done';
@@ -1742,6 +1778,66 @@ aiRunBtn.addEventListener('click', async () => {
     }
   }
 });
+
+// Offline Translation Model Manager (Settings -> Translation)
+const offlinePkgRow = document.getElementById('offline-pkg-row');
+const offlinePkgPill = document.getElementById('offline-pkg-pill');
+const offlinePkgDetail = document.getElementById('offline-pkg-detail');
+const offlinePkgInstall = document.getElementById('offline-pkg-install');
+const offlinePkgRemove = document.getElementById('offline-pkg-remove');
+
+function renderOfflineModelStatus(st) {
+  if (!st) return;
+  offlinePkgDetail.textContent = st.detail || '';
+  if (st.state === 'installed_appdata') {
+    offlinePkgPill.textContent = 'Installed ✓';
+    offlinePkgInstall.classList.add('hidden');
+    offlinePkgRemove.classList.remove('hidden');
+  } else if (st.state === 'installed_dev') {
+    offlinePkgPill.textContent = 'Dev Local';
+    offlinePkgInstall.textContent = 'Install to App Data';
+    offlinePkgInstall.classList.remove('hidden');
+    offlinePkgRemove.classList.add('hidden');
+  } else {
+    offlinePkgPill.textContent = 'Not Installed';
+    offlinePkgInstall.textContent = 'Download (~70 MB)';
+    offlinePkgInstall.classList.remove('hidden');
+    offlinePkgRemove.classList.add('hidden');
+  }
+}
+
+if (window.__TAURI__?.event?.listen) {
+  window.__TAURI__.event.listen('offline-model-progress', ({ payload }) => {
+    if (payload) offlinePkgDetail.textContent = String(payload);
+  });
+}
+
+offlinePkgInstall.addEventListener('click', async () => {
+  offlinePkgInstall.disabled = true;
+  offlinePkgPill.textContent = 'Installing…';
+  offlinePkgDetail.textContent = 'Preparing offline package…';
+  try {
+    renderOfflineModelStatus(await invoke('install_offline_model'));
+  } catch (e) {
+    offlinePkgPill.textContent = 'Failed';
+    offlinePkgDetail.textContent = String(e);
+  } finally {
+    offlinePkgInstall.disabled = false;
+  }
+});
+
+offlinePkgRemove.addEventListener('click', async () => {
+  offlinePkgRemove.disabled = true;
+  try {
+    renderOfflineModelStatus(await invoke('remove_offline_model'));
+  } catch (e) {
+    offlinePkgDetail.textContent = String(e);
+  } finally {
+    offlinePkgRemove.disabled = false;
+  }
+});
+
+invoke('get_offline_model_status').then(renderOfflineModelStatus).catch(() => {});
 
 invoke('list_sources').then(renderSources).catch((e) => { status.textContent = `Error: ${e}`; });
 invoke('get_module_visibility').then((m) => {

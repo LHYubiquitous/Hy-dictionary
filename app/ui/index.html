@@ -213,6 +213,16 @@
                 <option value="custom-local">Custom Local Engine</option>
               </select>
             </div>
+            <div id="offline-pkg-row" class="setting-row">
+              <div class="setting-label">
+                <div>Offline Package <span id="offline-pkg-pill" class="status-pill" style="margin-left:6px;">Checking…</span></div>
+                <div id="offline-pkg-detail" class="settings-hint">Checking local installation…</div>
+              </div>
+              <div class="history-limit-ctrl">
+                <button id="offline-pkg-install" type="button" class="btn-primary hidden">Install</button>
+                <button id="offline-pkg-remove" type="button" class="hidden">Remove</button>
+              </div>
+            </div>
             <div id="tr-offline-endpoint-row" class="setting-row hidden">
               <div class="setting-label">
                 <div>Local Endpoint URL</div>

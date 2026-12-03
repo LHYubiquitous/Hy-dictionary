@@ -272,6 +272,16 @@ button:hover, select:hover { background: var(--surface-hover); }
 .ai-summary { font-size: 15px; font-weight: 500; line-height: 1.5; margin: 2px 0 6px; }
 .ai-items { margin: 0 0 6px; padding-left: 18px; font-size: 14px; line-height: 1.5; }
 .ai-notes { font-size: 13px; color: var(--muted); }
+.ai-stream-live {
+  padding: 10px 12px; border-radius: 8px;
+  background: var(--bg); border: 1px solid var(--border);
+  font-size: 14px; line-height: 1.6; white-space: pre-wrap;
+  color: CanvasText;
+}
+.ai-stream-live::after {
+  content: "▍"; color: var(--accent); margin-left: 2px;
+  animation: pulse-dot 0.9s steps(2, start) infinite;
+}
 .ai-foot { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--muted); }
 
 /* Settings Modal (macOS Preferences / GoldenDict tabbed layout) */
