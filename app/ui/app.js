@@ -1140,12 +1140,21 @@ async function runSearch() {
 }
 
 let isComposing = false;
+let histCursor = -1;
+let histDraft = '';
+
+function resetHistoryCursor() {
+  histCursor = -1;
+  histDraft = '';
+}
+
 q.addEventListener('compositionstart', () => {
   isComposing = true;
   if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
 });
 q.addEventListener('compositionend', () => {
   isComposing = false;
+  resetHistoryCursor();
   autoGrowInput();
   if (debounceTimer) clearTimeout(debounceTimer);
   const val = q.value.trim();
@@ -1155,6 +1164,7 @@ q.addEventListener('compositionend', () => {
 q.addEventListener('input', () => {
   autoGrowInput();
   if (isComposing) return;
+  resetHistoryCursor();
   if (debounceTimer) clearTimeout(debounceTimer);
   const val = q.value.trim();
   if (!val) { clearResults(''); return; }
@@ -1162,13 +1172,55 @@ q.addEventListener('input', () => {
 });
 q.addEventListener('keydown', (ev) => {
   if (ev.isComposing || isComposing || ev.keyCode === 229) return;
-  if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); runSearch(); }
-  else if (ev.key === 'Escape') { q.value = ''; autoGrowInput(); clearResults(''); }
+  const noMod = !ev.shiftKey && !ev.metaKey && !ev.ctrlKey && !ev.altKey;
+  if (ev.key === 'ArrowUp' && noMod) {
+    const items = historyState.items || [];
+    const onFirstLine = !q.value.slice(0, q.selectionStart).includes('\n');
+    if (items.length > 0 && onFirstLine) {
+      ev.preventDefault();
+      if (histCursor === -1) {
+        histDraft = q.value;
+        histCursor = (items[0].query === q.value.trim() && items.length > 1) ? 1 : 0;
+      } else if (histCursor < items.length - 1) {
+        histCursor += 1;
+      }
+      q.value = items[histCursor].query;
+      autoGrowInput();
+      q.setSelectionRange(q.value.length, q.value.length);
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => { runSearch(); }, 700);
+      return;
+    }
+  } else if (ev.key === 'ArrowDown' && noMod && histCursor >= 0) {
+    const items = historyState.items || [];
+    const onLastLine = !q.value.slice(q.selectionEnd).includes('\n');
+    if (onLastLine) {
+      ev.preventDefault();
+      histCursor -= 1;
+      q.value = histCursor === -1 ? histDraft : (items[histCursor]?.query || '');
+      autoGrowInput();
+      q.setSelectionRange(q.value.length, q.value.length);
+      if (debounceTimer) clearTimeout(debounceTimer);
+      if (q.value.trim()) debounceTimer = setTimeout(() => { runSearch(); }, 700);
+      return;
+    }
+  }
+  if (ev.key === 'Enter' && !ev.shiftKey) {
+    ev.preventDefault();
+    resetHistoryCursor();
+    runSearch();
+  } else if (ev.key === 'Escape') {
+    resetHistoryCursor();
+    q.value = '';
+    autoGrowInput();
+    clearResults('');
+  }
 });
-document.getElementById('go').addEventListener('click', () => runSearch());
+document.getElementById('go').addEventListener('click', () => { resetHistoryCursor(); runSearch(); });
 document.getElementById('clear').addEventListener('click', () => {
+  resetHistoryCursor();
   q.value = ''; autoGrowInput(); clearResults(''); renderTabs();
-q.focus();
+  q.focus();
 });
 
 document.getElementById('import').addEventListener('click', async () => {
