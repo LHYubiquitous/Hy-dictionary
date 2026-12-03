@@ -46,9 +46,22 @@ let aiConfig = { active_profile_id: 'gemini', profiles: [] };
 let historyState = { max_items: 100, items: [] };
 const expandedAiIds = new Set();
 
-// In-app Tabs state
+// In-app Tabs state (each tab owns its independent AI Supplement state)
+function createTab(id, title = 'New', query = '') {
+  return {
+    id,
+    title,
+    query,
+    mode: 'auto',
+    sentence: null,
+    lookupQuery: query,
+    searchRes: null,
+    ai: { state: 'idle', reqId: 0, res: null, error: null },
+  };
+}
+
 let nextTabId = 1;
-let tabs = [{ id: nextTabId++, title: 'New', query: '', mode: 'auto', sentence: null, lookupQuery: '', searchRes: null }];
+let tabs = [createTab(nextTabId++, 'New', '')];
 let activeTabId = tabs[0].id;
 
 function activeTab() {
@@ -60,6 +73,12 @@ function renderTabs() {
   for (const t of tabs) {
     const el = document.createElement('div');
     el.className = `tab-item${t.id === activeTabId ? ' active' : ''}`;
+    if (t.ai?.state === 'loading') {
+      const dot = document.createElement('span');
+      dot.className = 'tab-ai-dot';
+      dot.title = 'AI thinking…';
+      el.append(dot);
+    }
     const title = document.createElement('span');
     title.className = 'tab-title';
     title.textContent = t.title || 'New Tab';
@@ -96,12 +115,11 @@ function renderTabs() {
   addBtn.textContent = '+';
   addBtn.addEventListener('click', () => {
     const id = nextTabId++;
-    tabs.push({ id, title: 'New Tab', query: '', mode: 'auto', sentence: null, lookupQuery: '', searchRes: null });
+    tabs.push(createTab(id, 'New Tab', ''));
     activeTabId = id;
     restoreActiveTab();
     renderTabs();
-    renderTabs();
-q.focus();
+    q.focus();
   });
   tabBar.append(addBtn);
 }
@@ -109,7 +127,7 @@ q.focus();
 function openInNewTab(query) {
   hidePopover();
   const id = nextTabId++;
-  tabs.push({ id, title: query.slice(0, 22), query, mode: 'auto', sentence: null, lookupQuery: query, searchRes: null });
+  tabs.push(createTab(id, query.slice(0, 22), query));
   activeTabId = id;
   q.value = query;
   autoGrowInput();
@@ -124,12 +142,12 @@ function restoreActiveTab() {
   q.value = t.query || '';
   autoGrowInput();
   queryMode.value = t.mode || 'auto';
-  resetAiResult();
   if (t.sentence) renderSentencePanel(t.sentence);
   else { sentenceBox.replaceChildren(); sentenceBox.classList.add('hidden'); }
   if (t.searchRes) renderSearchHits(t.lookupQuery, t.searchRes);
-  else { results.replaceChildren(); status.textContent = t.sentence ? '' : ''; }
+  else { results.replaceChildren(); status.textContent = ''; }
   aiBar.classList.toggle('hidden', !(t.query || t.lookupQuery));
+  renderTabAiState(t);
 }
 
 // Auto-expand textarea for long input
@@ -376,11 +394,102 @@ document.querySelectorAll('#view-mode-picker .view-card').forEach((card) => {
 });
 syncViewModePicker();
 
-function resetAiResult() {
-  aiReqId += 1;
-  aiRunBtn.disabled = false;
+function resetAiResult(tab = activeTab()) {
+  if (!tab.ai) tab.ai = { state: 'idle', reqId: 0, res: null, error: null };
+  tab.ai.reqId += 1;
+  tab.ai.state = 'idle';
+  tab.ai.res = null;
+  tab.ai.error = null;
+  if (tab.id === activeTabId) {
+    renderTabAiState(tab);
+  }
+  renderTabs();
+}
+
+function renderTabAiState(tab) {
+  const ai = tab.ai || { state: 'idle', reqId: 0, res: null, error: null };
+  aiRunBtn.disabled = ai.state === 'loading';
   aiResult.replaceChildren();
-  aiResult.classList.add('hidden');
+
+  if (ai.state === 'idle') {
+    aiResult.classList.add('hidden');
+    return;
+  }
+
+  aiResult.classList.remove('hidden');
+  if (ai.state === 'loading') {
+    const loading = document.createElement('div');
+    loading.className = 'ai-notes';
+    loading.textContent = 'Requesting AI…';
+    aiResult.append(loading);
+    return;
+  }
+
+  if (ai.state === 'error') {
+    const err = document.createElement('div');
+    err.className = 'ai-notes';
+    err.textContent = `AI error: ${ai.error}`;
+    aiResult.append(err);
+    return;
+  }
+
+  const res = ai.res;
+  if (res && res.status === 'ok' && res.output?.sections) {
+    for (const sec of res.output.sections) {
+      const card = document.createElement('div');
+      card.className = 'ai-sec-card';
+      const title = document.createElement('div');
+      title.className = 'ai-sec-title';
+      title.textContent = sec.title || sec.task;
+      const sum = document.createElement('div');
+      sum.className = 'ai-summary';
+      sum.textContent = sec.summary;
+      card.append(title, sum);
+      if (sec.items?.length) {
+        const ul = document.createElement('ul');
+        ul.className = 'ai-items';
+        for (const item of sec.items) {
+          const li = document.createElement('li');
+          li.textContent = item;
+          ul.append(li);
+        }
+        card.append(ul);
+      }
+      if (sec.notes) {
+        const notes = document.createElement('div');
+        notes.className = 'ai-notes';
+        notes.textContent = sec.notes;
+        card.append(notes);
+      }
+      aiResult.append(card);
+    }
+    const foot = document.createElement('div');
+    foot.className = 'ai-foot';
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'btn-sm';
+    copyBtn.textContent = 'Copy';
+    copyBtn.addEventListener('click', () => {
+      const plain = res.output.sections
+        .map((s) => `${s.title}\n${s.summary}\n${(s.items || []).map((i) => `- ${i}`).join('\n')}`)
+        .join('\n\n');
+      navigator.clipboard?.writeText(plain).catch(() => {});
+    });
+    const badge = document.createElement('span');
+    badge.textContent = `AI · ${res.profile_name} (${res.model})${res.cached ? ' · cached' : ''}`;
+    foot.append(copyBtn, badge);
+    aiResult.append(foot);
+  } else {
+    const err = document.createElement('div');
+    err.className = 'ai-notes';
+    err.textContent = res?.message || `AI error: ${res?.status || 'unknown'}`;
+    const cfgBtn = document.createElement('button');
+    cfgBtn.type = 'button';
+    cfgBtn.className = 'btn-sm';
+    cfgBtn.textContent = 'Open Settings';
+    cfgBtn.addEventListener('click', () => openSettings('ai'));
+    aiResult.append(err, cfgBtn);
+  }
 }
 
 function clearResults(message, keepSentence = false) {
@@ -1532,14 +1641,15 @@ aiRunBtn.addEventListener('click', async () => {
   if (!target) return;
   const tasks = Array.from(document.querySelectorAll('#ai-tasks input:checked')).map((c) => c.value);
   if (tasks.length === 0) { status.textContent = 'Select at least one AI task.'; return; }
-  const reqId = ++aiReqId;
-  aiRunBtn.disabled = true;
-  aiResult.replaceChildren();
-  aiResult.classList.remove('hidden');
-  const loading = document.createElement('div');
-  loading.className = 'ai-notes';
-  loading.textContent = 'Requesting AI…';
-  aiResult.append(loading);
+
+  if (!t.ai) t.ai = { state: 'idle', reqId: 0, res: null, error: null };
+  const reqId = ++t.ai.reqId;
+  t.ai.state = 'loading';
+  t.ai.res = null;
+  t.ai.error = null;
+  if (t.id === activeTabId) renderTabAiState(t);
+  renderTabs();
+
   try {
     const ctx = t.sentence && t.query && t.query !== target ? t.query : null;
     const res = await invoke('run_ai_supplement', {
@@ -1548,73 +1658,18 @@ aiRunBtn.addEventListener('click', async () => {
       context: ctx,
       profileId: aiActiveSelect.value || null,
     });
-    if (reqId !== aiReqId) return;
-    aiResult.replaceChildren();
-    if (res.status === 'ok' && res.output?.sections) {
-      for (const sec of res.output.sections) {
-        const card = document.createElement('div');
-        card.className = 'ai-sec-card';
-        const title = document.createElement('div');
-        title.className = 'ai-sec-title';
-        title.textContent = sec.title || sec.task;
-        const sum = document.createElement('div');
-        sum.className = 'ai-summary';
-        sum.textContent = sec.summary;
-        card.append(title, sum);
-        if (sec.items?.length) {
-          const ul = document.createElement('ul');
-          ul.className = 'ai-items';
-          for (const item of sec.items) {
-            const li = document.createElement('li');
-            li.textContent = item;
-            ul.append(li);
-          }
-          card.append(ul);
-        }
-        if (sec.notes) {
-          const notes = document.createElement('div');
-          notes.className = 'ai-notes';
-          notes.textContent = sec.notes;
-          card.append(notes);
-        }
-        aiResult.append(card);
-      }
-      const foot = document.createElement('div');
-      foot.className = 'ai-foot';
-      const copyBtn = document.createElement('button');
-      copyBtn.type = 'button';
-      copyBtn.className = 'btn-sm';
-      copyBtn.textContent = 'Copy';
-      copyBtn.addEventListener('click', () => {
-        const plain = res.output.sections
-          .map((s) => `${s.title}\n${s.summary}\n${(s.items || []).map((i) => `- ${i}`).join('\n')}`)
-          .join('\n\n');
-        navigator.clipboard?.writeText(plain).catch(() => {});
-      });
-      const badge = document.createElement('span');
-      badge.textContent = `AI · ${res.profile_name} (${res.model})${res.cached ? ' · cached' : ''}`;
-      foot.append(copyBtn, badge);
-      aiResult.append(foot);
-    } else {
-      const err = document.createElement('div');
-      err.className = 'ai-notes';
-      err.textContent = res.message || `AI error: ${res.status}`;
-      const cfgBtn = document.createElement('button');
-      cfgBtn.type = 'button';
-      cfgBtn.className = 'btn-sm';
-      cfgBtn.textContent = 'Open Settings';
-      cfgBtn.addEventListener('click', () => openSettings('ai'));
-      aiResult.append(err, cfgBtn);
-    }
+    if (reqId !== t.ai.reqId) return;
+    t.ai.state = 'done';
+    t.ai.res = res;
   } catch (e) {
-    if (reqId !== aiReqId) return;
-    aiResult.replaceChildren();
-    const err = document.createElement('div');
-    err.className = 'ai-notes';
-    err.textContent = `AI error: ${e}`;
-    aiResult.append(err);
+    if (reqId !== t.ai.reqId) return;
+    t.ai.state = 'error';
+    t.ai.error = String(e);
   } finally {
-    if (reqId === aiReqId) aiRunBtn.disabled = false;
+    if (reqId === t.ai.reqId) {
+      if (t.id === activeTabId) renderTabAiState(t);
+      renderTabs();
+    }
   }
 });
 
