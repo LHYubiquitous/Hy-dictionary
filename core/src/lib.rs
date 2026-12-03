@@ -466,14 +466,18 @@ mod tests {
             }
         );
 
-        // Missing multi-word phrase falls back to longest matching prefix.
-        let fallback = d.lookup("back away slowly").unwrap();
-        assert_eq!(fallback[0].headword, "back");
+        // Missing multi-word phrase falls back to longest multi-word prefix (>= 2 words).
+        let fallback = d.lookup("back out of the deal").unwrap();
+        assert_eq!(fallback[0].headword, "back out of");
         assert_eq!(
             fallback[0].match_kind,
             MatchKind::PhraseFallback {
-                matched: "back".into()
+                matched: "back out of".into()
             }
         );
+
+        // Never degrades a multi-word phrase down to a single unrelated first word.
+        let no_single_fallback = d.lookup("back away slowly").unwrap();
+        assert!(no_single_fallback.is_empty());
     }
 }

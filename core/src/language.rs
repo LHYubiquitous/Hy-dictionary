@@ -131,14 +131,15 @@ pub fn phrase_inflection_candidates(phrase: &str) -> Vec<String> {
         .collect()
 }
 
-/// Longest-first proper word prefixes of a multi-word phrase, e.g. for
-/// "back out of" -> ["back out", "back"].
+/// Longest-first proper multi-word prefixes (>= 2 words) of a phrase, e.g. for
+/// "back out of" -> ["back out"]. Never degrades a multi-word term down to a
+/// single unrelated first word (e.g. "Generative Language API" -> "Generative").
 pub fn phrase_prefixes(phrase: &str) -> Vec<String> {
     let words: Vec<&str> = phrase.split_whitespace().collect();
-    if words.len() <= 1 {
+    if words.len() <= 2 {
         return Vec::new();
     }
-    (1..words.len())
+    (2..words.len())
         .rev()
         .map(|len| words[..len].join(" "))
         .collect()
@@ -330,7 +331,12 @@ mod tests {
     #[test]
     fn phrase_candidates_and_prefixes() {
         assert!(phrase_inflection_candidates("backed out of").contains(&"back out of".to_owned()));
-        assert_eq!(phrase_prefixes("back out of"), vec!["back out", "back"]);
+        assert_eq!(phrase_prefixes("back out of"), vec!["back out"]);
+        assert_eq!(
+            phrase_prefixes("get out of hand"),
+            vec!["get out of", "get out"]
+        );
+        assert!(phrase_prefixes("Generative Language").is_empty());
         assert!(phrase_prefixes("run").is_empty());
     }
 }
