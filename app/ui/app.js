@@ -6,10 +6,11 @@ const sourcesEl = document.getElementById('sources');
 const sourcesSummary = document.getElementById('sources-summary');
 const sentenceBox = document.getElementById('sentence-box');
 const queryMode = document.getElementById('query-mode');
-const defaultViewSelect = document.getElementById('default-view');
 const clipboardToggleBtn = document.getElementById('clipboard-toggle');
 const settingsModal = document.getElementById('settings-modal');
 const tabBar = document.getElementById('tab-bar');
+const trOfflineEngine = document.getElementById('tr-offline-engine');
+const trOfflineEndpoint = document.getElementById('tr-offline-endpoint');
 const trOnline = document.getElementById('tr-online');
 const trProvider = document.getElementById('tr-provider');
 const trEndpoint = document.getElementById('tr-endpoint');
@@ -33,9 +34,9 @@ let latest = 0;
 let aiReqId = 0;
 let debounceTimer = null;
 let defaultView = localStorage.getItem('hy_default_view') || 'structured';
-defaultViewSelect.value = defaultView;
 let modules = { phonetics: true, pos: true, definitions: true, examples: true, etymology: true, phrases: true };
 let aiConfig = { active_profile_id: 'gemini', profiles: [] };
+const expandedAiIds = new Set();
 
 // In-app Tabs state
 let nextTabId = 1;
@@ -170,6 +171,7 @@ if (clipEnabled) startClipboardWatch();
 // Settings modal + sidebar tabs
 const settingsPaneTitle = document.getElementById('settings-pane-title');
 const sourcesCountBadge = document.getElementById('sources-count');
+const trOfflineEndpointRow = document.getElementById('tr-offline-endpoint-row');
 const trEndpointRow = document.getElementById('tr-endpoint-row');
 const trMsg = document.getElementById('tr-msg');
 const SETTINGS_TITLES = {
@@ -212,18 +214,32 @@ document.addEventListener('keydown', (ev) => {
   }
 });
 
-function syncTrEndpointRow() {
+function syncTrRows() {
+  trOfflineEndpointRow.classList.toggle('hidden', trOfflineEngine.value !== 'custom-local');
   trEndpointRow.classList.toggle('hidden', trProvider.value !== 'custom');
 }
-trProvider.addEventListener('change', syncTrEndpointRow);
-syncTrEndpointRow();
+trOfflineEngine.addEventListener('change', syncTrRows);
+trProvider.addEventListener('change', syncTrRows);
+syncTrRows();
 
-defaultViewSelect.addEventListener('change', () => {
-  defaultView = defaultViewSelect.value;
-  localStorage.setItem('hy_default_view', defaultView);
-  const t = activeTab();
-  if (t.searchRes) renderSearchHits(t.lookupQuery, t.searchRes);
+// 3-Card Visual Default View Picker
+function syncViewModePicker() {
+  document.querySelectorAll('#view-mode-picker .view-card').forEach((card) => {
+    const active = card.dataset.view === defaultView;
+    card.classList.toggle('active', active);
+    card.setAttribute('aria-checked', active ? 'true' : 'false');
+  });
+}
+document.querySelectorAll('#view-mode-picker .view-card').forEach((card) => {
+  card.addEventListener('click', () => {
+    defaultView = card.dataset.view;
+    localStorage.setItem('hy_default_view', defaultView);
+    syncViewModePicker();
+    const t = activeTab();
+    if (t.searchRes) renderSearchHits(t.lookupQuery, t.searchRes);
+  });
 });
+syncViewModePicker();
 
 function resetAiResult() {
   aiReqId += 1;
@@ -375,58 +391,113 @@ document.addEventListener('mouseup', (ev) => {
   }
 });
 
-// Dictionaries Table (Pointer-based sliding drag-to-reorder priority)
+// Reusable Smooth Pointer Drag-to-Reorder with FLIP animation
+function attachSmoothListDrag(container, itemEl, triggerEl, itemSelector, { onSwap, onCommit, onClick }) {
+  triggerEl.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0) return;
+    if (ev.target.closest('input, button, select, textarea, label')) return;
+
+    const startY = ev.clientY;
+    let dragging = false;
+    let lastAnchorTop = itemEl.getBoundingClientRect().top;
+    const initialOrder = Array.from(container.querySelectorAll(itemSelector)).map((r) => r.dataset.dragId);
+
+    const startDrag = () => {
+      dragging = true;
+      itemEl.classList.add('dragging');
+      itemEl.style.willChange = 'transform';
+      lastAnchorTop = itemEl.getBoundingClientRect().top;
+      triggerEl.setPointerCapture(ev.pointerId);
+    };
+
+    const animateFlip = (el, prevTop) => {
+      const nextTop = el.getBoundingClientRect().top;
+      const dy = prevTop - nextTop;
+      if (Math.abs(dy) < 1) return;
+      el.style.transition = 'none';
+      el.style.transform = `translateY(${dy}px)`;
+      requestAnimationFrame(() => {
+        el.style.transition = 'transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1)';
+        el.style.transform = '';
+      });
+    };
+
+    const onMove = (moveEv) => {
+      const dyFromStart = moveEv.clientY - startY;
+      if (!dragging) {
+        if (Math.abs(dyFromStart) < 4) return;
+        startDrag();
+      }
+      moveEv.preventDefault();
+      // Keep item smoothly following pointer
+      const currentRestTop = itemEl.getBoundingClientRect().top - (parseFloat(itemEl.dataset.dragOffset || '0'));
+      const desiredOffset = (moveEv.clientY - startY) + (lastAnchorTop - currentRestTop);
+      itemEl.dataset.dragOffset = String(desiredOffset);
+      itemEl.style.transform = `translateY(${desiredOffset}px)`;
+
+      const rows = Array.from(container.querySelectorAll(itemSelector));
+      for (const other of rows) {
+        if (other === itemEl) continue;
+        const rect = other.getBoundingClientRect();
+        const mid = rect.top + rect.height / 2;
+        if (moveEv.clientY < mid && itemEl.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_PRECEDING) {
+          const prevOtherTop = rect.top;
+          container.insertBefore(itemEl, other);
+          animateFlip(other, prevOtherTop);
+          const newRestTop = itemEl.getBoundingClientRect().top - desiredOffset;
+          const adjOffset = (moveEv.clientY - startY) + (lastAnchorTop - newRestTop);
+          itemEl.dataset.dragOffset = String(adjOffset);
+          itemEl.style.transform = `translateY(${adjOffset}px)`;
+          if (onSwap) onSwap();
+          break;
+        }
+        if (moveEv.clientY > mid && itemEl.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING) {
+          const prevOtherTop = rect.top;
+          container.insertBefore(itemEl, other.nextSibling);
+          animateFlip(other, prevOtherTop);
+          const newRestTop = itemEl.getBoundingClientRect().top - desiredOffset;
+          const adjOffset = (moveEv.clientY - startY) + (lastAnchorTop - newRestTop);
+          itemEl.dataset.dragOffset = String(adjOffset);
+          itemEl.style.transform = `translateY(${adjOffset}px)`;
+          if (onSwap) onSwap();
+          break;
+        }
+      }
+    };
+
+    const onUp = async (upEv) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (!dragging) {
+        if (onClick) onClick(upEv);
+        return;
+      }
+      itemEl.style.transition = 'transform 140ms ease';
+      itemEl.style.transform = '';
+      delete itemEl.dataset.dragOffset;
+      setTimeout(() => {
+        itemEl.classList.remove('dragging');
+        itemEl.style.transition = '';
+        itemEl.style.willChange = '';
+      }, 150);
+
+      const newOrder = Array.from(container.querySelectorAll(itemSelector)).map((r) => r.dataset.dragId);
+      const changed = newOrder.length === initialOrder.length && newOrder.some((id, i) => id !== initialOrder[i]);
+      if (changed && onCommit) await onCommit(newOrder);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  });
+}
+
+// Dictionaries Table
 function refreshOrderNumbers() {
   Array.from(sourcesEl.querySelectorAll('tr.dict-row')).forEach((row, idx) => {
     const numEl = row.querySelector('.order-num');
     if (numEl) numEl.textContent = `#${idx + 1}`;
-  });
-}
-
-function attachRowDrag(tr, handle) {
-  handle.addEventListener('pointerdown', (ev) => {
-    if (ev.button !== 0) return;
-    ev.preventDefault();
-    handle.setPointerCapture(ev.pointerId);
-    tr.classList.add('dragging');
-    const initialIds = Array.from(sourcesEl.querySelectorAll('tr.dict-row')).map((r) => Number(r.dataset.id));
-
-    const onMove = (moveEv) => {
-      const rows = Array.from(sourcesEl.querySelectorAll('tr.dict-row'));
-      for (const other of rows) {
-        if (other === tr) continue;
-        const rect = other.getBoundingClientRect();
-        const mid = rect.top + rect.height / 2;
-        if (moveEv.clientY < mid && tr.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_PRECEDING) {
-          sourcesEl.insertBefore(tr, other);
-          refreshOrderNumbers();
-          break;
-        }
-        if (moveEv.clientY > mid && tr.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING) {
-          sourcesEl.insertBefore(tr, other.nextSibling);
-          refreshOrderNumbers();
-          break;
-        }
-      }
-    };
-
-    const onUp = async () => {
-      tr.classList.remove('dragging');
-      handle.removeEventListener('pointermove', onMove);
-      handle.removeEventListener('pointerup', onUp);
-      handle.removeEventListener('pointercancel', onUp);
-      const newIds = Array.from(sourcesEl.querySelectorAll('tr.dict-row')).map((r) => Number(r.dataset.id));
-      const changed = newIds.length === initialIds.length && newIds.some((id, i) => id !== initialIds[i]);
-      if (changed) {
-        try {
-          renderSources(await invoke('reorder_sources', { ids: newIds }));
-        } catch (e) { status.textContent = `Reorder error: ${e}`; }
-      }
-    };
-
-    handle.addEventListener('pointermove', onMove);
-    handle.addEventListener('pointerup', onUp);
-    handle.addEventListener('pointercancel', onUp);
   });
 }
 
@@ -449,13 +520,13 @@ function renderSources(list) {
   list.forEach((s, idx) => {
     const tr = document.createElement('tr');
     tr.className = 'dict-row';
-    tr.dataset.id = String(s.id);
+    tr.dataset.dragId = String(s.id);
 
     const tdOrder = document.createElement('td');
     tdOrder.className = 'col-order';
     const handle = document.createElement('span');
     handle.className = 'drag-handle';
-    handle.title = 'Drag to reorder';
+    handle.title = 'Drag row to reorder';
     const grip = document.createElement('span');
     grip.textContent = '⋮⋮';
     const num = document.createElement('span');
@@ -463,7 +534,16 @@ function renderSources(list) {
     num.textContent = `#${idx + 1}`;
     handle.append(grip, num);
     tdOrder.append(handle);
-    attachRowDrag(tr, handle);
+
+    // Entire row is draggable (inputs/buttons automatically excluded)
+    attachSmoothListDrag(sourcesEl, tr, tr, 'tr.dict-row', {
+      onSwap: refreshOrderNumbers,
+      onCommit: async (ids) => {
+        try {
+          renderSources(await invoke('reorder_sources', { ids: ids.map(Number) }));
+        } catch (e) { status.textContent = `Reorder error: ${e}`; }
+      },
+    });
 
     const tdName = document.createElement('td');
     const nameWrap = document.createElement('div');
@@ -744,84 +824,70 @@ function renderSearchHits(query, res) {
   const errs = res.source_errors.length ? ` · ${res.source_errors.join('; ')}` : '';
   status.textContent = (res.hits.length === 0 ? `No result for “${query}”` : `${res.hits.length} result(s)`) + hidden + errs;
 
-  for (const hit of res.hits) {
+  res.hits.forEach((hit, hitIdx) => {
     const box = document.createElement('section');
-    box.className = 'hit';
+    const startsCollapsed = hitIdx > 0;
+    box.className = `hit${startsCollapsed ? ' collapsed' : ''}`;
 
     const head = document.createElement('div');
     head.className = 'hit-head';
+    const headLeft = document.createElement('div');
+    headLeft.className = 'hit-head-left';
+    const chev = document.createElement('span');
+    chev.className = 'hit-chev';
+    chev.textContent = '▸';
     const h = document.createElement('h2');
     h.textContent = hit.headword;
+    headLeft.append(chev, h);
 
-    const actions = document.createElement('div');
-    actions.className = 'hit-actions';
+    const inlineSrc = document.createElement('span');
+    inlineSrc.className = 'hit-source-inline';
+    inlineSrc.textContent = hit.source_name;
+    head.append(headLeft, inlineSrc);
 
     const hasStructured = hit.structured.status === 'structured';
-    const structView = hasStructured ? buildStructuredView(hit.structured) : null;
+    const mode = defaultView === 'raw'
+      ? 'raw'
+      : defaultView === 'rendered'
+        ? 'rendered'
+        : (hasStructured ? 'structured' : 'rendered');
 
-    const frame = document.createElement('iframe');
-    frame.className = 'entry-frame';
-    frame.sandbox = 'allow-same-origin';
-    frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:8px;font-family:-apple-system,system-ui,sans-serif;line-height:1.5;color:#111;background:#fff;}img{max-width:100%;height:auto;}</style></head><body>${hit.rendered_html}</body></html>`;
-    frame.addEventListener('load', () => {
-      try {
-        const doc = frame.contentDocument;
-        if (!doc) return;
-        const resize = () => {
-          frame.style.height = `${Math.max(90, doc.documentElement.scrollHeight + 16)}px`;
-        };
-        resize();
-        setTimeout(resize, 150);
-        doc.addEventListener('click', (ev) => {
-          const a = ev.target.closest('a');
-          if (!a) return;
-          ev.preventDefault();
-          if (a.dataset.entryLink) openInNewTab(a.dataset.entryLink);
-          else if (a.dataset.externalLink) status.textContent = `Blocked: ${a.dataset.externalLink}`;
-        });
-      } catch (_) {}
-    });
+    const bodyWrap = document.createElement('div');
+    bodyWrap.className = `hit-body${startsCollapsed ? ' hidden' : ''}`;
 
-    const pre = document.createElement('pre');
-    pre.textContent = hit.raw;
-
-    const setMode = (mode) => {
-      if (structView) structView.classList.toggle('hidden', mode !== 'structured');
-      frame.classList.toggle('hidden', mode !== 'rendered');
-      pre.classList.toggle('hidden', mode !== 'raw');
-      actions.querySelectorAll('button').forEach((b) => {
-        b.classList.toggle('active', b.dataset.mode === mode);
+    let frameRef = null;
+    if (mode === 'structured' && hasStructured) {
+      bodyWrap.append(buildStructuredView(hit.structured));
+    } else if (mode === 'raw') {
+      const pre = document.createElement('pre');
+      pre.textContent = hit.raw;
+      bodyWrap.append(pre);
+    } else {
+      const frame = document.createElement('iframe');
+      frameRef = frame;
+      frame.className = 'entry-frame';
+      frame.sandbox = 'allow-same-origin';
+      frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:8px;font-family:-apple-system,system-ui,sans-serif;line-height:1.5;color:#111;background:#fff;}img{max-width:100%;height:auto;}</style></head><body>${hit.rendered_html}</body></html>`;
+      frame.addEventListener('load', () => {
+        try {
+          const doc = frame.contentDocument;
+          if (!doc) return;
+          const resize = () => {
+            frame.style.height = `${Math.max(90, doc.documentElement.scrollHeight + 16)}px`;
+          };
+          resize();
+          setTimeout(resize, 150);
+          doc.addEventListener('click', (ev) => {
+            const a = ev.target.closest('a');
+            if (!a) return;
+            ev.preventDefault();
+            if (a.dataset.entryLink) openInNewTab(a.dataset.entryLink);
+            else if (a.dataset.externalLink) status.textContent = `Blocked: ${a.dataset.externalLink}`;
+          });
+        } catch (_) {}
       });
-      if (mode === 'rendered' && frame.contentDocument) {
-        frame.style.height = `${Math.max(90, frame.contentDocument.documentElement.scrollHeight + 16)}px`;
-      }
-    };
-
-    if (hasStructured) {
-      const bStruct = document.createElement('button');
-      bStruct.type = 'button';
-      bStruct.className = 'hit-toggle';
-      bStruct.dataset.mode = 'structured';
-      bStruct.textContent = 'Structured';
-      bStruct.addEventListener('click', () => setMode('structured'));
-      actions.append(bStruct);
+      bodyWrap.append(frame);
     }
-    const bRend = document.createElement('button');
-    bRend.type = 'button';
-    bRend.className = 'hit-toggle';
-    bRend.dataset.mode = 'rendered';
-    bRend.textContent = 'Rendered';
-    bRend.addEventListener('click', () => setMode('rendered'));
-
-    const bRaw = document.createElement('button');
-    bRaw.type = 'button';
-    bRaw.className = 'hit-toggle';
-    bRaw.dataset.mode = 'raw';
-    bRaw.textContent = 'Raw';
-    bRaw.addEventListener('click', () => setMode('raw'));
-
-    actions.append(bRend, bRaw);
-    head.append(h, actions);
 
     const foot = document.createElement('div');
     foot.className = 'hit-foot';
@@ -830,21 +896,21 @@ function renderSearchHits(query, res) {
     else if (hit.match_kind === 'phrase_fallback') metaParts.push(`phrase fallback → ${hit.matched_via}`);
     if (hit.redirect === 'followed') metaParts.push(`from ${hit.redirected_from}`);
     else if (hit.redirect !== 'none') metaParts.push(`redirect: ${hit.redirect}`);
-    if (!hasStructured) metaParts.push('raw fallback');
+    if (!hasStructured && defaultView === 'structured') metaParts.push('raw fallback');
     foot.textContent = metaParts.join(' · ');
+    bodyWrap.append(foot);
 
-    box.append(head);
-    if (structView) box.append(structView);
-    box.append(frame, pre, foot);
+    head.addEventListener('click', () => {
+      const collapsed = box.classList.toggle('collapsed');
+      bodyWrap.classList.toggle('hidden', collapsed);
+      if (!collapsed && frameRef && frameRef.contentDocument) {
+        frameRef.style.height = `${Math.max(90, frameRef.contentDocument.documentElement.scrollHeight + 16)}px`;
+      }
+    });
+
+    box.append(head, bodyWrap);
     results.append(box);
-
-    const initialMode = defaultView === 'raw'
-      ? 'raw'
-      : defaultView === 'rendered'
-        ? 'rendered'
-        : (hasStructured ? 'structured' : 'rendered');
-    setMode(initialMode);
-  }
+  });
   applyModuleVisibility();
 }
 
@@ -960,15 +1026,19 @@ document.getElementById('tr-save').addEventListener('click', async () => {
   try {
     const saved = await invoke('set_translation_settings', {
       settings: {
+        offline_engine: trOfflineEngine.value,
+        offline_endpoint: trOfflineEndpoint.value.trim(),
         online_enabled: trOnline.checked,
         online_provider: trProvider.value,
         online_endpoint: trEndpoint.value.trim(),
       },
     });
+    trOfflineEngine.value = saved.offline_engine || 'argos-local';
+    trOfflineEndpoint.value = saved.offline_endpoint || '';
     trOnline.checked = saved.online_enabled;
     trProvider.value = saved.online_provider || 'mymemory';
     trEndpoint.value = saved.online_endpoint;
-    syncTrEndpointRow();
+    syncTrRows();
     trMsg.textContent = 'Saved ✓';
     setTimeout(() => { trMsg.textContent = ''; }, 1800);
   } catch (e) { trMsg.textContent = `Error: ${e}`; }
@@ -995,14 +1065,63 @@ function syncActiveProfileDropdown() {
   aiActiveSelect.value = aiConfig.active_profile_id;
 }
 
-function renderAiProfileCards(scrollToId = null) {
+function renderAiProfileCards(expandAndFocusId = null) {
   syncActiveProfileDropdown();
   aiProfilesList.replaceChildren();
+  if (expandAndFocusId) expandedAiIds.add(expandAndFocusId);
 
   for (const p of aiConfig.profiles) {
+    const isExpanded = expandedAiIds.has(p.id);
     const card = document.createElement('div');
-    card.className = 'ai-card';
+    card.className = `ai-card${isExpanded ? '' : ' collapsed'}`;
     card.dataset.pid = p.id;
+    card.dataset.dragId = p.id;
+
+    // Collapsed/Expanded Summary Header (draggable + click to toggle)
+    const summary = document.createElement('div');
+    summary.className = 'ai-card-summary';
+    const grip = document.createElement('span');
+    grip.className = 'drag-handle';
+    grip.textContent = '⋮⋮';
+    const chev = document.createElement('span');
+    chev.className = 'ai-chev';
+    chev.textContent = '▸';
+    const titleEl = document.createElement('span');
+    titleEl.className = 'ai-summary-title';
+    titleEl.textContent = p.name;
+    const modelPill = document.createElement('span');
+    modelPill.className = 'ai-summary-model';
+    modelPill.textContent = p.model || 'No model';
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn-sm';
+    delBtn.textContent = 'Delete';
+    delBtn.addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      try {
+        expandedAiIds.delete(p.id);
+        aiConfig = await invoke('delete_ai_profile', { id: p.id });
+        renderAiProfileCards();
+      } catch (e) { msg.textContent = String(e); }
+    });
+    summary.append(grip, chev, titleEl, modelPill, delBtn);
+
+    attachSmoothListDrag(aiProfilesList, card, summary, '.ai-card', {
+      onClick: () => {
+        const nowCollapsed = card.classList.toggle('collapsed');
+        if (nowCollapsed) expandedAiIds.delete(p.id);
+        else expandedAiIds.add(p.id);
+      },
+      onCommit: async (ids) => {
+        try {
+          aiConfig = await invoke('reorder_ai_profiles', { ids });
+          syncActiveProfileDropdown();
+        } catch (e) { status.textContent = `Reorder error: ${e}`; }
+      },
+    });
+
+    const body = document.createElement('div');
+    body.className = 'ai-card-body';
 
     const makeField = (labelText, ...ctrls) => {
       const row = document.createElement('div');
@@ -1017,34 +1136,19 @@ function renderAiProfileCards(scrollToId = null) {
       return row;
     };
 
-    // Header: Provider Name + Delete
-    const headRow = document.createElement('div');
-    headRow.className = 'ai-card-head';
     const nameIn = document.createElement('input');
     nameIn.type = 'text';
     nameIn.value = p.name;
     nameIn.placeholder = 'Provider Name';
+    nameIn.addEventListener('input', () => { titleEl.textContent = nameIn.value.trim() || p.id; });
+    const fName = makeField('Name', nameIn);
 
-    const delBtn = document.createElement('button');
-    delBtn.type = 'button';
-    delBtn.className = 'btn-sm';
-    delBtn.textContent = 'Delete';
-    delBtn.addEventListener('click', async () => {
-      try {
-        aiConfig = await invoke('delete_ai_profile', { id: p.id });
-        renderAiProfileCards();
-      } catch (e) { msg.textContent = String(e); }
-    });
-    headRow.append(nameIn, delBtn);
-
-    // Field: Base URL
     const urlIn = document.createElement('input');
     urlIn.type = 'url';
     urlIn.value = p.base_url;
     urlIn.placeholder = 'https://api.openai.com/v1';
     const fUrl = makeField('Base URL', urlIn);
 
-    // Field: API Key (optional for local endpoints like Ollama)
     const isLocalUrl = (u) => /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0|192\.168\.|10\.)/i.test((u || '').trim());
     const keyIn = document.createElement('input');
     keyIn.type = 'password';
@@ -1060,7 +1164,6 @@ function renderAiProfileCards(scrollToId = null) {
     keyClear.textContent = 'Clear';
     const fKey = makeField('API Key', keyIn, keySave, keyClear);
 
-    // Field: Model
     const fetchBtn = document.createElement('button');
     fetchBtn.type = 'button';
     fetchBtn.textContent = 'Fetch';
@@ -1073,9 +1176,9 @@ function renderAiProfileCards(scrollToId = null) {
     modelIn.type = 'text';
     modelIn.value = p.model || '';
     modelIn.placeholder = 'Model ID';
+    modelIn.addEventListener('input', () => { modelPill.textContent = modelIn.value.trim() || 'No model'; });
     const fModel = makeField('Model', fetchBtn, modelSel, modelIn);
 
-    // Footer: status msg + Save
     const footRow = document.createElement('div');
     footRow.className = 'ai-card-foot';
     const msg = document.createElement('span');
@@ -1096,6 +1199,8 @@ function renderAiProfileCards(scrollToId = null) {
         max_tokens: 4096,
       };
       aiConfig = await invoke('save_ai_profile', { profile: updated });
+      titleEl.textContent = updated.name;
+      modelPill.textContent = updated.model || 'No model';
       syncActiveProfileDropdown();
       return updated;
     };
@@ -1123,7 +1228,7 @@ function renderAiProfileCards(scrollToId = null) {
     keyClear.addEventListener('click', async () => {
       try {
         aiConfig = await invoke('clear_ai_profile_key', { profileId: p.id });
-        keyIn.placeholder = 'API Key';
+        keyIn.placeholder = 'Enter API key';
         msg.textContent = 'Key cleared.';
       } catch (e) { msg.textContent = String(e); }
     });
@@ -1141,13 +1246,20 @@ function renderAiProfileCards(scrollToId = null) {
           modelSel.append(o);
         }
         if (modelIn.value && models.includes(modelIn.value)) modelSel.value = modelIn.value;
-        else if (models.length) { modelSel.value = models[0]; modelIn.value = models[0]; }
+        else if (models.length) {
+          modelSel.value = models[0];
+          modelIn.value = models[0];
+          modelPill.textContent = models[0];
+        }
         msg.textContent = `Loaded ${models.length} models.`;
       } catch (e) { msg.textContent = String(e); }
     });
 
     modelSel.addEventListener('change', () => {
-      if (modelSel.value) modelIn.value = modelSel.value;
+      if (modelSel.value) {
+        modelIn.value = modelSel.value;
+        modelPill.textContent = modelSel.value;
+      }
     });
 
     saveBtn.addEventListener('click', async () => {
@@ -1157,9 +1269,10 @@ function renderAiProfileCards(scrollToId = null) {
       } catch (e) { msg.textContent = String(e); }
     });
 
-    card.append(headRow, fUrl, fKey, fModel, footRow);
+    body.append(fName, fUrl, fKey, fModel, footRow);
+    card.append(summary, body);
     aiProfilesList.append(card);
-    if (scrollToId === p.id) {
+    if (expandAndFocusId === p.id) {
       card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       nameIn.focus();
     }
@@ -1293,10 +1406,12 @@ invoke('get_module_visibility').then((m) => {
 }).catch(() => {});
 invoke('get_ai_config').then((cfg) => { aiConfig = cfg; renderAiProfileCards(); }).catch(() => {});
 invoke('get_translation_settings').then((s) => {
+  trOfflineEngine.value = s.offline_engine || 'argos-local';
+  trOfflineEndpoint.value = s.offline_endpoint || '';
   trOnline.checked = Boolean(s.online_enabled);
   trProvider.value = s.online_provider || 'mymemory';
   trEndpoint.value = s.online_endpoint || '';
-  syncTrEndpointRow();
+  syncTrRows();
 }).catch(() => {});
 renderTabs();
 q.focus();

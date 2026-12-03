@@ -6,6 +6,12 @@ const MAX_TEXT_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TranslationSettings {
+    /// `"argos-local"` or `"custom-local"` (extensible offline engine selector).
+    #[serde(default = "default_offline_engine")]
+    pub offline_engine: String,
+    /// Optional local HTTP endpoint when `offline_engine == "custom-local"`.
+    #[serde(default)]
+    pub offline_endpoint: String,
     #[serde(default)]
     pub online_enabled: bool,
     /// `"mymemory"` or `"custom"` (only used when `online_enabled` is true).
@@ -15,6 +21,10 @@ pub struct TranslationSettings {
     pub online_endpoint: String,
 }
 
+fn default_offline_engine() -> String {
+    "argos-local".to_owned()
+}
+
 fn default_online_provider() -> String {
     "mymemory".to_owned()
 }
@@ -22,6 +32,8 @@ fn default_online_provider() -> String {
 impl Default for TranslationSettings {
     fn default() -> Self {
         Self {
+            offline_engine: default_offline_engine(),
+            offline_endpoint: String::new(),
             online_enabled: false,
             online_provider: default_online_provider(),
             online_endpoint: String::new(),
@@ -58,8 +70,18 @@ pub fn translate_sentence(
         };
     }
 
-    // 1. Offline-first: try local Argos EN->ZH model if installed.
-    if let Some((py, root)) = find_local_argos(app_data_dir) {
+    // 1. Offline-first: dispatch by selected offline engine.
+    if settings.offline_engine == "custom-local" {
+        let ep = settings.offline_endpoint.trim();
+        if ep.starts_with("http://127.0.0.1") || ep.starts_with("http://localhost") {
+            let mut res = call_libretranslate_endpoint(ep, trimmed);
+            if res.status == "translated" {
+                res.provider = "custom-local";
+                res.network = "offline";
+                return res;
+            }
+        }
+    } else if let Some((py, root)) = find_local_argos(app_data_dir) {
         if let Ok(out) = run_local_argos(&py, &root, trimmed) {
             return out;
         }
@@ -351,6 +373,7 @@ mod tests {
                 online_enabled: true,
                 online_provider: "custom".to_owned(),
                 online_endpoint: String::new(),
+                ..TranslationSettings::default()
             },
             &empty_dir,
         );

@@ -552,68 +552,95 @@ pub fn run_supplement(
         format!("{base}/chat/completions")
     };
     let timeout = profile.timeout_seconds.max(60).min(120).to_string();
-    let mut cmd = Command::new("curl");
-    cmd.args([
-        "-sS",
-        "--max-time",
-        &timeout,
-        "-w",
-        "\n%{http_code}",
-        "-H",
-        "Content-Type: application/json",
-    ]);
-    if is_local_endpoint(base) {
-        cmd.args(["--noproxy", "*"]);
-    }
-    if let Some(k) = &key {
-        cmd.args(["-H", &format!("Authorization: Bearer {k}")]);
-    }
-    cmd.args(["--data-binary", "@-", &url])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+    let payload_bytes = payload.to_string().into_bytes();
 
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => return fail("network_error", format!("Failed to spawn curl: {e}")),
-    };
-    if let Some(mut stdin) = child.stdin.take() {
-        use std::io::Write;
-        let _ = stdin.write_all(payload.to_string().as_bytes());
-    }
-    let out = match child.wait_with_output() {
-        Ok(o) => o,
-        Err(e) => return fail("network_error", format!("AI request I/O error: {e}")),
-    };
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        return fail(
-            "network_error",
-            if stderr.is_empty() {
-                format!("AI request failed ({url}).")
-            } else {
-                format!("AI request failed: {stderr}")
-            },
-        );
+    // Retry transient 503 / 429 capacity spikes up to 2 times with short backoff.
+    let mut last_body = String::new();
+    let mut last_code: u16 = 0;
+    for attempt in 0..3u8 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(1500 * u64::from(attempt)));
+        }
+        let mut cmd = Command::new("curl");
+        cmd.args([
+            "-sS",
+            "--max-time",
+            &timeout,
+            "-w",
+            "\n%{http_code}",
+            "-H",
+            "Content-Type: application/json",
+        ]);
+        if is_local_endpoint(base) {
+            cmd.args(["--noproxy", "*"]);
+        }
+        if let Some(k) = &key {
+            cmd.args(["-H", &format!("Authorization: Bearer {k}")]);
+        }
+        cmd.args(["--data-binary", "@-", &url])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => return fail("network_error", format!("Failed to spawn curl: {e}")),
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            use std::io::Write;
+            let _ = stdin.write_all(&payload_bytes);
+        }
+        let out = match child.wait_with_output() {
+            Ok(o) => o,
+            Err(e) => return fail("network_error", format!("AI request I/O error: {e}")),
+        };
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+            return fail(
+                "network_error",
+                if stderr.is_empty() {
+                    format!("AI request failed ({url}).")
+                } else {
+                    format!("AI request failed: {stderr}")
+                },
+            );
+        }
+
+        let raw_stdout = String::from_utf8_lossy(&out.stdout);
+        let (body_str, code_str) = raw_stdout
+            .rsplit_once('\n')
+            .unwrap_or((raw_stdout.as_ref(), "0"));
+        last_code = code_str.trim().parse().unwrap_or(0);
+        last_body = body_str.to_owned();
+
+        if (200..300).contains(&last_code) || !matches!(last_code, 429 | 503) {
+            break;
+        }
     }
 
-    let raw_stdout = String::from_utf8_lossy(&out.stdout);
-    let (body_str, code_str) = raw_stdout
-        .rsplit_once('\n')
-        .unwrap_or((raw_stdout.as_ref(), "0"));
-    let http_code: u16 = code_str.trim().parse().unwrap_or(0);
-    if !(200..300).contains(&http_code) {
+    let body_str = last_body.as_str();
+    if !(200..300).contains(&last_code) {
         let api_msg = serde_json::from_str::<serde_json::Value>(body_str)
             .ok()
             .and_then(|v| {
-                v.get("error")
-                    .and_then(|e| e.get("message").or(Some(e)))
-                    .map(|m| m.to_string())
+                let err_obj = v
+                    .get("error")
+                    .or_else(|| v.get(0).and_then(|item| item.get("error")))?;
+                err_obj
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .map(str::to_owned)
+                    .or_else(|| Some(err_obj.to_string()))
             })
             .unwrap_or_else(|| body_str.chars().take(240).collect());
+        let hint = if last_code == 503 {
+            " (Provider server busy — retry shortly or switch to another model.)"
+        } else {
+            ""
+        };
         return fail(
             "provider_error",
-            format!("HTTP {http_code} from {url}: {api_msg}"),
+            format!("HTTP {last_code}: {api_msg}{hint}"),
         );
     }
 

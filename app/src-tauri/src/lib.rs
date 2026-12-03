@@ -404,10 +404,28 @@ fn save_ai_profile(
     if let Some(existing) = inner.ai.profiles.iter_mut().find(|p| p.id == profile.id) {
         *existing = profile;
     } else {
-        inner.ai.profiles.push(profile);
+        inner.ai.profiles.insert(0, profile);
     }
     ai::save_config(&inner.ai_settings_path, &inner.ai)?;
     inner.ai_cache.clear();
+    Ok(ai::config_view(&inner.ai))
+}
+
+#[tauri::command]
+fn reorder_ai_profiles(
+    ids: Vec<String>,
+    state: tauri::State<AppState>,
+) -> Result<AiConfigView, String> {
+    let mut inner = lock(&state)?;
+    let mut ordered = Vec::with_capacity(inner.ai.profiles.len());
+    for id in &ids {
+        if let Some(pos) = inner.ai.profiles.iter().position(|p| &p.id == id) {
+            ordered.push(inner.ai.profiles.remove(pos));
+        }
+    }
+    ordered.extend(inner.ai.profiles.drain(..));
+    inner.ai.profiles = ordered;
+    ai::save_config(&inner.ai_settings_path, &inner.ai)?;
     Ok(ai::config_view(&inner.ai))
 }
 
@@ -664,6 +682,7 @@ pub fn run() {
             set_translation_settings,
             get_ai_config,
             save_ai_profile,
+            reorder_ai_profiles,
             delete_ai_profile,
             set_active_ai_profile,
             save_ai_profile_key,

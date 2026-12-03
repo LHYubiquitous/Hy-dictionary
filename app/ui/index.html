@@ -87,7 +87,7 @@
           <div class="panel-toolbar">
             <div class="toolbar-info">
               <div id="sources-summary" class="settings-group-title">Dictionaries (0)</div>
-              <div class="settings-hint">Drag ⋮⋮ to reorder priority (top = highest).</div>
+              <div class="settings-hint">Drag any row to reorder.</div>
             </div>
             <button id="import" type="button" class="btn-primary">+ Import .mdx…</button>
           </div>
@@ -111,17 +111,41 @@
         <!-- Tab 2: Display -->
         <section class="settings-panel hidden" data-panel="display">
           <div class="settings-group">
-            <div class="settings-group-title">Entry View</div>
-            <div class="setting-row">
-              <div class="setting-label">
-                <div>Default view mode</div>
-                <div class="settings-hint">Preferred layout when opening a dictionary entry.</div>
-              </div>
-              <select id="default-view">
-                <option value="structured">Structured</option>
-                <option value="rendered">Rendered</option>
-                <option value="raw">Raw</option>
-              </select>
+            <div class="settings-group-title">Default View Mode</div>
+            <div class="settings-hint" style="margin-bottom: 12px;">Choose how dictionary entries are displayed.</div>
+            <div id="view-mode-picker" class="view-picker" role="radiogroup" aria-label="Default view mode">
+              <button type="button" class="view-card" data-view="structured" role="radio" aria-checked="true">
+                <div class="view-preview vp-structured">
+                  <div class="vp-head">run <span class="vp-pos">verb</span></div>
+                  <div class="vp-line"><span class="vp-num">1.</span> move fast on foot</div>
+                  <div class="vp-zh">跑；奔跑</div>
+                </div>
+                <div class="view-card-meta">
+                  <span class="view-card-title">Structured</span>
+                  <span class="view-card-desc">Clean bilingual cards</span>
+                </div>
+              </button>
+
+              <button type="button" class="view-card" data-view="rendered" role="radio" aria-checked="false">
+                <div class="view-preview vp-rendered">
+                  <div class="vp-r-head">run <em>/rʌn/</em></div>
+                  <div class="vp-r-body">Original dictionary HTML &amp; CSS typography</div>
+                </div>
+                <div class="view-card-meta">
+                  <span class="view-card-title">Rendered</span>
+                  <span class="view-card-desc">Original MDX style</span>
+                </div>
+              </button>
+
+              <button type="button" class="view-card" data-view="raw" role="radio" aria-checked="false">
+                <div class="view-preview vp-raw">
+                  <code>&lt;entry&gt;&lt;pos&gt;v&lt;/pos&gt;<br>&lt;def&gt;move fast&lt;/def&gt;&lt;/entry&gt;</code>
+                </div>
+                <div class="view-card-meta">
+                  <span class="view-card-title">Raw</span>
+                  <span class="view-card-desc">Unmodified source</span>
+                </div>
+              </button>
             </div>
           </div>
 
@@ -145,10 +169,20 @@
             <div class="settings-group-title">Offline Engine</div>
             <div class="setting-row">
               <div class="setting-label">
-                <div>Argos Local (EN → ZH)</div>
-                <div class="settings-hint">Runs locally on-device by default.</div>
+                <div>Engine</div>
+                <div class="settings-hint">Runs locally on-device first; extensible for future engines.</div>
               </div>
-              <span class="status-pill">Active</span>
+              <select id="tr-offline-engine" aria-label="Offline translation engine">
+                <option value="argos-local">Argos Local (EN → ZH)</option>
+                <option value="custom-local">Custom Local Engine</option>
+              </select>
+            </div>
+            <div id="tr-offline-endpoint-row" class="setting-row hidden">
+              <div class="setting-label">
+                <div>Local Endpoint URL</div>
+                <div class="settings-hint">Localhost LibreTranslate-compatible endpoint.</div>
+              </div>
+              <input id="tr-offline-endpoint" class="tr-url-input" type="url" placeholder="http://127.0.0.1:5000/translate">
             </div>
           </div>
 
@@ -165,12 +199,12 @@
               <div class="setting-label">Provider</div>
               <select id="tr-provider" aria-label="Online provider">
                 <option value="mymemory">MyMemory</option>
-                <option value="custom">Custom URL</option>
+                <option value="custom">Custom HTTP Provider</option>
               </select>
             </div>
-            <div id="tr-endpoint-row" class="setting-row">
+            <div id="tr-endpoint-row" class="setting-row hidden">
               <div class="setting-label">Endpoint URL</div>
-              <input id="tr-endpoint" type="url" placeholder="http://127.0.0.1:5000/translate">
+              <input id="tr-endpoint" class="tr-url-input" type="url" placeholder="https://example.com/translate">
             </div>
             <div class="group-footer">
               <span id="tr-msg" class="settings-hint"></span>
@@ -181,18 +215,24 @@
 
         <!-- Tab 4: AI Providers -->
         <section class="settings-panel hidden" data-panel="ai">
-          <div id="ai-profiles-list" class="ai-profiles-list"></div>
-          <div class="ai-add-footer">
-            <select id="ai-preset-select" aria-label="Provider preset">
-              <option value="gemini">Gemini (Google AI)</option>
-              <option value="openai">OpenAI</option>
-              <option value="deepseek">DeepSeek</option>
-              <option value="antigravity">Antigravity</option>
-              <option value="ollama">Ollama</option>
-              <option value="custom">Custom</option>
-            </select>
-            <button id="ai-add-profile" type="button" class="btn-primary">+ Add Provider</button>
+          <div class="panel-toolbar">
+            <div class="toolbar-info">
+              <div class="settings-group-title">AI Providers</div>
+              <div class="settings-hint">Click a card to expand; drag to reorder.</div>
+            </div>
+            <div class="ai-add-bar">
+              <select id="ai-preset-select" aria-label="Provider preset">
+                <option value="gemini">Gemini (Google AI)</option>
+                <option value="openai">OpenAI</option>
+                <option value="deepseek">DeepSeek</option>
+                <option value="antigravity">Antigravity</option>
+                <option value="ollama">Ollama</option>
+                <option value="custom">Custom</option>
+              </select>
+              <button id="ai-add-profile" type="button" class="btn-primary">+ Add Provider</button>
+            </div>
           </div>
+          <div id="ai-profiles-list" class="ai-profiles-list"></div>
         </section>
       </div>
     </div>
