@@ -19,23 +19,29 @@ pub struct SentenceToken {
     pub kind: TokenKind,
 }
 
-/// Distinguishes full sentences (e.g. "She decided to back out of the deal.")
-/// from dictionary headwords or short phrases (e.g. "back out of").
+/// Distinguishes full sentences (e.g. "She decided to back out of the deal."
+/// or Chinese sentences) from dictionary headwords or short phrases.
 pub fn is_sentence_query(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return false;
     }
+    let ends_punct = trimmed
+        .chars()
+        .last()
+        .is_some_and(|c| matches!(c, '.' | '!' | '?' | '。' | '！' | '？'));
+    let cjk_count = trimmed
+        .chars()
+        .filter(|&c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+        .count();
+    if cjk_count >= 6 || (cjk_count >= 3 && ends_punct) {
+        return true;
+    }
     let words: Vec<&str> = trimmed.split_whitespace().collect();
     if words.len() >= 5 {
         return true;
     }
-    if words.len() >= 2
-        && trimmed
-            .chars()
-            .last()
-            .is_some_and(|c| matches!(c, '.' | '!' | '?' | '。' | '！' | '？'))
-    {
+    if words.len() >= 2 && ends_punct {
         return true;
     }
     false

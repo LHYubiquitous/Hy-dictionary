@@ -557,6 +557,7 @@ fn read_clipboard() -> Result<String, String> {
     #[cfg(target_os = "macos")]
     {
         let out = std::process::Command::new("pbpaste")
+            .env("LANG", "en_US.UTF-8")
             .output()
             .map_err(|e| e.to_string())?;
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())

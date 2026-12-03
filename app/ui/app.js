@@ -124,15 +124,17 @@ function restoreActiveTab() {
   aiBar.classList.toggle('hidden', !(t.query || t.lookupQuery));
 }
 
-// Auto-expand textarea for long input (Item #2)
+// Auto-expand textarea for long input
 function autoGrowInput() {
   q.style.height = 'auto';
-  q.style.height = `${Math.min(140, Math.max(36, q.scrollHeight))}px`;
+  q.style.height = `${Math.min(200, Math.max(36, q.scrollHeight))}px`;
 }
 
 // Clipboard watch (GoldenDict-style header toggle, opt-in only)
+const MAX_CLIPBOARD_CHARS = 4000;
 let clipTimer = null;
-let lastClipText = '';
+let clipBusy = false;
+let lastClipText = null;
 let clipEnabled = localStorage.getItem('hy_clipboard_watch') === '1';
 
 function syncClipboardBtn() {
@@ -141,32 +143,55 @@ function syncClipboardBtn() {
   clipboardToggleBtn.title = clipEnabled ? 'Clipboard Watch: ON' : 'Clipboard Watch: OFF';
 }
 
-async function startClipboardWatch() {
+async function pollClipboardOnce() {
+  if (!clipEnabled || clipBusy) return;
+  clipBusy = true;
+  try {
+    const txt = (await invoke('read_clipboard') || '').trim();
+    if (!txt || txt === lastClipText || txt.length > MAX_CLIPBOARD_CHARS) return;
+    lastClipText = txt;
+    q.value = txt;
+    autoGrowInput();
+    runSearch();
+  } catch (_) {
+  } finally {
+    clipBusy = false;
+  }
+}
+
+async function startClipboardWatch(triggerExistingIfEmpty = false) {
   if (clipTimer) return;
-  try { lastClipText = (await invoke('read_clipboard') || '').trim(); } catch (_) {}
-  clipTimer = setInterval(async () => {
-    try {
-      const txt = (await invoke('read_clipboard') || '').trim();
-      if (!txt || txt === lastClipText || txt.length > 300) return;
-      lastClipText = txt;
-      q.value = txt;
+  try {
+    const current = (await invoke('read_clipboard') || '').trim();
+    if (triggerExistingIfEmpty && current && current.length <= MAX_CLIPBOARD_CHARS && !q.value.trim()) {
+      lastClipText = current;
+      q.value = current;
       autoGrowInput();
       runSearch();
-    } catch (_) {}
-  }, 800);
+    } else {
+      lastClipText = current;
+    }
+  } catch (_) {
+    lastClipText = '';
+  }
+  clipTimer = setInterval(pollClipboardOnce, 500);
 }
 function stopClipboardWatch() {
   if (clipTimer) { clearInterval(clipTimer); clipTimer = null; }
 }
+window.addEventListener('focus', () => { if (clipEnabled) pollClipboardOnce(); });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && clipEnabled) pollClipboardOnce();
+});
 clipboardToggleBtn.addEventListener('click', () => {
   clipEnabled = !clipEnabled;
   localStorage.setItem('hy_clipboard_watch', clipEnabled ? '1' : '0');
   syncClipboardBtn();
-  if (clipEnabled) startClipboardWatch();
+  if (clipEnabled) startClipboardWatch(true);
   else stopClipboardWatch();
 });
 syncClipboardBtn();
-if (clipEnabled) startClipboardWatch();
+if (clipEnabled) startClipboardWatch(false);
 
 // Settings modal + sidebar tabs
 const settingsPaneTitle = document.getElementById('settings-pane-title');
@@ -984,14 +1009,29 @@ async function runSearch() {
   runLookup(query, false);
 }
 
-q.addEventListener('input', () => {
+let isComposing = false;
+q.addEventListener('compositionstart', () => {
+  isComposing = true;
+  if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
+});
+q.addEventListener('compositionend', () => {
+  isComposing = false;
   autoGrowInput();
   if (debounceTimer) clearTimeout(debounceTimer);
   const val = q.value.trim();
   if (!val) { clearResults(''); return; }
   debounceTimer = setTimeout(() => { runSearch(); }, 700);
 });
+q.addEventListener('input', () => {
+  autoGrowInput();
+  if (isComposing) return;
+  if (debounceTimer) clearTimeout(debounceTimer);
+  const val = q.value.trim();
+  if (!val) { clearResults(''); return; }
+  debounceTimer = setTimeout(() => { runSearch(); }, 700);
+});
 q.addEventListener('keydown', (ev) => {
+  if (ev.isComposing || isComposing || ev.keyCode === 229) return;
   if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); runSearch(); }
   else if (ev.key === 'Escape') { q.value = ''; autoGrowInput(); clearResults(''); }
 });
