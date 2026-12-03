@@ -103,7 +103,7 @@ pub fn extract(raw: &str) -> StructuredEntry {
         groups = extract_pg_groups(raw);
     }
 
-    // 3. Fallback to flat `<sn-g>` or `<def>` blocks
+    // 3. Fallback to flat `<sn-g>` blocks
     if groups.is_empty() {
         let senses = extract_sng_senses(raw);
         if !senses.is_empty() {
@@ -112,12 +112,15 @@ pub fn extract(raw: &str) -> StructuredEntry {
         }
     }
 
+    // 4. Class-based semantic dictionaries (New Oxford, New Century, Oxford Phrasal, etc.)
     if groups.is_empty() {
-        let senses = extract_generic_def_senses(raw);
-        if !senses.is_empty() {
-            let pos = first_pos_in(raw);
-            groups.push(PosGroup { pos, senses });
-        }
+        groups = extract_class_based_groups(raw);
+    }
+
+    // 5. Generic HTML block/line extractor (Longman & non-semantic `<font>`/`<div>`/`<br>` MDX)
+    // Skip pure Oxford cross-reference entries (`<xr-gs>` without `<def>`).
+    if groups.is_empty() && !raw.contains("<xr-gs") {
+        groups = extract_generic_html_groups(raw);
     }
 
     let total_senses: usize = groups.iter().map(|g| g.senses.len()).sum();
@@ -141,7 +144,7 @@ fn extract_phonetics(raw: &str) -> Vec<PhoneticItem> {
     let mut out = Vec::new();
     let mut seen = Vec::new();
 
-    // Oxford-style `<pron-g-blk>` with BrE/NAmE + `<phon>` + `snd://`
+    // Keep only the primary headword pronunciations (at most 1 BrE + 1 NAmE, or max 2).
     for blk in extract_balanced_blocks(raw, "pron-g-blk") {
         let label = if blk.contains("BrE") || blk.contains("bre") {
             Some("BrE".to_owned())
@@ -150,10 +153,13 @@ fn extract_phonetics(raw: &str) -> Vec<PhoneticItem> {
         } else {
             None
         };
+        if label.is_some() && out.iter().any(|p: &PhoneticItem| p.label == label) {
+            continue;
+        }
         let sound = extract_sound_href(&blk);
         let mut phons = Vec::new();
-        collect_tag_texts(&blk, "phon", 4, &mut phons);
-        for ipa in phons {
+        collect_tag_texts(&blk, "phon", 2, &mut phons);
+        if let Some(ipa) = phons.into_iter().next() {
             let key = (label.clone(), ipa.clone());
             if !seen.contains(&key) {
                 seen.push(key);
@@ -164,7 +170,7 @@ fn extract_phonetics(raw: &str) -> Vec<PhoneticItem> {
                 });
             }
         }
-        if out.len() >= 12 {
+        if out.len() >= 2 {
             break;
         }
     }
@@ -172,11 +178,11 @@ fn extract_phonetics(raw: &str) -> Vec<PhoneticItem> {
     if out.is_empty() {
         let mut raw_phons = Vec::new();
         for tag in ["phon", "ipa", "pron"] {
-            collect_tag_texts(raw, tag, 12, &mut raw_phons);
+            collect_tag_texts(raw, tag, 2, &mut raw_phons);
         }
-        collect_class_texts(raw, &["phon", "ipa", "pron"], 12, &mut raw_phons);
+        collect_class_texts(raw, &["phon", "ipa", "pron", "YB"], 2, &mut raw_phons);
         dedup_preserve(&mut raw_phons);
-        for ipa in raw_phons {
+        for ipa in raw_phons.into_iter().take(2) {
             out.push(PhoneticItem {
                 label: None,
                 ipa,
@@ -354,32 +360,178 @@ fn extract_sng_senses(scope: &str) -> Vec<StructuredSense> {
     out
 }
 
-fn extract_generic_def_senses(raw: &str) -> Vec<StructuredSense> {
+fn extract_class_based_groups(raw: &str) -> Vec<PosGroup> {
     let mut defs = Vec::new();
-    collect_tag_texts(raw, "def", 100, &mut defs);
-    collect_class_texts(raw, &["definition", "def"], 100, &mut defs);
+    collect_tag_texts(raw, "def", 300, &mut defs);
+    collect_class_texts(raw, &["definition", "def", "odef", "sense", "JS"], 300, &mut defs);
     dedup_preserve(&mut defs);
+    if defs.is_empty() {
+        return Vec::new();
+    }
     let mut ex_texts = Vec::new();
-    collect_tag_texts(raw, "ex", 40, &mut ex_texts);
-    collect_class_texts(raw, &["example", "ex"], 40, &mut ex_texts);
+    collect_tag_texts(raw, "ex", 80, &mut ex_texts);
+    collect_class_texts(raw, &["example", "ex", "brief_ex", "LJ"], 80, &mut ex_texts);
     dedup_preserve(&mut ex_texts);
 
-    defs.into_iter()
+    let pos = first_pos_in(raw);
+    let senses: Vec<StructuredSense> = defs
+        .into_iter()
         .enumerate()
-        .map(|(i, def)| StructuredSense {
-            definition_en: def,
-            definition_zh: None,
-            examples: if i == 0 {
-                ex_texts
-                    .iter()
-                    .cloned()
-                    .map(|en| StructuredExample { en, zh: None })
-                    .collect()
-            } else {
-                Vec::new()
-            },
+        .map(|(i, text)| {
+            let (en, zh) = split_en_zh(&text);
+            StructuredSense {
+                definition_en: en,
+                definition_zh: zh,
+                examples: if i == 0 {
+                    ex_texts
+                        .iter()
+                        .take(6)
+                        .map(|t| {
+                            let (een, ezh) = split_en_zh(t);
+                            StructuredExample { en: een, zh: ezh }
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+            }
         })
-        .collect()
+        .collect();
+
+    vec![PosGroup { pos, senses }]
+}
+
+/// Generic HTML block/line extractor for dictionaries without semantic CSS
+/// classes (e.g. Longman `<font>`/`<div>`/`<br>` layouts).
+fn extract_generic_html_groups(raw: &str) -> Vec<PosGroup> {
+    // Replace block/break tags with newlines so we get logical lines.
+    let mut normalized = raw.to_owned();
+    for sep in [
+        "<br>", "<br/>", "<br />", "<BR>", "<hr>", "<hr/>", "<hr />", "</p>", "</div>", "</li>",
+        "</tr>", "</h1>", "</h2>", "</h3>", "</h4>",
+    ] {
+        normalized = normalized.replace(sep, "\n");
+    }
+    // Strip `<style>` and `<script>` blocks before reading text lines.
+    normalized = remove_tag_blocks(&normalized, "style");
+    normalized = remove_tag_blocks(&normalized, "script");
+
+    let mut groups: Vec<PosGroup> = Vec::new();
+    let mut current_pos: Option<String> = None;
+    let mut current_senses: Vec<StructuredSense> = Vec::new();
+
+    for line in normalized.split('\n') {
+        let text = strip_tags_and_collapse(line);
+        if text.len() < 2 {
+            continue;
+        }
+        if let Some(pos) = detect_pos_header(&text) {
+            if !current_senses.is_empty() {
+                groups.push(PosGroup {
+                    pos: current_pos.take(),
+                    senses: std::mem::take(&mut current_senses),
+                });
+            }
+            current_pos = Some(pos);
+            continue;
+        }
+        // Treat lines that look like example sentences (attach to last sense if available)
+        if !current_senses.is_empty() && looks_like_example(&text) {
+            let (een, ezh) = split_en_zh(&text);
+            if let Some(last) = current_senses.last_mut() {
+                if last.examples.len() < 4 {
+                    last.examples.push(StructuredExample { en: een, zh: ezh });
+                    continue;
+                }
+            }
+        }
+        let (en, zh) = split_en_zh(&text);
+        if en.is_empty() && zh.is_none() {
+            continue;
+        }
+        // Skip pure single-word header echo if no Chinese and very short
+        if current_senses.is_empty() && zh.is_none() && en.split_whitespace().count() <= 2 {
+            continue;
+        }
+        let has_en = !en.is_empty();
+        current_senses.push(StructuredSense {
+            definition_en: if has_en {
+                en
+            } else {
+                zh.clone().unwrap_or_default()
+            },
+            definition_zh: if has_en { zh } else { None },
+            examples: Vec::new(),
+        });
+    }
+
+    if !current_senses.is_empty() {
+        groups.push(PosGroup {
+            pos: current_pos,
+            senses: current_senses,
+        });
+    }
+    groups
+}
+
+fn detect_pos_header(text: &str) -> Option<String> {
+    let lower = text.trim().to_ascii_lowercase();
+    if lower.len() > 28 {
+        return None;
+    }
+    for (pat, label) in [
+        ("noun", "noun"),
+        ("verb", "verb"),
+        ("adjective", "adjective"),
+        ("adverb", "adverb"),
+        ("preposition", "preposition"),
+        ("conjunction", "conjunction"),
+        ("pronoun", "pronoun"),
+        ("n.", "noun"),
+        ("v.", "verb"),
+        ("vt.", "verb"),
+        ("vi.", "verb"),
+        ("adj.", "adjective"),
+        ("adv.", "adverb"),
+        ("prep.", "preposition"),
+    ] {
+        if lower == pat || lower.starts_with(&format!("{pat} ")) {
+            return Some(label.to_owned());
+        }
+    }
+    None
+}
+
+fn looks_like_example(text: &str) -> bool {
+    let t = text.trim();
+    t.starts_with('•')
+        || t.starts_with("▪")
+        || t.starts_with("Example:")
+        || (t.ends_with('.') || t.ends_with('?') || t.ends_with('!'))
+            && t.split_whitespace().count() >= 5
+            && t.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+}
+
+/// Splits a bilingual line into `(english, Some(chinese))` when it contains
+/// both Latin and CJK text, without inventing content.
+fn split_en_zh(text: &str) -> (String, Option<String>) {
+    let first_cjk = text.char_indices().find(|&(_, c)| is_cjk(c)).map(|(i, _)| i);
+    let Some(idx) = first_cjk else {
+        return (text.trim().to_owned(), None);
+    };
+    let en = text[..idx].trim().trim_end_matches(&[';', ':', '-', '—', '·'][..]).trim();
+    let zh = text[idx..].trim();
+    if en.is_empty() {
+        (zh.to_owned(), None)
+    } else if zh.is_empty() {
+        (en.to_owned(), None)
+    } else {
+        (en.to_owned(), Some(zh.to_owned()))
+    }
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0x3000..=0x303F | 0xFF00..=0xFFEF)
 }
 
 fn first_pos_in(html: &str) -> Option<String> {

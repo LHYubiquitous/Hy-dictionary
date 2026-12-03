@@ -1,5 +1,5 @@
 // Structured primary view (Phase 2) + sentence interaction (Phase 3) +
-// sanitized iframe & lossless raw textContent fallback (Phase 1).
+// manual-only AI (Phase 4) + sanitized iframe & lossless raw fallback (Phase 1).
 const { invoke } = window.__TAURI__.core;
 const q = document.getElementById('q');
 const status = document.getElementById('status');
@@ -8,6 +8,8 @@ const sourcesEl = document.getElementById('sources');
 const sourcesSummary = document.getElementById('sources-summary');
 const sentenceBox = document.getElementById('sentence-box');
 const queryMode = document.getElementById('query-mode');
+const defaultViewSelect = document.getElementById('default-view');
+const settingsModal = document.getElementById('settings-modal');
 const trOnline = document.getElementById('tr-online');
 const trProvider = document.getElementById('tr-provider');
 const trEndpoint = document.getElementById('tr-endpoint');
@@ -20,10 +22,33 @@ const aiTask = document.getElementById('ai-task');
 const aiRunBtn = document.getElementById('ai-run');
 const aiResult = document.getElementById('ai-result');
 
-let latest = 0; // request id: older responses are dropped (cancellation)
+let latest = 0;
 let currentLookupQuery = '';
 let currentSentenceContext = '';
+let defaultView = localStorage.getItem('hy_default_view') || 'structured';
+defaultViewSelect.value = defaultView;
 let modules = { phonetics: true, pos: true, definitions: true, examples: true, etymology: true, phrases: true };
+
+// Settings modal open/close
+document.getElementById('settings-open').addEventListener('click', () => {
+  settingsModal.classList.remove('hidden');
+});
+document.getElementById('settings-close').addEventListener('click', () => {
+  settingsModal.classList.add('hidden');
+});
+settingsModal.addEventListener('click', (ev) => {
+  if (ev.target === settingsModal) settingsModal.classList.add('hidden');
+});
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && !settingsModal.classList.contains('hidden')) {
+    settingsModal.classList.add('hidden');
+  }
+});
+defaultViewSelect.addEventListener('change', () => {
+  defaultView = defaultViewSelect.value;
+  localStorage.setItem('hy_default_view', defaultView);
+  if (currentLookupQuery && !currentSentenceContext) runLookup(currentLookupQuery, false);
+});
 
 function resetAiResult() {
   aiResult.replaceChildren();
@@ -73,7 +98,7 @@ function renderSources(list) {
 
     const meta = document.createElement('span');
     meta.className = 'source-meta';
-    const parts = [`${s.entry_count} entries`, s.has_mdd ? `${s.resource_count} resources` : 'no MDD'];
+    const parts = [`${s.entry_count} entries`, s.has_mdd ? `${s.resource_count} res` : 'no MDD'];
     if (s.error) parts.push(`ERROR: ${s.error}`);
     meta.textContent = parts.join(' · ');
 
@@ -107,7 +132,7 @@ function renderSources(list) {
           topN: parsedTop,
         });
         renderSources(updated);
-        if (q.value.trim()) runLookup(q.value.trim(), true);
+        if (currentLookupQuery) runLookup(currentLookupQuery, Boolean(currentSentenceContext));
       } catch (e) {
         status.textContent = `Error: ${e}`;
       }
@@ -137,7 +162,7 @@ function renderSources(list) {
     );
     sourcesEl.append(li);
   }
-  if (list.length === 0) status.textContent = 'No dictionary imported. Click “Import…” and choose an .mdx file.';
+  if (list.length === 0) status.textContent = 'No dictionary imported. Open ⚙ Settings to import an .mdx file.';
 }
 
 function playSound(sourceId, key) {
@@ -153,33 +178,7 @@ function buildStructuredView(s, sourceId) {
   const wrap = document.createElement('div');
   wrap.className = 'structured-body';
 
-  if (s.phonetics && s.phonetics.length) {
-    const pRow = document.createElement('div');
-    pRow.className = 'mod-phonetics';
-    for (const ph of s.phonetics) {
-      const chip = document.createElement('span');
-      chip.className = 'phon-chip';
-      if (ph.label) {
-        const lbl = document.createElement('span');
-        lbl.className = 'phon-label';
-        lbl.textContent = ph.label;
-        chip.append(lbl);
-      }
-      chip.append(document.createTextNode(`/${ph.ipa.replace(/^\/|\/$/g, '')}/`));
-      if (ph.sound) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'sound-btn';
-        btn.textContent = '🔊';
-        btn.title = `Play ${ph.sound}`;
-        btn.addEventListener('click', () => playSound(sourceId, ph.sound));
-        chip.append(btn);
-      }
-      pRow.append(chip);
-    }
-    wrap.append(pRow);
-  }
-
+  // POS groups & senses first
   for (const group of (s.groups || [])) {
     const gEl = document.createElement('div');
     gEl.className = 'pos-group';
@@ -271,6 +270,34 @@ function buildStructuredView(s, sourceId) {
     wrap.append(gEl);
   }
 
+  // Phonetics placed compactly BELOW definitions
+  if (s.phonetics && s.phonetics.length) {
+    const pRow = document.createElement('div');
+    pRow.className = 'mod-phonetics';
+    for (const ph of s.phonetics) {
+      const chip = document.createElement('span');
+      chip.className = 'phon-chip';
+      if (ph.label) {
+        const lbl = document.createElement('span');
+        lbl.className = 'phon-label';
+        lbl.textContent = ph.label;
+        chip.append(lbl);
+      }
+      chip.append(document.createTextNode(`/${ph.ipa.replace(/^\/|\/$/g, '')}/`));
+      if (ph.sound) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'sound-btn';
+        btn.textContent = '🔊';
+        btn.title = `Play ${ph.sound}`;
+        btn.addEventListener('click', () => playSound(sourceId, ph.sound));
+        chip.append(btn);
+      }
+      pRow.append(chip);
+    }
+    wrap.append(pRow);
+  }
+
   if (s.synonyms && s.synonyms.length) {
     const syn = document.createElement('div');
     syn.className = 'meta-block mod-phrases';
@@ -310,31 +337,74 @@ function renderSentencePanel(analysis) {
       tokRow.append(document.createTextNode(tok.text));
       continue;
     }
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = tok.kind === 'phrase' ? 'tok-phrase' : 'tok-word';
-    btn.textContent = tok.text;
-    btn.title = tok.kind === 'phrase' ? `Look up phrase: ${tok.lookup}` : `Look up: ${tok.lookup}`;
-    btn.addEventListener('click', () => {
+    // Use <span> (not <button>) so users can drag-select arbitrary phrases across words!
+    const span = document.createElement('span');
+    span.setAttribute('role', 'button');
+    span.tabIndex = 0;
+    span.className = tok.kind === 'phrase' ? 'tok-phrase' : 'tok-word';
+    span.textContent = tok.text;
+    span.title = tok.kind === 'phrase' ? `Look up phrase: ${tok.lookup}` : `Look up: ${tok.lookup}`;
+    span.addEventListener('click', () => {
+      // If user just finished dragging a multi-word selection, let mouseup handle it
+      const sel = window.getSelection()?.toString().trim() || '';
+      if (sel.length > 0 && sel !== tok.text) return;
       tokRow.querySelectorAll('.tok-active').forEach((el) => el.classList.remove('tok-active'));
-      btn.classList.add('tok-active');
+      span.classList.add('tok-active');
       runLookup(tok.lookup, true);
     });
-    tokRow.append(btn);
+    tokRow.append(span);
   }
   sentenceBox.append(tokRow);
+
+  // Drag-selection action bar for arbitrary phrase lookup & translation
+  const selBar = document.createElement('div');
+  selBar.className = 'sel-lookup hidden';
+  const selLookupBtn = document.createElement('button');
+  selLookupBtn.type = 'button';
+  const selTranslateBtn = document.createElement('button');
+  selTranslateBtn.type = 'button';
+  const selTrOut = document.createElement('div');
+  selTrOut.className = 'sel-tr-out hidden';
+  selBar.append(selLookupBtn, selTranslateBtn, selTrOut);
+  sentenceBox.append(selBar);
+
+  tokRow.addEventListener('mouseup', () => {
+    const sel = window.getSelection()?.toString().replace(/\s+/g, ' ').trim() || '';
+    if (sel.length >= 2 && sel.length <= 120) {
+      selLookupBtn.textContent = `Look up “${sel}”`;
+      selLookupBtn.onclick = () => runLookup(sel, true);
+      selTranslateBtn.textContent = `Translate “${sel}”`;
+      selTrOut.classList.add('hidden');
+      selTrOut.textContent = '';
+      selTranslateBtn.onclick = async () => {
+        selTrOut.textContent = 'Translating phrase…';
+        selTrOut.classList.remove('hidden');
+        try {
+          const sub = await invoke('analyze_sentence', { query: sel, forceSentence: true });
+          const tr = sub.translation;
+          selTrOut.textContent = tr && tr.translation
+            ? `“${sel}” → ${tr.translation}`
+            : (tr?.message || 'Translation unavailable');
+        } catch (e) {
+          selTrOut.textContent = `Error: ${e}`;
+        }
+      };
+      selBar.classList.remove('hidden');
+    } else {
+      selBar.classList.add('hidden');
+    }
+  });
 
   if (analysis.translation) {
     const tr = analysis.translation;
     const trDiv = document.createElement('div');
     trDiv.className = 'sentence-tr';
-    const badge = document.createElement('span');
-    badge.className = 'tr-badge';
-    badge.textContent = `[${tr.provenance} · ${tr.provider} · ${tr.network}]`;
-    const body = document.createElement('span');
+    const mainRow = document.createElement('div');
+    mainRow.className = 'tr-main-row';
+    const body = document.createElement('div');
     body.className = 'tr-text';
     body.textContent = tr.translation ? tr.translation : (tr.message || tr.status);
-    trDiv.append(badge, body);
+    mainRow.append(body);
     if (tr.translation) {
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
@@ -345,28 +415,14 @@ function renderSentencePanel(analysis) {
           setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1200);
         }).catch(() => {});
       });
-      trDiv.append(copyBtn);
+      mainRow.append(copyBtn);
     }
+    const foot = document.createElement('div');
+    foot.className = 'tr-foot';
+    foot.textContent = `${tr.provenance} · ${tr.provider} · ${tr.network}`;
+    trDiv.append(mainRow, foot);
     sentenceBox.append(trDiv);
   }
-
-  const selBar = document.createElement('div');
-  selBar.className = 'sel-lookup hidden';
-  const selBtn = document.createElement('button');
-  selBtn.type = 'button';
-  selBar.append(selBtn);
-  sentenceBox.append(selBar);
-
-  tokRow.addEventListener('mouseup', () => {
-    const sel = window.getSelection()?.toString().trim() || '';
-    if (sel.length >= 2 && sel.length <= 80 && sel.includes(' ')) {
-      selBtn.textContent = `Look up selected: “${sel}”`;
-      selBtn.onclick = () => runLookup(sel, true);
-      selBar.classList.remove('hidden');
-    } else {
-      selBar.classList.add('hidden');
-    }
-  });
 
   sentenceBox.classList.remove('hidden');
 }
@@ -392,13 +448,8 @@ async function runLookup(query, keepSentence = false) {
       const head = document.createElement('div');
       head.className = 'hit-head';
       const h = document.createElement('h2');
-      let title = `${hit.headword} — ${hit.source_name}`;
-      if (hit.match_kind === 'inflection') title += ` [inflection → ${hit.matched_via}]`;
-      else if (hit.match_kind === 'phrase_fallback') title += ` [phrase fallback → ${hit.matched_via}]`;
-      if (hit.redirect === 'followed') title += ` (from ${hit.redirected_from})`;
-      else if (hit.redirect !== 'none') title += ` [redirect: ${hit.redirect}]`;
-      if (hit.structured.status === 'raw_only') title += ' [raw fallback]';
-      h.textContent = title;
+      // Only the headword prominently in the header!
+      h.textContent = hit.headword;
 
       const actions = document.createElement('div');
       actions.className = 'hit-actions';
@@ -409,7 +460,7 @@ async function runLookup(query, keepSentence = false) {
       const frame = document.createElement('iframe');
       frame.className = 'entry-frame';
       frame.sandbox = 'allow-same-origin';
-      frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:4px 0;font-family:-apple-system,system-ui,sans-serif;line-height:1.45;color:CanvasText;background:transparent;}img{max-width:100%;height:auto;}</style></head><body>${hit.rendered_html}</body></html>`;
+      frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:4px 0;font-family:-apple-system,system-ui,sans-serif;line-height:1.45;color:#111;background:#fff;}img{max-width:100%;height:auto;}</style></head><body>${hit.rendered_html}</body></html>`;
       frame.addEventListener('load', () => {
         try {
           const doc = frame.contentDocument;
@@ -473,11 +524,29 @@ async function runLookup(query, keepSentence = false) {
 
       actions.append(bRend, bRaw);
       head.append(h, actions);
+
+      // Subtle footer for source name & match/redirect provenance
+      const foot = document.createElement('div');
+      foot.className = 'hit-foot';
+      const metaParts = [hit.source_name];
+      if (hit.match_kind === 'inflection') metaParts.push(`inflection → ${hit.matched_via}`);
+      else if (hit.match_kind === 'phrase_fallback') metaParts.push(`phrase fallback → ${hit.matched_via}`);
+      if (hit.redirect === 'followed') metaParts.push(`from ${hit.redirected_from}`);
+      else if (hit.redirect !== 'none') metaParts.push(`redirect: ${hit.redirect}`);
+      if (!hasStructured) metaParts.push('raw fallback');
+      foot.textContent = metaParts.join(' · ');
+
       box.append(head);
       if (structView) box.append(structView);
-      box.append(frame, pre);
+      box.append(frame, pre, foot);
       results.append(box);
-      setMode(hasStructured ? 'structured' : 'rendered');
+
+      const initialMode = defaultView === 'raw'
+        ? 'raw'
+        : defaultView === 'rendered'
+          ? 'rendered'
+          : (hasStructured ? 'structured' : 'rendered');
+      setMode(initialMode);
     }
     applyModuleVisibility();
   } catch (e) {
@@ -510,7 +579,7 @@ async function runSearch() {
       resetAiResult();
       aiTask.value = 'sentence';
       aiBar.classList.remove('hidden');
-      status.textContent = 'Click any highlighted phrase or word above (or drag-select a phrase) to look it up.';
+      status.textContent = 'Click any word/phrase above, or drag-select any phrase to look up or translate.';
       return;
     }
   } catch (e) {
@@ -569,14 +638,6 @@ document.getElementById('tr-save').addEventListener('click', async () => {
   }
 });
 
-invoke('list_sources').then(renderSources).catch((e) => { status.textContent = `Error: ${e}`; });
-invoke('get_module_visibility').then((m) => {
-  modules = m;
-  document.querySelectorAll('#modules-bar input[type="checkbox"]').forEach((cb) => {
-    cb.checked = Boolean(modules[cb.dataset.mod]);
-  });
-  applyModuleVisibility();
-}).catch(() => {});
 function renderAiSettings(v) {
   aiBaseUrl.value = v.base_url || '';
   aiModel.value = v.model || '';
@@ -693,6 +754,14 @@ aiRunBtn.addEventListener('click', async () => {
   }
 });
 
+invoke('list_sources').then(renderSources).catch((e) => { status.textContent = `Error: ${e}`; });
+invoke('get_module_visibility').then((m) => {
+  modules = m;
+  document.querySelectorAll('#modules-bar input[type="checkbox"]').forEach((cb) => {
+    cb.checked = Boolean(modules[cb.dataset.mod]);
+  });
+  applyModuleVisibility();
+}).catch(() => {});
 invoke('get_ai_settings').then(renderAiSettings).catch(() => {});
 invoke('get_translation_settings').then((s) => {
   trOnline.checked = Boolean(s.online_enabled);
