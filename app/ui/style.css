@@ -99,15 +99,47 @@ button:hover, select:hover { background: var(--surface-hover); }
 #status { margin: 8px 0; color: var(--muted); font-size: 12.5px; }
 
 #sentence-box {
-  margin: 12px 0 16px; padding: 16px 18px 12px;
+  margin: 12px 0 16px; padding: 12px 16px 10px;
   border: 1px solid var(--border); border-radius: 12px; background: var(--surface);
 }
+.tr-top-bar {
+  display: flex; justify-content: space-between; align-items: center;
+  gap: 8px; margin-bottom: 10px;
+}
+.tr-seg-toggle {
+  display: inline-flex; gap: 2px; padding: 2px;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 7px;
+}
+.tr-seg-btn {
+  height: auto; border: 0; background: transparent;
+  padding: 3px 8px; font-size: 11.5px; border-radius: 5px; color: var(--muted);
+}
+.tr-seg-btn.active { background: var(--accent); color: #fff; font-weight: 600; }
+
+.bi-list { display: flex; flex-direction: column; gap: 6px; }
+.bi-item { display: flex; flex-direction: column; gap: 2px; }
+.bi-item.line-start { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--border); }
+.bi-src {
+  font-size: 14.5px; line-height: 1.5; color: CanvasText;
+  white-space: pre-wrap; user-select: text; -webkit-user-select: text;
+}
+.bi-prefix {
+  color: var(--muted); font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.bi-zh {
+  font-size: 14.5px; line-height: 1.5; font-weight: 500; color: var(--zh-color);
+  padding-left: 8px; border-left: 2px solid var(--border);
+  user-select: text; -webkit-user-select: text;
+}
+
 .sentence-tokens {
-  font-size: 18px; line-height: 1.85; margin-bottom: 10px;
+  font-size: 14.5px; line-height: 1.55; margin-bottom: 8px;
+  white-space: pre-wrap;
   user-select: text; -webkit-user-select: text;
 }
 .tok-word, .tok-phrase {
-  display: inline; cursor: pointer; padding: 2px 4px; border-radius: 5px;
+  display: inline; cursor: pointer; padding: 1px 2px; border-radius: 4px;
   user-select: text; -webkit-user-select: text;
 }
 .tok-word:hover { background: var(--surface-hover); }
@@ -118,11 +150,13 @@ button:hover, select:hover { background: var(--surface-hover); }
 .tok-phrase:hover { background: color-mix(in srgb, var(--accent) 26%, transparent); }
 .tok-active { outline: 2px solid var(--accent); }
 
-.sentence-tr { padding-top: 10px; border-top: 1px solid var(--border); }
-.tr-main-row { display: flex; align-items: flex-start; gap: 10px; }
-.tr-text { flex: 1; font-size: 16px; line-height: 1.55; font-weight: 500; }
+.sentence-tr { padding-top: 8px; border-top: 1px solid var(--border); }
+.tr-text {
+  font-size: 15px; line-height: 1.6; font-weight: 500;
+  white-space: pre-wrap; color: var(--zh-color);
+}
 .tr-foot {
-  margin-top: 6px; text-align: right; font-size: 11px;
+  margin-top: 8px; text-align: right; font-size: 11px;
   color: var(--muted); letter-spacing: 0.02em;
 }
 

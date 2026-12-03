@@ -41,10 +41,23 @@ impl Default for TranslationSettings {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TranslatedSegment {
+    /// Preserved leading indentation / list marker (e.g. `"- "`, `"1. "`, `"• "`).
+    #[serde(default)]
+    pub prefix: String,
+    pub source: String,
+    pub translation: String,
+    /// True when this segment begins a new line/paragraph from the original text.
+    #[serde(default)]
+    pub line_break: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct TranslationResult {
     pub source: String,
     pub translation: String,
+    pub segments: Vec<TranslatedSegment>,
     pub status: &'static str,
     pub provider: &'static str,
     pub provenance: &'static str,
@@ -62,11 +75,12 @@ pub fn translate_sentence(
         return TranslationResult {
             source: text.to_owned(),
             translation: String::new(),
+            segments: Vec::new(),
             status: "invalid_input",
             provider: "none",
             provenance: "translation",
             network: "offline",
-            message: Some("Sentence is empty or exceeds 4 KB limit.".to_owned()),
+            message: Some("Sentence is empty or exceeds 12 KB limit.".to_owned()),
         };
     }
 
@@ -92,12 +106,13 @@ pub fn translate_sentence(
         return TranslationResult {
             source: text.to_owned(),
             translation: String::new(),
+            segments: Vec::new(),
             status: "offline_unavailable",
             provider: "none",
             provenance: "translation",
             network: "offline",
             message: Some(
-                "Offline model not installed; enable online translation in Modules & Translation to translate."
+                "Offline model not installed; enable online translation in Settings → Translation."
                     .to_owned(),
             ),
         };
@@ -111,6 +126,7 @@ pub fn translate_sentence(
             return TranslationResult {
                 source: text.to_owned(),
                 translation: String::new(),
+                segments: Vec::new(),
                 status: "endpoint_not_configured",
                 provider: "online-custom",
                 provenance: "translation",
@@ -172,12 +188,77 @@ fn find_local_argos(app_data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
 
 fn run_local_argos(py: &Path, root: &Path, text: &str) -> Result<TranslationResult, ()> {
     let script = r#"
-import json, sys, types
+import json, re, sys, types
 sys.modules.setdefault("stanza", types.ModuleType("stanza"))
 import argostranslate.translate
-text = sys.stdin.read()
-out = argostranslate.translate.translate(text, "en", "zh")
-print(json.dumps({"translation": out}, ensure_ascii=True))
+
+ABBREVS = {
+    "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "vs.", "etc.",
+    "e.g.", "i.e.", "fig.", "no.", "inc.", "ltd.", "st.", "u.s.", "u.k.",
+    "jan.", "feb.", "mar.", "apr.", "aug.", "sep.", "sept.", "oct.", "nov.", "dec."
+}
+
+def split_sentences(line):
+    # Offline, zero-latency abbreviation-aware sentence splitter.
+    tokens = re.split(r'(\s+)', line.strip())
+    sents = []
+    buf = []
+    for tok in tokens:
+        if not tok:
+            continue
+        buf.append(tok)
+        stripped = tok.strip()
+        if not stripped:
+            continue
+        low = stripped.rstrip('"\'”’)]').lower()
+        if low in ABBREVS:
+            continue
+        # Ignore single-letter initials (e.g. "J. K.") and decimals/filenames ("v1.2", "Node.js")
+        if re.match(r'^[a-z]\.$', low):
+            continue
+        if re.search(r'[.!?。！？]["\'”’)\]]*$', stripped) and not re.search(r'\d\.\d', stripped):
+            sent = "".join(buf).strip()
+            if sent:
+                sents.append(sent)
+            buf = []
+    tail = "".join(buf).strip()
+    if tail:
+        sents.append(tail)
+    return sents if sents else [line.strip()]
+
+list_re = re.compile(r'^(\s*(?:[-*•–—]|\d+[.)]|\([a-zA-Z0-9]+\)|[a-zA-Z][.)])\s+)(.*)$')
+raw = sys.stdin.read().replace("\r\n", "\n").replace("\r", "\n")
+segments = []
+formatted_lines = []
+
+for raw_line in raw.split("\n"):
+    if not raw_line.strip():
+        formatted_lines.append("")
+        continue
+    m = list_re.match(raw_line)
+    if m:
+        prefix, body = m.group(1), m.group(2).strip()
+    else:
+        leading = raw_line[:len(raw_line) - len(raw_line.lstrip(" \t"))]
+        prefix, body = leading, raw_line.strip()
+    if not body:
+        formatted_lines.append(raw_line)
+        continue
+    sents = split_sentences(body)
+    tr_parts = []
+    for idx, sent in enumerate(sents):
+        tr = argostranslate.translate.translate(sent, "en", "zh").strip()
+        segments.append({
+            "prefix": prefix if idx == 0 else "",
+            "source": sent,
+            "translation": tr,
+            "line_break": idx == 0,
+        })
+        tr_parts.append(tr)
+    formatted_lines.append(prefix + "".join(tr_parts))
+
+full_tr = "\n".join(formatted_lines).strip()
+print(json.dumps({"translation": full_tr, "segments": segments}, ensure_ascii=True))
 "#;
     let mut child = Command::new(py)
         .args(["-c", script])
@@ -209,9 +290,14 @@ print(json.dumps({"translation": out}, ensure_ascii=True))
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or(())?;
+    let segments: Vec<TranslatedSegment> = parsed
+        .get("segments")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
     Ok(TranslationResult {
         source: text.to_owned(),
         translation: tr.to_owned(),
+        segments,
         status: "translated",
         provider: "argos-local",
         provenance: "translation",
@@ -248,6 +334,7 @@ fn call_mymemory(text: &str) -> TranslationResult {
                     return TranslationResult {
                         source: text.to_owned(),
                         translation: tr.to_owned(),
+                        segments: Vec::new(),
                         status: "translated",
                         provider: "mymemory",
                         provenance: "translation",
@@ -259,6 +346,7 @@ fn call_mymemory(text: &str) -> TranslationResult {
             TranslationResult {
                 source: text.to_owned(),
                 translation: String::new(),
+                segments: Vec::new(),
                 status: "provider_error",
                 provider: "mymemory",
                 provenance: "translation",
@@ -269,6 +357,7 @@ fn call_mymemory(text: &str) -> TranslationResult {
         _ => TranslationResult {
             source: text.to_owned(),
             translation: String::new(),
+            segments: Vec::new(),
             status: "network_error",
             provider: "mymemory",
             provenance: "translation",
@@ -314,6 +403,7 @@ fn call_libretranslate_endpoint(endpoint: &str, text: &str) -> TranslationResult
                     return TranslationResult {
                         source: text.to_owned(),
                         translation: tr.to_owned(),
+                        segments: Vec::new(),
                         status: "translated",
                         provider: "online-custom",
                         provenance: "translation",
@@ -325,6 +415,7 @@ fn call_libretranslate_endpoint(endpoint: &str, text: &str) -> TranslationResult
             TranslationResult {
                 source: text.to_owned(),
                 translation: String::new(),
+                segments: Vec::new(),
                 status: "provider_error",
                 provider: "online-custom",
                 provenance: "translation",
@@ -335,6 +426,7 @@ fn call_libretranslate_endpoint(endpoint: &str, text: &str) -> TranslationResult
         _ => TranslationResult {
             source: text.to_owned(),
             translation: String::new(),
+            segments: Vec::new(),
             status: "network_error",
             provider: "online-custom",
             provenance: "translation",

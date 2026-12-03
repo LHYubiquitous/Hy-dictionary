@@ -1004,60 +1004,130 @@ function buildStructuredView(s) {
   return wrap;
 }
 
+let trLayout = localStorage.getItem('hy_tr_layout') || 'bilingual';
+
+function appendClickableText(container, text) {
+  const parts = String(text || '').split(/([A-Za-z][A-Za-z0-9'-]*)/g);
+  for (const part of parts) {
+    if (!part) continue;
+    if (/^[A-Za-z][A-Za-z0-9'-]*$/.test(part)) {
+      const span = document.createElement('span');
+      span.setAttribute('role', 'button');
+      span.tabIndex = 0;
+      span.className = 'tok-word';
+      span.textContent = part;
+      span.addEventListener('click', () => {
+        const sel = window.getSelection()?.toString().trim() || '';
+        if (sel.length > 0 && sel !== part) return;
+        sentenceBox.querySelectorAll('.tok-active').forEach((el) => el.classList.remove('tok-active'));
+        span.classList.add('tok-active');
+        showSelectionPreview(part, span.getBoundingClientRect());
+      });
+      container.append(span);
+    } else {
+      container.append(document.createTextNode(part));
+    }
+  }
+}
+
 function renderSentencePanel(analysis) {
   sentenceBox.replaceChildren();
-  const tokRow = document.createElement('div');
-  tokRow.className = 'sentence-tokens';
-  for (const tok of analysis.tokens) {
-    if (tok.kind === 'separator') {
-      tokRow.append(document.createTextNode(tok.text));
-      continue;
-    }
-    const span = document.createElement('span');
-    span.setAttribute('role', 'button');
-    span.tabIndex = 0;
-    // Uniform clean word spans (no automatic blue phrase highlights; click or drag-select any phrase)
-    span.className = 'tok-word';
-    span.textContent = tok.text;
-    span.addEventListener('click', () => {
-      const sel = window.getSelection()?.toString().trim() || '';
-      if (sel.length > 0 && sel !== tok.text) return;
-      tokRow.querySelectorAll('.tok-active').forEach((el) => el.classList.remove('tok-active'));
-      span.classList.add('tok-active');
-      showSelectionPreview(tok.lookup, span.getBoundingClientRect());
-    });
-    tokRow.append(span);
-  }
-  sentenceBox.append(tokRow);
+  const tr = analysis.translation;
+  const hasSegments = Boolean(tr && tr.translation && Array.isArray(tr.segments) && tr.segments.length > 0);
+  const useBilingual = hasSegments && trLayout === 'bilingual';
 
-  if (analysis.translation) {
-    const tr = analysis.translation;
-    const trDiv = document.createElement('div');
-    trDiv.className = 'sentence-tr';
-    const mainRow = document.createElement('div');
-    mainRow.className = 'tr-main-row';
-    const body = document.createElement('div');
-    body.className = 'tr-text';
-    body.textContent = tr.translation ? tr.translation : (tr.message || tr.status);
-    mainRow.append(body);
-    if (tr.translation) {
-      const copyBtn = document.createElement('button');
-      copyBtn.type = 'button';
-      copyBtn.className = 'btn-sm';
-      copyBtn.textContent = 'Copy';
-      copyBtn.addEventListener('click', () => {
-        navigator.clipboard?.writeText(tr.translation).then(() => {
-          copyBtn.textContent = 'Copied';
-          setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1200);
-        }).catch(() => {});
-      });
-      mainRow.append(copyBtn);
+  // Top action strip (layout switch + Copy)
+  if (tr && tr.translation) {
+    const bar = document.createElement('div');
+    bar.className = 'tr-top-bar';
+
+    if (hasSegments) {
+      const segToggle = document.createElement('div');
+      segToggle.className = 'tr-seg-toggle';
+      const mkBtn = (mode, label) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `tr-seg-btn${trLayout === mode ? ' active' : ''}`;
+        b.textContent = label;
+        b.addEventListener('click', () => {
+          if (trLayout === mode) return;
+          trLayout = mode;
+          localStorage.setItem('hy_tr_layout', trLayout);
+          renderSentencePanel(analysis);
+        });
+        return b;
+      };
+      segToggle.append(mkBtn('bilingual', 'Bilingual'), mkBtn('merged', 'Merged'));
+      bar.append(segToggle);
+    } else {
+      bar.append(document.createElement('span'));
     }
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'btn-sm';
+    copyBtn.textContent = 'Copy';
+    copyBtn.addEventListener('click', () => {
+      navigator.clipboard?.writeText(tr.translation).then(() => {
+        copyBtn.textContent = 'Copied';
+        setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1200);
+      }).catch(() => {});
+    });
+    bar.append(copyBtn);
+    sentenceBox.append(bar);
+  }
+
+  if (useBilingual) {
+    const biList = document.createElement('div');
+    biList.className = 'bi-list';
+    tr.segments.forEach((seg, idx) => {
+      const item = document.createElement('div');
+      item.className = `bi-item${seg.line_break && idx > 0 ? ' line-start' : ''}`;
+      const srcLine = document.createElement('div');
+      srcLine.className = 'bi-src';
+      if (seg.prefix) {
+        const pre = document.createElement('span');
+        pre.className = 'bi-prefix';
+        pre.textContent = seg.prefix;
+        srcLine.append(pre);
+      }
+      appendClickableText(srcLine, seg.source);
+      const zhLine = document.createElement('div');
+      zhLine.className = 'bi-zh';
+      zhLine.textContent = seg.translation;
+      item.append(srcLine, zhLine);
+      biList.append(item);
+    });
+    sentenceBox.append(biList);
+  } else {
+    const tokRow = document.createElement('div');
+    tokRow.className = 'sentence-tokens';
+    if (tr?.source) {
+      appendClickableText(tokRow, tr.source);
+    } else {
+      for (const tok of analysis.tokens) {
+        if (tok.kind === 'separator') tokRow.append(document.createTextNode(tok.text));
+        else appendClickableText(tokRow, tok.text);
+      }
+    }
+    sentenceBox.append(tokRow);
+
+    if (tr) {
+      const trDiv = document.createElement('div');
+      trDiv.className = 'sentence-tr';
+      const body = document.createElement('div');
+      body.className = 'tr-text';
+      body.textContent = tr.translation ? tr.translation : (tr.message || tr.status);
+      trDiv.append(body);
+      sentenceBox.append(trDiv);
+    }
+  }
+
+  if (tr) {
     const foot = document.createElement('div');
     foot.className = 'tr-foot';
     foot.textContent = `${tr.provenance} · ${tr.provider} · ${tr.network}`;
-    trDiv.append(mainRow, foot);
-    sentenceBox.append(trDiv);
+    sentenceBox.append(foot);
   }
   sentenceBox.classList.remove('hidden');
 }
