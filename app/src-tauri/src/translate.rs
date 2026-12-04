@@ -352,6 +352,56 @@ pub fn offline_model_status(app_data_dir: &Path) -> OfflineModelStatus {
     }
 }
 
+fn find_compatible_python() -> Result<&'static str, String> {
+    let candidates = [
+        "/opt/homebrew/bin/python3.12",
+        "/opt/homebrew/bin/python3.11",
+        "/opt/homebrew/bin/python3.10",
+        "/usr/local/bin/python3.12",
+        "/usr/local/bin/python3.11",
+        "/usr/local/bin/python3.10",
+        "/Library/Frameworks/Python.framework/Versions/3.12/bin/python3",
+        "/Library/Frameworks/Python.framework/Versions/3.11/bin/python3",
+        "/Library/Frameworks/Python.framework/Versions/3.10/bin/python3",
+        "python3.12",
+        "python3.11",
+        "python3.10",
+        "python3",
+    ];
+    let mut found_unsupported: Option<String> = None;
+    for bin in candidates {
+        let Ok(out) = Command::new(bin)
+            .args(["-c", "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')"])
+            .output()
+        else {
+            continue;
+        };
+        if !out.status.success() {
+            continue;
+        }
+        let ver = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if let Some((maj, min)) = ver.split_once('.') {
+            if let (Ok(3), Ok(m)) = (maj.parse::<u32>(), min.parse::<u32>()) {
+                if (10..=12).contains(&m) {
+                    return Ok(bin);
+                }
+                if found_unsupported.is_none() {
+                    found_unsupported = Some(ver);
+                }
+            }
+        }
+    }
+    match found_unsupported {
+        Some(v) => Err(format!(
+            "Argos offline package requires Python 3.10–3.12 (found Python {v}). Install via `brew install python@3.12`, or use Local Ollama / Online Fallback."
+        )),
+        None => Err(
+            "Python 3.10–3.12 not found. Install via `brew install python@3.12`, or use Local Ollama / Online Fallback."
+                .to_owned(),
+        ),
+    }
+}
+
 pub fn install_offline_model<F>(
     app_data_dir: &Path,
     mut on_progress: F,
@@ -359,7 +409,8 @@ pub fn install_offline_model<F>(
 where
     F: FnMut(&str),
 {
-    std::fs::create_dir_all(app_data_dir).map_err(|e| format!("Failed to create app data dir: {e}"))?;
+    std::fs::create_dir_all(app_data_dir)
+        .map_err(|e| format!("Failed to create app data dir: {e}"))?;
     let target_venv = app_data_dir.join("argos-venv");
     let target_pkgs = app_data_dir.join("argos-packages");
 
@@ -370,7 +421,11 @@ where
             let _ = std::fs::remove_dir_all(&target_pkgs);
             let _ = std::fs::remove_dir_all(&target_venv);
             let st1 = Command::new("cp")
-                .args(["-R", &dev_root.join("argos-packages").to_string_lossy(), &target_pkgs.to_string_lossy()])
+                .args([
+                    "-R",
+                    &dev_root.join("argos-packages").to_string_lossy(),
+                    &target_pkgs.to_string_lossy(),
+                ])
                 .status()
                 .map_err(|e| format!("Copy failed: {e}"))?;
             if !st1.success() {
@@ -378,7 +433,11 @@ where
             }
             on_progress("Copying lightweight Python runtime into App Data…");
             let st2 = Command::new("cp")
-                .args(["-R", &dev_root.join("argos-venv").to_string_lossy(), &target_venv.to_string_lossy()])
+                .args([
+                    "-R",
+                    &dev_root.join("argos-venv").to_string_lossy(),
+                    &target_venv.to_string_lossy(),
+                ])
                 .status()
                 .map_err(|e| format!("Copy failed: {e}"))?;
             if !st2.success() {
@@ -389,58 +448,68 @@ where
         }
     }
 
-    // Fresh download path for standalone machines
-    let python = [
-        "/opt/homebrew/bin/python3.12",
-        "/opt/homebrew/bin/python3.11",
-        "/usr/local/bin/python3.12",
-        "python3.12",
-        "python3.11",
-        "python3",
-    ]
-    .iter()
-    .find(|p| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success()))
-    .copied()
-    .ok_or_else(|| "Python 3 not found. Install Python 3.11/3.12 first.".to_owned())?;
+    // Fresh download path for standalone machines (strict Python 3.10–3.12 + prebuilt wheels)
+    let python = find_compatible_python()?;
 
-    if !target_venv.join("bin/python").is_file() {
-        on_progress("Creating offline runtime environment…");
-        let st = Command::new(python)
-            .args(["-m", "venv", &target_venv.to_string_lossy()])
-            .status()
-            .map_err(|e| format!("Failed to create venv: {e}"))?;
-        if !st.success() {
-            return Err("Failed to create Python venv.".to_owned());
-        }
+    let _ = std::fs::remove_dir_all(&target_venv);
+    on_progress("Creating Python 3.10–3.12 offline runtime…");
+    let venv_out = Command::new(python)
+        .args(["-m", "venv", &target_venv.to_string_lossy()])
+        .output()
+        .map_err(|e| format!("Failed to create venv: {e}"))?;
+    if !venv_out.status.success() {
+        let _ = std::fs::remove_dir_all(&target_venv);
+        let err = String::from_utf8_lossy(&venv_out.stderr).trim().to_owned();
+        return Err(format!("Failed to create Python venv: {err}"));
     }
 
     let pip = target_venv.join("bin/pip");
-    on_progress("Installing lightweight translation runtime (ctranslate2 + argostranslate)…");
-    let st_deps = Command::new(&pip)
+    on_progress("Installing pinned runtime (ctranslate2, sentencepiece, sacremoses)…");
+    let deps_out = Command::new(&pip)
         .args([
             "install",
             "--quiet",
-            "ctranslate2",
-            "sentencepiece",
-            "sacremoses",
+            "--disable-pip-version-check",
+            "--prefer-binary",
+            "ctranslate2>=4.0,<5",
+            "sentencepiece>=0.2,<0.3",
+            "sacremoses>=0.1,<0.2",
         ])
-        .status()
+        .output()
         .map_err(|e| format!("pip install failed: {e}"))?;
-    if !st_deps.success() {
-        return Err("Failed to install Python translation dependencies.".to_owned());
+    if !deps_out.status.success() {
+        let _ = std::fs::remove_dir_all(&target_venv);
+        let err = String::from_utf8_lossy(&deps_out.stderr).trim().to_owned();
+        return Err(format!(
+            "Failed to install Python dependencies: {}",
+            err.lines().last().unwrap_or("pip error")
+        ));
     }
-    let st_argos = Command::new(&pip)
-        .args(["install", "--quiet", "--no-deps", "argostranslate"])
-        .status()
+
+    on_progress("Installing argostranslate (lightweight, no torch/stanza)…");
+    let argos_out = Command::new(&pip)
+        .args([
+            "install",
+            "--quiet",
+            "--disable-pip-version-check",
+            "--no-deps",
+            "argostranslate>=1.9,<2",
+        ])
+        .output()
         .map_err(|e| format!("pip install argostranslate failed: {e}"))?;
-    if !st_argos.success() {
-        return Err("Failed to install argostranslate.".to_owned());
+    if !argos_out.status.success() {
+        let _ = std::fs::remove_dir_all(&target_venv);
+        let err = String::from_utf8_lossy(&argos_out.stderr).trim().to_owned();
+        return Err(format!(
+            "Failed to install argostranslate: {}",
+            err.lines().last().unwrap_or("pip error")
+        ));
     }
 
     on_progress("Downloading Argos EN → ZH model (~67 MB)…");
     let model_file = app_data_dir.join("translate-en_zh-1_9.argosmodel");
     let model_url = "https://data.argosopentech.com/argospm/v1/translate-en_zh-1_9.argosmodel";
-    let st_dl = Command::new("curl")
+    let dl_out = Command::new("curl")
         .args([
             "-fSL",
             "-C",
@@ -451,30 +520,36 @@ where
             &model_file.to_string_lossy(),
             model_url,
         ])
-        .status()
+        .output()
         .map_err(|e| format!("Download failed: {e}"))?;
-    if !st_dl.success() {
-        return Err("Failed to download Argos EN → ZH model.".to_owned());
+    if !dl_out.status.success() {
+        return Err("Failed to download Argos EN → ZH model (check network and retry; download resumes automatically).".to_owned());
     }
 
-    on_progress("Unpacking offline model…");
+    on_progress("Unpacking & verifying offline model…");
     std::fs::create_dir_all(&target_pkgs).map_err(|e| e.to_string())?;
     let venv_py = target_venv.join("bin/python");
-    let st_inst = Command::new(&venv_py)
+    let inst_out = Command::new(&venv_py)
         .args([
             "-c",
-            "import sys, types; sys.modules.setdefault('stanza', types.ModuleType('stanza')); import argostranslate.package as p; p.install_from_path(sys.argv[1])",
+            "import sys, types; sys.modules.setdefault('stanza', types.ModuleType('stanza')); import argostranslate.package as p, argostranslate.translate as t; p.install_from_path(sys.argv[1]); assert t.translate('hello', 'en', 'zh')",
             &model_file.to_string_lossy(),
         ])
         .env("ARGOS_PACKAGES_DIR", &target_pkgs)
-        .status()
+        .env("ARGOS_STANZA_AVAILABLE", "0")
+        .env("ARGOS_DEVICE_TYPE", "cpu")
+        .output()
         .map_err(|e| format!("Install model failed: {e}"))?;
     let _ = std::fs::remove_file(&model_file);
-    if !st_inst.success() {
-        return Err("Failed to unpack Argos EN → ZH model.".to_owned());
+    if !inst_out.status.success() {
+        let err = String::from_utf8_lossy(&inst_out.stderr).trim().to_owned();
+        return Err(format!(
+            "Failed to verify Argos model: {}",
+            err.lines().last().unwrap_or("unpack error")
+        ));
     }
 
-    on_progress("Offline model installed ✓");
+    on_progress("Offline model installed & verified ✓");
     Ok(offline_model_status(app_data_dir))
 }
 
