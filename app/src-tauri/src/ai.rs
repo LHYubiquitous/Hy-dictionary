@@ -1,10 +1,10 @@
 //! Phase 4 manual-only AI supplement module (D-03 / PRD §8).
-//! Supports multiple OpenAI-compatible provider profiles, macOS Keychain
-//! per-profile API keys, automatic `/models` fetching, and multi-task prompts.
+//! Supports multiple OpenAI-compatible provider profiles, cross-platform OS
+//! credential storage for per-profile API keys, automatic `/models` fetching,
+//! and multi-task prompts.
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::process::Command;
 
 const KEYCHAIN_SERVICE: &str = "dev.hy.dictionary.ai";
 
@@ -145,11 +145,8 @@ pub fn load_config(path: &Path) -> AiConfig {
 }
 
 pub fn save_config(path: &Path, cfg: &AiConfig) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
     let text = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    std::fs::write(path, text).map_err(|e| e.to_string())
+    crate::platform::atomic_write(path, text.as_bytes())
 }
 
 pub fn config_view(cfg: &AiConfig) -> AiConfigView {
@@ -176,87 +173,18 @@ fn keychain_account(profile_id: &str) -> String {
 }
 
 pub fn save_api_key(profile_id: &str, api_key: &str) -> Result<(), String> {
-    let trimmed = api_key.trim();
-    if trimmed.is_empty() {
-        return Err("API key cannot be empty".to_owned());
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let acct = keychain_account(profile_id);
-        let status = Command::new("security")
-            .args([
-                "add-generic-password",
-                "-U",
-                "-s",
-                KEYCHAIN_SERVICE,
-                "-a",
-                &acct,
-                "-w",
-                trimmed,
-            ])
-            .status()
-            .map_err(|e| format!("Keychain error: {e}"))?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err("Failed to save API key to macOS Keychain".to_owned())
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (profile_id, trimmed);
-        Err("Keychain storage is currently implemented for macOS only".to_owned())
-    }
+    let acct = keychain_account(profile_id);
+    crate::secrets::save_secret(KEYCHAIN_SERVICE, &acct, api_key)
 }
 
 pub fn clear_api_key(profile_id: &str) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        let acct = keychain_account(profile_id);
-        let _ = Command::new("security")
-            .args([
-                "delete-generic-password",
-                "-s",
-                KEYCHAIN_SERVICE,
-                "-a",
-                &acct,
-            ])
-            .status();
-        Ok(())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = profile_id;
-        Ok(())
-    }
+    let acct = keychain_account(profile_id);
+    crate::secrets::clear_secret(KEYCHAIN_SERVICE, &acct)
 }
 
 pub fn read_api_key(profile_id: &str) -> Option<String> {
-    #[cfg(target_os = "macos")]
-    {
-        let acct = keychain_account(profile_id);
-        let out = Command::new("security")
-            .args([
-                "find-generic-password",
-                "-s",
-                KEYCHAIN_SERVICE,
-                "-a",
-                &acct,
-                "-w",
-            ])
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        let key = String::from_utf8(out.stdout).ok()?.trim().to_owned();
-        (!key.is_empty()).then_some(key)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = profile_id;
-        None
-    }
+    let acct = keychain_account(profile_id);
+    crate::secrets::read_secret(KEYCHAIN_SERVICE, &acct)
 }
 
 fn is_local_endpoint(url: &str) -> bool {
@@ -296,7 +224,7 @@ pub fn fetch_models(profile: &AiProfile) -> Result<Vec<String>, String> {
     let mut last_err = String::new();
     let mut body: Option<Vec<u8>> = None;
     for url in &urls {
-        let mut cmd = Command::new("curl");
+        let mut cmd = crate::platform::curl_command();
         cmd.args(["-fsS", "--max-time", &timeout]);
         if local {
             cmd.args(["--noproxy", "*"]);
@@ -602,7 +530,10 @@ where
     if key.is_none() && !is_local_endpoint(base) {
         return fail(
             "not_configured",
-            "No API key saved in macOS Keychain for this profile.".to_owned(),
+            format!(
+                "No API key saved in {} for this profile.",
+                crate::secrets::storage_label()
+            ),
         );
     }
 
@@ -657,7 +588,7 @@ where
         last_non_sse.clear();
         last_code = 0;
 
-        let mut cmd = Command::new("curl");
+        let mut cmd = crate::platform::curl_command();
         cmd.args([
             "-N",
             "-sS",

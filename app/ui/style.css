@@ -1,6 +1,6 @@
 :root {
   color-scheme: light dark;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "Inter", "Ubuntu", "Cantarell", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "WenQuanYi Micro Hei", system-ui, sans-serif;
   --bg: Canvas;
   --surface: color-mix(in srgb, CanvasText 3.5%, Canvas);
   --surface-hover: color-mix(in srgb, CanvasText 7%, Canvas);
@@ -8,6 +8,8 @@
   --muted: color-mix(in srgb, CanvasText 54%, Canvas);
   --accent: #3b82f6;
   --accent-soft: color-mix(in srgb, #3b82f6 15%, transparent);
+  --pos-bg: var(--accent-soft);
+  --pos-fg: var(--accent);
   --brand-top: #7E1322;
   --brand-bottom: #4D0913;
   --brand-fg: #FFFFFF;
@@ -80,6 +82,7 @@ button, select {
   border: 1px solid var(--border); border-radius: 8px;
   background: var(--surface); color: CanvasText; cursor: pointer;
 }
+option { background: var(--bg); color: CanvasText; }
 button:hover, select:hover { background: var(--surface-hover); }
 .btn-primary { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
 .btn-primary:hover { filter: brightness(1.08); background: var(--accent); }
@@ -237,7 +240,7 @@ button:hover, select:hover { background: var(--surface-hover); }
   display: inline-flex; align-items: center; gap: 5px;
   padding: 2px 9px; border-radius: 999px; font-size: 12.5px;
   background: var(--bg); border: 1px solid var(--border);
-  font-family: ui-monospace, SFMono-Regular, monospace; color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, "Liberation Mono", "DejaVu Sans Mono", monospace; color: var(--muted);
 }
 .phon-label { font-family: inherit; font-size: 11px; font-weight: 600; }
 
@@ -246,7 +249,7 @@ button:hover, select:hover { background: var(--surface-hover); }
 .entry-frame { width: 100%; border: 0; min-height: 80px; display: block; border-radius: 6px; background: #fff; }
 .hit pre {
   white-space: pre-wrap; word-break: break-word; margin: 0;
-  font: 12px ui-monospace, SFMono-Regular, monospace;
+  font: 12px ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, "Liberation Mono", "DejaVu Sans Mono", monospace;
   max-height: 60vh; overflow: auto; padding: 10px;
   background: var(--bg); border-radius: 8px; border: 1px solid var(--border);
 }
@@ -485,7 +488,7 @@ button:hover, select:hover { background: var(--surface-hover); }
 .vp-r-head { font-size: 12.5px; font-weight: 700; margin-bottom: 3px; }
 .vp-r-head em { font-weight: 400; color: var(--muted); font-size: 11px; }
 .vp-r-body { color: var(--muted); font-size: 10.5px; }
-.vp-raw { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; color: var(--muted); }
+.vp-raw { font-family: ui-monospace, SFMono-Regular, Menlo, "Cascadia Mono", Consolas, "DejaVu Sans Mono", monospace; font-size: 10px; color: var(--muted); }
 .view-card-meta { display: flex; flex-direction: column; gap: 1px; }
 .view-card-title { font-size: 13px; font-weight: 600; }
 .view-card-desc { font-size: 11px; color: var(--muted); }

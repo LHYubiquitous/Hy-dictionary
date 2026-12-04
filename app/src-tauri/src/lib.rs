@@ -12,7 +12,10 @@ use tauri::http::{Response, StatusCode};
 use tauri::{Emitter, Manager};
 
 mod ai;
+mod clipboard;
 mod history;
+mod platform;
+mod secrets;
 mod translate;
 use ai::{AiConfig, AiConfigView, AiProfile, AiSupplementResponse};
 use history::HistoryStore;
@@ -335,10 +338,7 @@ fn set_translation_settings(
 ) -> Result<TranslationSettings, String> {
     let mut inner = lock(&state)?;
     let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
-    if let Some(dir) = inner.settings_path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&inner.settings_path, text).map_err(|e| e.to_string())?;
+    platform::atomic_write(&inner.settings_path, text.as_bytes())?;
     inner.translation = settings;
     inner.tr_cache.clear();
     Ok(inner.translation.clone())
@@ -652,22 +652,32 @@ fn remove_offline_model(state: tauri::State<AppState>) -> Result<OfflineModelSta
     Ok(status)
 }
 
-/// Reads plain text from macOS clipboard. Only called when user explicitly enables
+#[derive(Serialize)]
+struct PlatformInfo {
+    os: &'static str,
+    secret_storage: &'static str,
+}
+
+#[tauri::command]
+fn get_platform_info() -> PlatformInfo {
+    PlatformInfo {
+        os: platform::os_name(),
+        secret_storage: secrets::storage_label(),
+    }
+}
+
+/// Reads plain text from the system clipboard. Only called when user explicitly enables
 /// Clipboard Watch (PRD §9.2).
 #[tauri::command]
 fn read_clipboard() -> Result<String, String> {
-    #[cfg(target_os = "macos")]
-    {
-        let out = std::process::Command::new("pbpaste")
-            .env("LANG", "en_US.UTF-8")
-            .output()
-            .map_err(|e| e.to_string())?;
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Ok(String::new())
-    }
+    clipboard::read_text()
+}
+
+/// Writes plain text to the system clipboard (reliable fallback for Copy buttons
+/// across WKWebView, WebView2, and WebKitGTK).
+#[tauri::command]
+fn write_clipboard(text: String) -> Result<(), String> {
+    clipboard::write_text(&text)
 }
 
 #[tauri::command]
@@ -789,6 +799,7 @@ fn serve_resource(state: &AppState, path: &str) -> Response<Vec<u8>> {
         Response::builder()
             .status(status)
             .header("Content-Type", mime)
+            .header("Access-Control-Allow-Origin", "*")
             .body(body)
             .unwrap_or_else(|_| Response::new(Vec::new()))
     };
@@ -850,7 +861,9 @@ pub fn run() {
             clear_ai_profile_key,
             fetch_ai_models,
             run_ai_supplement,
+            get_platform_info,
             read_clipboard,
+            write_clipboard,
             get_history,
             record_history,
             set_history_limit,

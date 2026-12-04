@@ -125,7 +125,11 @@ impl ResourceStore {
 
     fn read_loose(&self, rel: &str) -> Option<Vec<u8>> {
         let base = self.base_dir.as_ref()?;
-        let candidate = base.join(rel).canonicalize().ok()?;
+        let joined = rel
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .fold(base.to_path_buf(), |acc, part| acc.join(part));
+        let candidate = joined.canonicalize().ok()?;
         if !candidate.starts_with(base) || !candidate.is_file() {
             return None;
         }
@@ -270,7 +274,6 @@ mod tests {
         let path = std::env::temp_dir().join(format!("hy-res-{}.mdd", std::process::id()));
         std::fs::write(&path, bytes).unwrap();
         let store = ResourceStore::open(&path).unwrap();
-        std::fs::remove_file(path).unwrap();
 
         let css = store.get("style.css").unwrap();
         assert_eq!(css.mime, "text/css");
@@ -281,5 +284,26 @@ mod tests {
         assert!(store.get("bad.png").is_none());
         assert!(store.get("icon.svg").is_none());
         assert!(store.get("../style.css").is_none());
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn reads_nested_loose_companion_files_and_blocks_escape() {
+        let dir = std::env::temp_dir().join(format!("hy-res-loose-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub").join("css")).unwrap();
+        std::fs::write(dir.join("secret.css"), b"body{color:red}").unwrap();
+        let mdx = dir.join("sub").join("dict.mdx");
+        std::fs::write(&mdx, b"").unwrap();
+        std::fs::write(dir.join("sub").join("css").join("theme.css"), b"a{color:blue}").unwrap();
+
+        let store = ResourceStore::open_for_source(&mdx, None);
+        let css = store.get("css/theme.css").unwrap();
+        assert_eq!(css.mime, "text/css");
+        assert!(String::from_utf8(css.bytes).unwrap().contains("color:blue"));
+        assert!(store.get("../secret.css").is_none());
+        drop(store);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

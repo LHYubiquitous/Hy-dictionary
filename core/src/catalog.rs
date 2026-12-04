@@ -139,7 +139,29 @@ fn find_pair(mdx: &Path) -> Option<PathBuf> {
         return Some(direct);
     }
     let upper = mdx.with_extension("MDD");
-    upper.is_file().then_some(upper)
+    if upper.is_file() {
+        return Some(upper);
+    }
+    // Case-insensitive fallback for case-sensitive Linux filesystems (e.g. `.Mdd` or case mismatch in stem).
+    let stem = mdx.file_stem()?.to_string_lossy();
+    let parent = mdx.parent()?;
+    for entry in std::fs::read_dir(parent).ok()?.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let ext_ok = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("mdd"));
+        let stem_ok = p
+            .file_stem()
+            .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(&stem));
+        if ext_ok && stem_ok {
+            return Some(p);
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,7 +224,7 @@ impl Catalog {
         }
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+        crate::replace_file(&tmp, path).map_err(|e| e.to_string())
     }
 
     pub fn add(&mut self, mut source: Source) -> Result<u32, ImportError> {
@@ -304,6 +326,13 @@ mod tests {
         write_mdx(&d.join("solo.mdx"));
         let s = inspect(&d.join("solo.mdx")).unwrap();
         assert!(s.mdd.is_none() && s.resource_count.is_none());
+
+        // Case-insensitive MDD pairing (important on case-sensitive Linux filesystems).
+        write_mdx(&d.join("MixedCase.mdx"));
+        write_mdd(&d.join("mixedcase.Mdd"));
+        let mixed = inspect(&d.join("MixedCase.mdx")).unwrap();
+        assert!(mixed.mdd.is_some());
+        assert_eq!(mixed.resource_count, Some(1));
 
         assert_eq!(inspect(&d.join("none.mdx")), Err(ImportError::NotFound));
         assert_eq!(inspect(&d), Err(ImportError::NotAFile));

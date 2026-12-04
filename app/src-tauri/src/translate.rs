@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 const MAX_TEXT_BYTES: usize = 12288;
 const TR_KEYCHAIN_SERVICE: &str = "dev.hy.dictionary.translate";
@@ -52,81 +52,36 @@ impl Default for TranslationSettings {
 }
 
 pub fn save_deepl_key(api_key: &str) -> Result<(), String> {
-    let trimmed = api_key.trim();
-    if trimmed.is_empty() {
-        return Err("DeepL API key cannot be empty".to_owned());
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let status = Command::new("security")
-            .args([
-                "add-generic-password",
-                "-U",
-                "-s",
-                TR_KEYCHAIN_SERVICE,
-                "-a",
-                DEEPL_KEYCHAIN_ACCOUNT,
-                "-w",
-                trimmed,
-            ])
-            .status()
-            .map_err(|e| format!("Keychain error: {e}"))?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err("Failed to save DeepL key to macOS Keychain".to_owned())
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = trimmed;
-        Err("Keychain storage is currently implemented for macOS only".to_owned())
-    }
+    crate::secrets::save_secret(TR_KEYCHAIN_SERVICE, DEEPL_KEYCHAIN_ACCOUNT, api_key)
 }
 
 pub fn clear_deepl_key() -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = Command::new("security")
-            .args([
-                "delete-generic-password",
-                "-s",
-                TR_KEYCHAIN_SERVICE,
-                "-a",
-                DEEPL_KEYCHAIN_ACCOUNT,
-            ])
-            .status();
-        Ok(())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Ok(())
-    }
+    crate::secrets::clear_secret(TR_KEYCHAIN_SERVICE, DEEPL_KEYCHAIN_ACCOUNT)
 }
 
 pub fn read_deepl_key() -> Option<String> {
-    #[cfg(target_os = "macos")]
+    crate::secrets::read_secret(TR_KEYCHAIN_SERVICE, DEEPL_KEYCHAIN_ACCOUNT)
+}
+
+fn venv_python(venv_dir: &Path) -> PathBuf {
+    #[cfg(target_os = "windows")]
     {
-        let out = Command::new("security")
-            .args([
-                "find-generic-password",
-                "-s",
-                TR_KEYCHAIN_SERVICE,
-                "-a",
-                DEEPL_KEYCHAIN_ACCOUNT,
-                "-w",
-            ])
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        let key = String::from_utf8(out.stdout).ok()?.trim().to_owned();
-        (!key.is_empty()).then_some(key)
+        venv_dir.join("Scripts").join("python.exe")
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_os = "windows"))]
     {
-        None
+        venv_dir.join("bin").join("python")
+    }
+}
+
+fn venv_pip(venv_dir: &Path) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        venv_dir.join("Scripts").join("pip.exe")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        venv_dir.join("bin").join("pip")
     }
 }
 
@@ -330,7 +285,7 @@ fn has_argos_package(root: &Path) -> bool {
 }
 
 pub fn offline_model_status(app_data_dir: &Path) -> OfflineModelStatus {
-    let app_py = app_data_dir.join("argos-venv/bin/python");
+    let app_py = venv_python(&app_data_dir.join("argos-venv"));
     if app_py.is_file() && has_argos_package(app_data_dir) {
         return OfflineModelStatus {
             state: "installed_appdata",
@@ -352,28 +307,106 @@ pub fn offline_model_status(app_data_dir: &Path) -> OfflineModelStatus {
     }
 }
 
-fn find_compatible_python() -> Result<&'static str, String> {
-    let candidates = [
-        "/opt/homebrew/bin/python3.12",
-        "/opt/homebrew/bin/python3.11",
-        "/opt/homebrew/bin/python3.10",
-        "/usr/local/bin/python3.12",
-        "/usr/local/bin/python3.11",
-        "/usr/local/bin/python3.10",
-        "/Library/Frameworks/Python.framework/Versions/3.12/bin/python3",
-        "/Library/Frameworks/Python.framework/Versions/3.11/bin/python3",
-        "/Library/Frameworks/Python.framework/Versions/3.10/bin/python3",
-        "python3.12",
-        "python3.11",
-        "python3.10",
-        "python3",
-    ];
+fn python_install_hint() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "Install via `brew install python@3.12`, or use Local Ollama / Online Fallback."
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "Install Python 3.12 from python.org or via `winget install Python.Python.3.12`, or use Local Ollama / Online Fallback."
+    }
+    #[cfg(target_os = "linux")]
+    {
+        "Install Python 3.10–3.12 (with python3-venv) via your package manager or pyenv, or use Local Ollama / Online Fallback."
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        "Install Python 3.10–3.12, or use Local Ollama / Online Fallback."
+    }
+}
+
+fn find_compatible_python() -> Result<(String, Vec<&'static str>), String> {
+    let mut candidates: Vec<(String, Vec<&'static str>)> = Vec::new();
+
+    #[cfg(target_os = "macos")]
+    {
+        for bin in [
+            "/opt/homebrew/bin/python3.12",
+            "/opt/homebrew/bin/python3.11",
+            "/opt/homebrew/bin/python3.10",
+            "/usr/local/bin/python3.12",
+            "/usr/local/bin/python3.11",
+            "/usr/local/bin/python3.10",
+            "/Library/Frameworks/Python.framework/Versions/3.12/bin/python3",
+            "/Library/Frameworks/Python.framework/Versions/3.11/bin/python3",
+            "/Library/Frameworks/Python.framework/Versions/3.10/bin/python3",
+            "python3.12",
+            "python3.11",
+            "python3.10",
+            "python3",
+        ] {
+            candidates.push((bin.to_owned(), Vec::new()));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        // Windows Python Launcher (`py`) is the canonical way to pick a specific minor version.
+        candidates.push(("py".to_owned(), vec!["-3.12"]));
+        candidates.push(("py".to_owned(), vec!["-3.11"]));
+        candidates.push(("py".to_owned(), vec!["-3.10"]));
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let base = PathBuf::from(local).join("Programs").join("Python");
+            for dir in ["Python312", "Python311", "Python310"] {
+                let exe = base.join(dir).join("python.exe");
+                if exe.is_file() {
+                    candidates.push((exe.to_string_lossy().into_owned(), Vec::new()));
+                }
+            }
+        }
+        for dir in ["C:\\Python312\\python.exe", "C:\\Python311\\python.exe", "C:\\Python310\\python.exe"] {
+            if Path::new(dir).is_file() {
+                candidates.push((dir.to_owned(), Vec::new()));
+            }
+        }
+        candidates.push(("python".to_owned(), Vec::new()));
+        candidates.push(("python3".to_owned(), Vec::new()));
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        for bin in [
+            "/usr/bin/python3.12",
+            "/usr/bin/python3.11",
+            "/usr/bin/python3.10",
+            "/usr/local/bin/python3.12",
+            "/usr/local/bin/python3.11",
+            "/usr/local/bin/python3.10",
+            "python3.12",
+            "python3.11",
+            "python3.10",
+            "python3",
+        ] {
+            candidates.push((bin.to_owned(), Vec::new()));
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        for bin in ["python3.12", "python3.11", "python3.10", "python3"] {
+            candidates.push((bin.to_owned(), Vec::new()));
+        }
+    }
+
     let mut found_unsupported: Option<String> = None;
-    for bin in candidates {
-        let Ok(out) = Command::new(bin)
-            .args(["-c", "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')"])
-            .output()
-        else {
+    for (bin, prefix_args) in candidates {
+        let mut cmd = crate::platform::command(&bin);
+        cmd.args(&prefix_args).args([
+            "-c",
+            "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}')",
+        ]);
+        let Ok(out) = cmd.output() else {
             continue;
         };
         if !out.status.success() {
@@ -383,7 +416,7 @@ fn find_compatible_python() -> Result<&'static str, String> {
         if let Some((maj, min)) = ver.split_once('.') {
             if let (Ok(3), Ok(m)) = (maj.parse::<u32>(), min.parse::<u32>()) {
                 if (10..=12).contains(&m) {
-                    return Ok(bin);
+                    return Ok((bin, prefix_args));
                 }
                 if found_unsupported.is_none() {
                     found_unsupported = Some(ver);
@@ -391,14 +424,12 @@ fn find_compatible_python() -> Result<&'static str, String> {
             }
         }
     }
+    let hint = python_install_hint();
     match found_unsupported {
         Some(v) => Err(format!(
-            "Argos offline package requires Python 3.10–3.12 (found Python {v}). Install via `brew install python@3.12`, or use Local Ollama / Online Fallback."
+            "Argos offline package requires Python 3.10–3.12 (found Python {v}). {hint}"
         )),
-        None => Err(
-            "Python 3.10–3.12 not found. Install via `brew install python@3.12`, or use Local Ollama / Online Fallback."
-                .to_owned(),
-        ),
+        None => Err(format!("Python 3.10–3.12 not found. {hint}")),
     }
 }
 
@@ -420,40 +451,23 @@ where
             on_progress("Copying local offline model into App Data…");
             let _ = std::fs::remove_dir_all(&target_pkgs);
             let _ = std::fs::remove_dir_all(&target_venv);
-            let st1 = Command::new("cp")
-                .args([
-                    "-R",
-                    &dev_root.join("argos-packages").to_string_lossy(),
-                    &target_pkgs.to_string_lossy(),
-                ])
-                .status()
-                .map_err(|e| format!("Copy failed: {e}"))?;
-            if !st1.success() {
-                return Err("Failed to copy argos-packages into App Data.".to_owned());
-            }
+            crate::platform::copy_dir_recursive(&dev_root.join("argos-packages"), &target_pkgs)
+                .map_err(|e| format!("Failed to copy argos-packages into App Data: {e}"))?;
             on_progress("Copying lightweight Python runtime into App Data…");
-            let st2 = Command::new("cp")
-                .args([
-                    "-R",
-                    &dev_root.join("argos-venv").to_string_lossy(),
-                    &target_venv.to_string_lossy(),
-                ])
-                .status()
-                .map_err(|e| format!("Copy failed: {e}"))?;
-            if !st2.success() {
-                return Err("Failed to copy argos-venv into App Data.".to_owned());
-            }
+            crate::platform::copy_dir_recursive(&dev_root.join("argos-venv"), &target_venv)
+                .map_err(|e| format!("Failed to copy argos-venv into App Data: {e}"))?;
             on_progress("Offline model ready in App Data ✓");
             return Ok(offline_model_status(app_data_dir));
         }
     }
 
     // Fresh download path for standalone machines (strict Python 3.10–3.12 + prebuilt wheels)
-    let python = find_compatible_python()?;
+    let (python_bin, python_prefix) = find_compatible_python()?;
 
     let _ = std::fs::remove_dir_all(&target_venv);
     on_progress("Creating Python 3.10–3.12 offline runtime…");
-    let venv_out = Command::new(python)
+    let venv_out = crate::platform::command(&python_bin)
+        .args(&python_prefix)
         .args(["-m", "venv", &target_venv.to_string_lossy()])
         .output()
         .map_err(|e| format!("Failed to create venv: {e}"))?;
@@ -463,9 +477,9 @@ where
         return Err(format!("Failed to create Python venv: {err}"));
     }
 
-    let pip = target_venv.join("bin/pip");
+    let pip = venv_pip(&target_venv);
     on_progress("Installing pinned runtime (ctranslate2, sentencepiece, sacremoses)…");
-    let deps_out = Command::new(&pip)
+    let deps_out = crate::platform::command(&pip)
         .args([
             "install",
             "--quiet",
@@ -487,7 +501,7 @@ where
     }
 
     on_progress("Installing argostranslate (lightweight, no torch/stanza)…");
-    let argos_out = Command::new(&pip)
+    let argos_out = crate::platform::command(&pip)
         .args([
             "install",
             "--quiet",
@@ -509,7 +523,7 @@ where
     on_progress("Downloading Argos EN → ZH model (~67 MB)…");
     let model_file = app_data_dir.join("translate-en_zh-1_9.argosmodel");
     let model_url = "https://data.argosopentech.com/argospm/v1/translate-en_zh-1_9.argosmodel";
-    let dl_out = Command::new("curl")
+    let dl_out = crate::platform::curl_command()
         .args([
             "-fSL",
             "-C",
@@ -528,8 +542,8 @@ where
 
     on_progress("Unpacking & verifying offline model…");
     std::fs::create_dir_all(&target_pkgs).map_err(|e| e.to_string())?;
-    let venv_py = target_venv.join("bin/python");
-    let inst_out = Command::new(&venv_py)
+    let venv_py = venv_python(&target_venv);
+    let inst_out = crate::platform::command(&venv_py)
         .args([
             "-c",
             "import sys, types; sys.modules.setdefault('stanza', types.ModuleType('stanza')); import argostranslate.package as p, argostranslate.translate as t; p.install_from_path(sys.argv[1]); assert t.translate('hello', 'en', 'zh')",
@@ -538,6 +552,8 @@ where
         .env("ARGOS_PACKAGES_DIR", &target_pkgs)
         .env("ARGOS_STANZA_AVAILABLE", "0")
         .env("ARGOS_DEVICE_TYPE", "cpu")
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8")
         .output()
         .map_err(|e| format!("Install model failed: {e}"))?;
     let _ = std::fs::remove_file(&model_file);
@@ -573,7 +589,7 @@ fn find_local_argos(app_data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
     }
 
     // App data directory
-    let app_py = app_data_dir.join("argos-venv/bin/python");
+    let app_py = venv_python(&app_data_dir.join("argos-venv"));
     if app_py.is_file() && app_data_dir.join("argos-packages").is_dir() {
         return Some((app_py, app_data_dir.to_path_buf()));
     }
@@ -586,7 +602,7 @@ fn find_local_argos(app_data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
     if let Ok(exe) = std::env::current_exe() {
         for anc in exe.ancestors() {
             let tools = anc.join(".tools");
-            if tools.join("argos-venv/bin/python").is_file() {
+            if venv_python(&tools.join("argos-venv")).is_file() {
                 candidates.push(tools);
                 break;
             }
@@ -597,7 +613,7 @@ fn find_local_argos(app_data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
         }
     }
     for root in candidates {
-        let py = root.join("argos-venv/bin/python");
+        let py = venv_python(&root.join("argos-venv"));
         if py.is_file() && root.join("argos-packages").is_dir() {
             return Some((py, root));
         }
@@ -679,7 +695,7 @@ for raw_line in raw.split("\n"):
 full_tr = "\n".join(formatted_lines).strip()
 print(json.dumps({"translation": full_tr, "segments": segments}, ensure_ascii=True))
 "#;
-    let mut child = Command::new(py)
+    let mut child = crate::platform::command(py)
         .args(["-c", script])
         .env("XDG_DATA_HOME", root.join("argos-data"))
         .env("XDG_CONFIG_HOME", root.join("argos-config"))
@@ -688,6 +704,7 @@ print(json.dumps({"translation": full_tr, "segments": segments}, ensure_ascii=Tr
         .env("ARGOS_CHUNK_TYPE", "MINISBD")
         .env("ARGOS_STANZA_AVAILABLE", "0")
         .env("ARGOS_DEVICE_TYPE", "cpu")
+        .env("PYTHONUTF8", "1")
         .env("PYTHONIOENCODING", "utf-8")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -756,6 +773,19 @@ fn build_line_segments(source: &str, translated: &str) -> Vec<TranslatedSegment>
     }]
 }
 
+fn percent_encode_utf8(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for &b in input.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(b));
+        } else {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "%{b:02X}");
+        }
+    }
+    out
+}
+
 fn call_deepl(text: &str) -> TranslationResult {
     let Some(key) = read_deepl_key() else {
         return TranslationResult {
@@ -766,7 +796,10 @@ fn call_deepl(text: &str) -> TranslationResult {
             provider: "deepl",
             provenance: "translation",
             network: "offline",
-            message: Some("No DeepL API key saved in macOS Keychain.".to_owned()),
+            message: Some(format!(
+                "No DeepL API key saved in {}.",
+                crate::secrets::storage_label()
+            )),
         };
     };
     let url = if key.ends_with(":fx") {
@@ -779,7 +812,7 @@ fn call_deepl(text: &str) -> TranslationResult {
         "text": [text],
         "target_lang": target_lang,
     });
-    let output = Command::new("curl")
+    let mut child = match crate::platform::curl_command()
         .args([
             "-sS",
             "--max-time",
@@ -789,10 +822,33 @@ fn call_deepl(text: &str) -> TranslationResult {
             "-H",
             &format!("Authorization: DeepL-Auth-Key {key}"),
             "--data-binary",
-            &payload.to_string(),
+            "@-",
             url,
         ])
-        .output();
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(_) => {
+            return TranslationResult {
+                source: text.to_owned(),
+                translation: String::new(),
+                segments: Vec::new(),
+                status: "network_error",
+                provider: "deepl",
+                provenance: "translation",
+                network: "offline",
+                message: Some("DeepL request failed (curl unavailable).".to_owned()),
+            };
+        }
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        use std::io::Write;
+        let _ = stdin.write_all(payload.to_string().as_bytes());
+    }
+    let output = child.wait_with_output();
 
     match output {
         Ok(res) if res.status.success() => {
@@ -887,7 +943,7 @@ fn call_openai_translate(
         ]
     });
 
-    let mut cmd = Command::new("curl");
+    let mut cmd = crate::platform::curl_command();
     cmd.args([
         "-sS",
         "--max-time",
@@ -986,18 +1042,17 @@ fn call_openai_translate(
 }
 
 fn call_mymemory(text: &str) -> TranslationResult {
-    let output = Command::new("curl")
-        .args([
-            "-fsS",
-            "--max-time",
-            "8",
-            "-G",
-            "https://api.mymemory.translated.net/get",
-            "--data-urlencode",
-            &format!("q={text}"),
-            "--data-urlencode",
-            "langpair=en|zh-CN",
-        ])
+    let langpair = if is_primarily_chinese(text) {
+        "zh-CN%7Cen"
+    } else {
+        "en%7Czh-CN"
+    };
+    let url = format!(
+        "https://api.mymemory.translated.net/get?q={}&langpair={langpair}",
+        percent_encode_utf8(text)
+    );
+    let output = crate::platform::curl_command()
+        .args(["-fsS", "--max-time", "8", &url])
         .output();
 
     match output {
@@ -1056,18 +1111,30 @@ fn call_libretranslate_endpoint(endpoint: &str, text: &str) -> TranslationResult
         "target": "zh",
         "format": "text"
     });
-    let output = Command::new("curl")
-        .args([
-            "-fsS",
-            "--max-time",
-            "8",
-            "-H",
-            "Content-Type: application/json",
-            "-d",
-            &payload.to_string(),
-            endpoint,
-        ])
-        .output();
+    let mut cmd = crate::platform::curl_command();
+    cmd.args([
+        "-fsS",
+        "--max-time",
+        "8",
+        "-H",
+        "Content-Type: application/json",
+    ]);
+    if endpoint.starts_with("http://127.0.0.1") || endpoint.starts_with("http://localhost") {
+        cmd.args(["--noproxy", "*"]);
+    }
+    let output = cmd
+        .args(["--data-binary", "@-", endpoint])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            if let Some(mut stdin) = child.stdin.take() {
+                use std::io::Write;
+                let _ = stdin.write_all(payload.to_string().as_bytes());
+            }
+            child.wait_with_output()
+        });
 
     match output {
         Ok(res) if res.status.success() => {
@@ -1152,5 +1219,23 @@ mod tests {
             res.status,
             "endpoint_not_configured" | "translated"
         ));
+    }
+
+    #[test]
+    fn percent_encodes_utf8_and_resolves_platform_venv_paths() {
+        assert_eq!(percent_encode_utf8("back out"), "back%20out");
+        assert_eq!(percent_encode_utf8("你好"), "%E4%BD%A0%E5%A5%BD");
+        let py = venv_python(Path::new("argos-venv"));
+        let pip = venv_pip(Path::new("argos-venv"));
+        #[cfg(target_os = "windows")]
+        {
+            assert!(py.ends_with(Path::new("Scripts").join("python.exe")));
+            assert!(pip.ends_with(Path::new("Scripts").join("pip.exe")));
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            assert!(py.ends_with(Path::new("bin").join("python")));
+            assert!(pip.ends_with(Path::new("bin").join("pip")));
+        }
     }
 }

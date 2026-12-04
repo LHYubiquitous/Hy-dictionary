@@ -1,6 +1,8 @@
 //! Untrusted MDict HTML sanitizer (P1-06).
 //! Strips active content and event handlers, blocks external/traversal URLs,
-//! and rewrites same-source MDD resources to `hyres://localhost/<source_id>/...`.
+//! and rewrites same-source MDD resources to the platform `hyres` URI scheme
+//! (`http://hyres.localhost/<source_id>/...` on Windows WebView2,
+//! `hyres://localhost/<source_id>/...` on macOS/Linux).
 
 use crate::resources::{resolve_resource_key, sanitize_css, ResourcePolicyResult};
 
@@ -9,9 +11,29 @@ const STRIPPED_WITH_BODY: &[&str] = &[
 ];
 const STRIPPED_VOID_TAGS: &[&str] = &["base", "meta"];
 
+/// Returns the platform-appropriate base URL for the `hyres` custom URI protocol.
+/// Tauri 2 maps custom protocols to `http://<scheme>.localhost` on Windows WebView2
+/// and `<scheme>://localhost` on macOS (WKWebView) and Linux (WebKitGTK).
+pub const fn resource_base_url() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "http://hyres.localhost"
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        "hyres://localhost"
+    }
+}
+
 /// Sanitizes untrusted dictionary HTML for rendering inside a script-disabled
 /// `<iframe sandbox="allow-same-origin">`.
 pub fn sanitize_entry_html(raw: &str, source_id: u32) -> String {
+    sanitize_entry_html_with_base(raw, source_id, resource_base_url())
+}
+
+/// Like [`sanitize_entry_html`], using an explicit resource URL prefix
+/// (e.g. `"http://hyres.localhost"` or `"hyres://localhost"`).
+pub fn sanitize_entry_html_with_base(raw: &str, source_id: u32, resource_base: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let bytes = raw.as_bytes();
     let mut i = 0;
@@ -97,7 +119,7 @@ pub fn sanitize_entry_html(raw: &str, source_id: u32) -> String {
 
         out.push('<');
         out.push_str(&tag_name);
-        rewrite_attributes(attr_str, &tag_name, source_id, &mut out);
+        rewrite_attributes(attr_str, &tag_name, source_id, resource_base, &mut out);
         if self_closing {
             out.push_str(" /");
         }
@@ -138,7 +160,13 @@ fn skip_until_closing(raw: &str, from: usize, tag: &str) -> usize {
     }
 }
 
-fn rewrite_attributes(attr_str: &str, tag_name: &str, source_id: u32, out: &mut String) {
+fn rewrite_attributes(
+    attr_str: &str,
+    tag_name: &str,
+    source_id: u32,
+    resource_base: &str,
+    out: &mut String,
+) {
     let bytes = attr_str.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -204,14 +232,14 @@ fn rewrite_attributes(attr_str: &str, tag_name: &str, source_id: u32, out: &mut 
         }
         if name == "href" {
             if let Some(v) = val {
-                rewrite_href(v.trim(), tag_name, source_id, out);
+                rewrite_href(v.trim(), tag_name, source_id, resource_base, out);
             }
             continue;
         }
         if matches!(name.as_str(), "src" | "poster" | "data-src") {
             if let Some(v) = val {
                 if let ResourcePolicyResult::Allowed(key) = resolve_resource_key(v.trim()) {
-                    let rewritten = format!("hyres://localhost/{source_id}{key}");
+                    let rewritten = format!("{resource_base}/{source_id}{key}");
                     push_attr(out, &name, Some(&rewritten));
                 }
             }
@@ -221,7 +249,13 @@ fn rewrite_attributes(attr_str: &str, tag_name: &str, source_id: u32, out: &mut 
     }
 }
 
-fn rewrite_href(url: &str, tag_name: &str, source_id: u32, out: &mut String) {
+fn rewrite_href(
+    url: &str,
+    tag_name: &str,
+    source_id: u32,
+    resource_base: &str,
+    out: &mut String,
+) {
     let lower = url.to_ascii_lowercase();
     if let Some(target) = strip_prefix_ci(url, "entry://") {
         let headword = target.trim_start_matches('/').split('#').next().unwrap_or("");
@@ -244,7 +278,7 @@ fn rewrite_href(url: &str, tag_name: &str, source_id: u32, out: &mut String) {
     }
     if tag_name == "link" {
         if let ResourcePolicyResult::Allowed(key) = resolve_resource_key(url) {
-            let rewritten = format!("hyres://localhost/{source_id}{key}");
+            let rewritten = format!("{resource_base}/{source_id}{key}");
             push_attr(out, "href", Some(&rewritten));
         }
         return;
@@ -301,15 +335,22 @@ mod tests {
         assert!(!clean.contains("javascript:"));
         assert!(!clean.contains("<iframe"));
         assert!(!clean.contains("expression("));
-        assert!(clean.contains("hyres://localhost/7/x"));
+        let base = resource_base_url();
+        assert!(clean.contains(&format!("{base}/7/x")));
         assert!(clean.contains("data-external-link=\"https://evil.example/track\""));
     }
 
     #[test]
     fn rewrites_css_and_entry_links() {
         let html = "<link rel=\"stylesheet\" href=\"oalecd9.css\"><a href=\"entry://go\">go</a><a href=\"中文……\">utf8</a>";
+        let base = resource_base_url();
         let clean = sanitize_entry_html(html, 3);
-        assert!(clean.contains("href=\"hyres://localhost/3/oalecd9.css\""));
+        assert!(clean.contains(&format!("href=\"{base}/3/oalecd9.css\"")));
         assert!(clean.contains("data-entry-link=\"go\""));
+
+        let win_clean = sanitize_entry_html_with_base(html, 3, "http://hyres.localhost");
+        assert!(win_clean.contains("href=\"http://hyres.localhost/3/oalecd9.css\""));
+        let unix_clean = sanitize_entry_html_with_base(html, 3, "hyres://localhost");
+        assert!(unix_clean.contains("href=\"hyres://localhost/3/oalecd9.css\""));
     }
 }

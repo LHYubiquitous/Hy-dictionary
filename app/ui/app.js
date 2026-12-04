@@ -24,6 +24,22 @@ const trProvider = document.getElementById('tr-provider');
 const trEndpoint = document.getElementById('tr-endpoint');
 const trAiProfileSelect = document.getElementById('tr-ai-profile');
 const trDeeplKeyInput = document.getElementById('tr-deepl-key');
+const trDeeplHint = document.getElementById('tr-deepl-hint');
+
+let platformInfo = { os: 'unknown', secret_storage: 'OS credential storage' };
+
+async function copyText(text) {
+  try {
+    await invoke('write_clipboard', { text });
+    return true;
+  } catch (_) {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+    return false;
+  }
+}
 
 // Popover elements
 const popover = document.getElementById('preview-popover');
@@ -266,6 +282,36 @@ document.addEventListener('keydown', (ev) => {
     hidePopover();
     historyPopover.classList.add('hidden');
     if (!settingsModal.classList.contains('hidden')) settingsModal.classList.add('hidden');
+    return;
+  }
+  const mod = ev.metaKey || ev.ctrlKey;
+  if (!mod || ev.altKey) return;
+  const k = ev.key.toLowerCase();
+  if (k === ',' && !ev.shiftKey) {
+    ev.preventDefault();
+    if (settingsModal.classList.contains('hidden')) openSettings();
+    else settingsModal.classList.add('hidden');
+  } else if ((k === 'k' || k === 'l') && !ev.shiftKey) {
+    ev.preventDefault();
+    settingsModal.classList.add('hidden');
+    historyPopover.classList.add('hidden');
+    q.focus();
+    q.select();
+  } else if (k === 't' && !ev.shiftKey) {
+    ev.preventDefault();
+    const id = nextTabId++;
+    tabs.push(createTab(id, 'New Tab', ''));
+    activeTabId = id;
+    restoreActiveTab();
+    renderTabs();
+    q.focus();
+  } else if (k === 'w' && !ev.shiftKey && tabs.length > 1) {
+    ev.preventDefault();
+    const idx = tabs.findIndex((x) => x.id === activeTabId);
+    tabs = tabs.filter((x) => x.id !== activeTabId);
+    activeTabId = tabs[Math.max(0, idx - 1)].id;
+    restoreActiveTab();
+    renderTabs();
   }
 });
 
@@ -491,7 +537,12 @@ function renderTabAiState(tab) {
       const plain = res.output.sections
         .map((s) => `${s.title}\n${s.summary}\n${(s.items || []).map((i) => `- ${i}`).join('\n')}`)
         .join('\n\n');
-      navigator.clipboard?.writeText(plain).catch(() => {});
+      copyText(plain).then((ok) => {
+        if (ok) {
+          copyBtn.textContent = 'Copied';
+          setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1200);
+        }
+      }).catch(() => {});
     });
     const badge = document.createElement('span');
     badge.textContent = `AI · ${res.profile_name} (${res.model})${res.cached ? ' · cached' : ''}`;
@@ -1086,9 +1137,11 @@ function renderSentencePanel(analysis) {
     copyBtn.className = 'btn-sm';
     copyBtn.textContent = 'Copy';
     copyBtn.addEventListener('click', () => {
-      navigator.clipboard?.writeText(tr.translation).then(() => {
-        copyBtn.textContent = 'Copied';
-        setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1200);
+      copyText(tr.translation).then((ok) => {
+        if (ok) {
+          copyBtn.textContent = 'Copied';
+          setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1200);
+        }
       }).catch(() => {});
     });
     bar.append(copyBtn);
@@ -1199,7 +1252,7 @@ function renderSearchHits(query, res) {
       frameRef = frame;
       frame.className = 'entry-frame';
       frame.sandbox = 'allow-same-origin';
-      frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:8px;font-family:-apple-system,system-ui,sans-serif;line-height:1.5;color:#111;background:#fff;}img{max-width:100%;height:auto;}</style></head><body>${hit.rendered_html}</body></html>`;
+      frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:8px;font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei UI","Noto Sans CJK SC",system-ui,sans-serif;line-height:1.5;color:#111;background:#fff;}img{max-width:100%;height:auto;}</style></head><body>${hit.rendered_html}</body></html>`;
       frame.addEventListener('load', () => {
         try {
           const doc = frame.contentDocument;
@@ -1474,7 +1527,7 @@ document.getElementById('tr-deepl-save').addEventListener('click', async () => {
     await invoke('save_deepl_key', { apiKey: k });
     trDeeplKeyInput.value = '';
     trDeeplKeyInput.placeholder = 'DeepL key saved ✓';
-    trMsg.textContent = 'DeepL key saved in Keychain ✓';
+    trMsg.textContent = `DeepL key saved in ${platformInfo.secret_storage} ✓`;
   } catch (e) { trMsg.textContent = String(e); }
 });
 
@@ -1879,6 +1932,14 @@ offlinePkgRemove.addEventListener('click', async () => {
     offlinePkgRemove.disabled = false;
   }
 });
+
+invoke('get_platform_info').then((info) => {
+  if (!info) return;
+  platformInfo = info;
+  if (trDeeplHint && info.secret_storage) {
+    trDeeplHint.textContent = `Stored in ${info.secret_storage}; auto-detects Free (:fx) vs Pro.`;
+  }
+}).catch(() => {});
 
 invoke('get_offline_model_status').then(renderOfflineModelStatus).catch(() => {});
 

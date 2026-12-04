@@ -16,9 +16,9 @@ Separate provider abstraction; no online transfer without user enabling it. Argo
 
 Use only for local interoperability tests. Ignore binary and all derivatives in Git; record sanitized outcomes. No repository or CI upload.
 
-## D-006 — macOS-first development (user instruction, 2026-12-02)
+## D-006 — macOS-first development (user instruction, 2026-12-02; expanded to Windows & Linux on 2026-12-04)
 
-The user instructed: ignore Windows for now; prioritize macOS development. This temporarily overrides the "developed and tested together" part of D-001/AGENTS.md. Windows work is deferred, not dropped: every Windows verification stays `NOT_RUN`, no cross-platform item may be marked complete, and no Windows-incompatible shortcuts (hardcoded POSIX paths in shipped code, macOS-only APIs outside isolated modules) should be introduced without a note. Revisit before any release.
+The user originally prioritized macOS development (2026-12-02) and requested Windows and Linux adaptation on 2026-12-04. Cross-platform OS adapters (Windows Credential Manager, Win32 clipboard, `http://hyres.localhost` WebView2 protocol, Linux Secret Service / Wayland+X11 clipboard, per-OS Tauri bundle configs, and a 3-OS GitHub Actions test+build workflow) are now implemented in the shared source tree. Windows and Linux verification stays `NOT_RUN` until executed on native machines or GitHub Actions runners; do not mark multi-platform items complete without OS-specific execution logs.
 
 ## D-005 — Git history (resolved for Phase 0 baseline)
 

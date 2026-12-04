@@ -3,7 +3,7 @@
 
 use hy_core::catalog::{self, Catalog, ImportError, SourceControls};
 use hy_core::resources::ResourceStore;
-use hy_core::sanitize::sanitize_entry_html;
+use hy_core::sanitize::{resource_base_url, sanitize_entry_html};
 use hy_core::{Dictionary, MatchKind};
 use mdictlib::{MddBuilder, MdxBuilder};
 use std::path::{Path, PathBuf};
@@ -57,6 +57,7 @@ fn t01_t02_t03_lookup_completeness_and_phrase_priority() {
     assert_eq!(phrase[0].headword, "back out of");
     assert_eq!(phrase[0].match_kind, MatchKind::Exact);
 
+    drop(dict);
     std::fs::remove_dir_all(d).unwrap();
 }
 
@@ -166,10 +167,12 @@ fn t11_t15_untrusted_html_and_mdd_isolation_with_raw_fallback() {
     let clean = sanitize_entry_html(raw, 1);
     assert!(!clean.contains("<script"));
     assert!(!clean.contains("onclick"));
-    assert!(clean.contains("hyres://localhost/1/ok.css"));
+    let base = resource_base_url();
+    assert!(clean.contains(&format!("{base}/1/ok.css")));
     assert!(clean.contains("data-entry-link=\"go\""));
     // Raw source remains completely unmodified for fallback view
     assert!(raw.contains("<script>"));
 
+    drop(store);
     std::fs::remove_dir_all(d).unwrap();
 }

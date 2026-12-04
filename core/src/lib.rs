@@ -102,6 +102,18 @@ pub enum IndexState {
     Rebuilt { reason: String },
 }
 
+pub(crate) fn replace_file(tmp: &Path, dst: &Path) -> std::io::Result<()> {
+    match std::fs::rename(tmp, dst) {
+        Ok(()) => Ok(()),
+        #[cfg(target_os = "windows")]
+        Err(_) if dst.exists() => {
+            let _ = std::fs::remove_file(dst);
+            std::fs::rename(tmp, dst)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 fn sidecar_path(index_dir: &Path, mdx: &Path) -> std::path::PathBuf {
     // FNV-1a of the MDX path: stable across Rust versions and runs.
     let mut hash: u64 = 0xcbf29ce484222325;
@@ -141,7 +153,7 @@ impl Dictionary {
         };
         let tmp = sidecar.with_extension("aaidx.tmp");
         let build = dict.mdx.build_key_index_to_path(&tmp, &index_options, || false)?;
-        std::fs::rename(&tmp, &sidecar).map_err(|e| LookupError::Dictionary(e.to_string()))?;
+        replace_file(&tmp, &sidecar).map_err(|e| LookupError::Dictionary(e.to_string()))?;
         dict.index = Some(
             dict.mdx
                 .open_key_index(&sidecar, &build.source_identity(), &index_options)?,
@@ -317,7 +329,27 @@ mod tests {
     use super::*;
     use mdictlib::MdxBuilder;
 
-    fn synthetic(name: &str) -> Dictionary {
+    struct TestDict {
+        dict: Option<Dictionary>,
+        path: std::path::PathBuf,
+    }
+
+    impl std::ops::Deref for TestDict {
+        type Target = Dictionary;
+        fn deref(&self) -> &Self::Target {
+            self.dict.as_ref().unwrap()
+        }
+    }
+
+    impl Drop for TestDict {
+        fn drop(&mut self) {
+            // Release file handle before removing temp file (required on Windows).
+            self.dict.take();
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    fn synthetic(name: &str) -> TestDict {
         let mut b = MdxBuilder::new();
         b.add_entry("alpha", "A").unwrap();
         b.add_entry("alpha", "A2").unwrap();
@@ -336,8 +368,10 @@ mod tests {
         let path = std::env::temp_dir().join(format!("hy-core-{name}-{}.mdx", std::process::id()));
         std::fs::write(&path, bytes).unwrap();
         let d = Dictionary::open(&path).unwrap();
-        std::fs::remove_file(path).unwrap();
-        d
+        TestDict {
+            dict: Some(d),
+            path,
+        }
     }
 
     #[test]
@@ -412,6 +446,7 @@ mod tests {
         let (fixed, state) = Dictionary::open_indexed(&mdx, &idx).unwrap();
         assert!(matches!(state, IndexState::Rebuilt { .. }), "{state:?}");
         assert_eq!(fixed.lookup("extra0007").unwrap().len(), 1);
+        drop(fixed);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -433,8 +468,10 @@ mod tests {
         b.finish(&mut bytes).unwrap();
         let path = std::env::temp_dir().join(format!("hy-core-p104-{}.mdx", std::process::id()));
         std::fs::write(&path, bytes).unwrap();
-        let d = Dictionary::open(&path).unwrap();
-        std::fs::remove_file(path).unwrap();
+        let d = TestDict {
+            dict: Some(Dictionary::open(&path).unwrap()),
+            path,
+        };
 
         // Exact phrase wins over prefix "back".
         let phrase = d.lookup("  back   out of ").unwrap();
