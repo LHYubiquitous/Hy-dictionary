@@ -18,7 +18,7 @@ Use only for local interoperability tests. Ignore binary and all derivatives in 
 
 ## D-006 — macOS-first development (user instruction, 2026-12-02; expanded to Windows & Linux on 2026-12-04)
 
-The user originally prioritized macOS development (2026-12-02) and requested Windows and Linux adaptation on 2026-12-04. Cross-platform OS adapters (Windows Credential Manager, Win32 clipboard, `http://hyres.localhost` WebView2 protocol, Linux Secret Service / Wayland+X11 clipboard, per-OS Tauri bundle configs, and a 3-OS GitHub Actions test+build workflow) are now implemented in the shared source tree. Windows and Linux verification stays `NOT_RUN` until executed on native machines or GitHub Actions runners; do not mark multi-platform items complete without OS-specific execution logs.
+The user originally prioritized macOS development (2026-12-02) and requested Windows and Linux adaptation on 2026-12-04. Cross-platform OS adapters (Windows Credential Manager, Win32 clipboard, `http://hyres.localhost` WebView2 protocol, Linux Secret Service / Wayland+X11 clipboard, per-OS Tauri bundle configs, and a 3-OS GitHub Actions test+build workflow) are implemented in the shared source tree. GitHub Actions run `47362644267` (2026-12-04, commit `5d178f2`) passed unit/regression tests and produced release installers on all three OSes (Windows `.exe`/`.msi`, Linux `.deb`/`.rpm`/`.AppImage`, macOS `.dmg`). Interactive desktop runtime smoke tests on physical/VM Windows and Linux hosts remain open before marking full runtime parity complete.
 
 ## D-005 — Git history (resolved for Phase 0 baseline)
 
