@@ -433,6 +433,86 @@ fn find_compatible_python() -> Result<(String, Vec<&'static str>), String> {
     }
 }
 
+const ARGOS_STUB_PRELUDE: &str = r#"
+import sys, types
+sys.modules.setdefault("stanza", types.ModuleType("stanza"))
+if "minisbd" not in sys.modules:
+    _ms = types.ModuleType("minisbd")
+    _msm = types.ModuleType("minisbd.models")
+    _msm.cache_dir = ""
+    _msm.list_models = lambda: ["en", "zh", "zh-hans"]
+    class _SBDetect:
+        def __init__(self, *a, **kw):
+            pass
+        def sentences(self, text):
+            return [text]
+    _ms.SBDetect = _SBDetect
+    _ms.models = _msm
+    sys.modules["minisbd"] = _ms
+    sys.modules["minisbd.models"] = _msm
+"#;
+
+const PYPI_FALLBACK_MIRRORS: &[(&str, &str)] = &[
+    ("Tsinghua PyPI mirror", "https://pypi.tuna.tsinghua.edu.cn/simple"),
+    ("Aliyun PyPI mirror", "https://mirrors.aliyun.com/pypi/simple/"),
+];
+
+fn run_pip_install<F>(
+    pip: &Path,
+    extra_args: &[&str],
+    packages: &[&str],
+    on_progress: &mut F,
+) -> Result<(), String>
+where
+    F: FnMut(&str),
+{
+    let mut indexes: Vec<(&str, Option<&str>)> = vec![("default PyPI", None)];
+    // Respect explicit user PIP_INDEX_URL; otherwise fall back to fast HTTPS mirrors on timeout/network failure.
+    if std::env::var_os("PIP_INDEX_URL").is_none() {
+        for &(label, url) in PYPI_FALLBACK_MIRRORS {
+            indexes.push((label, Some(url)));
+        }
+    }
+
+    let mut last_err = String::new();
+    for (idx, (label, index_url)) in indexes.iter().enumerate() {
+        if idx > 0 {
+            on_progress(&format!("PyPI timed out, retrying via {label}…"));
+        }
+        let mut cmd = crate::platform::command(pip);
+        cmd.args([
+            "install",
+            "--quiet",
+            "--no-input",
+            "--disable-pip-version-check",
+            "--default-timeout",
+            "120",
+            "--retries",
+            "4",
+        ]);
+        if let Some(url) = index_url {
+            cmd.args(["-i", url]);
+        }
+        cmd.args(extra_args);
+        cmd.args(packages);
+
+        let out = cmd
+            .output()
+            .map_err(|e| format!("pip install failed: {e}"))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        last_err = stderr
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("pip error")
+            .to_owned();
+    }
+    Err(last_err)
+}
+
 pub fn install_offline_model<F>(
     app_data_dir: &Path,
     mut on_progress: F,
@@ -461,63 +541,69 @@ where
         }
     }
 
-    // Fresh download path for standalone machines (strict Python 3.10–3.12 + prebuilt wheels)
-    let (python_bin, python_prefix) = find_compatible_python()?;
+    // Fresh download path for standalone machines (strict Python 3.10–3.12 + prebuilt wheels).
+    // If a previous attempt already finished setting up the venv, reuse it and skip pip.
+    let venv_py = venv_python(&target_venv);
+    let runtime_ready = venv_py.is_file()
+        && crate::platform::command(&venv_py)
+            .args([
+                "-c",
+                &format!(
+                    "{ARGOS_STUB_PRELUDE}\nimport ctranslate2, sentencepiece, packaging, argostranslate\n"
+                ),
+            ])
+            .env("XDG_DATA_HOME", app_data_dir.join("argos-data"))
+            .env("XDG_CONFIG_HOME", app_data_dir.join("argos-config"))
+            .env("XDG_CACHE_HOME", app_data_dir.join("argos-cache"))
+            .env("ARGOS_PACKAGES_DIR", &target_pkgs)
+            .output()
+            .is_ok_and(|o| o.status.success());
 
-    let _ = std::fs::remove_dir_all(&target_venv);
-    on_progress("Creating Python 3.10–3.12 offline runtime…");
-    let venv_out = crate::platform::command(&python_bin)
-        .args(&python_prefix)
-        .args(["-m", "venv", &target_venv.to_string_lossy()])
-        .output()
-        .map_err(|e| format!("Failed to create venv: {e}"))?;
-    if !venv_out.status.success() {
-        let _ = std::fs::remove_dir_all(&target_venv);
-        let err = String::from_utf8_lossy(&venv_out.stderr).trim().to_owned();
-        return Err(format!("Failed to create Python venv: {err}"));
-    }
+    if !runtime_ready {
+        let (python_bin, python_prefix) = find_compatible_python()?;
 
-    let pip = venv_pip(&target_venv);
-    on_progress("Installing pinned runtime (ctranslate2, sentencepiece, sacremoses)…");
-    let deps_out = crate::platform::command(&pip)
-        .args([
-            "install",
-            "--quiet",
-            "--disable-pip-version-check",
-            "--prefer-binary",
-            "ctranslate2>=4.0,<5",
-            "sentencepiece>=0.2,<0.3",
-            "sacremoses>=0.1,<0.2",
-        ])
-        .output()
-        .map_err(|e| format!("pip install failed: {e}"))?;
-    if !deps_out.status.success() {
         let _ = std::fs::remove_dir_all(&target_venv);
-        let err = String::from_utf8_lossy(&deps_out.stderr).trim().to_owned();
-        return Err(format!(
-            "Failed to install Python dependencies: {}",
-            err.lines().last().unwrap_or("pip error")
-        ));
-    }
+        on_progress("Creating Python 3.10–3.12 offline runtime…");
+        let venv_out = crate::platform::command(&python_bin)
+            .args(&python_prefix)
+            .args(["-m", "venv", &target_venv.to_string_lossy()])
+            .output()
+            .map_err(|e| format!("Failed to create venv: {e}"))?;
+        if !venv_out.status.success() {
+            let _ = std::fs::remove_dir_all(&target_venv);
+            let err = String::from_utf8_lossy(&venv_out.stderr).trim().to_owned();
+            return Err(format!("Failed to create Python venv: {err}"));
+        }
 
-    on_progress("Installing argostranslate (lightweight, no torch/stanza)…");
-    let argos_out = crate::platform::command(&pip)
-        .args([
-            "install",
-            "--quiet",
-            "--disable-pip-version-check",
-            "--no-deps",
-            "argostranslate>=1.9,<2",
-        ])
-        .output()
-        .map_err(|e| format!("pip install argostranslate failed: {e}"))?;
-    if !argos_out.status.success() {
-        let _ = std::fs::remove_dir_all(&target_venv);
-        let err = String::from_utf8_lossy(&argos_out.stderr).trim().to_owned();
-        return Err(format!(
-            "Failed to install argostranslate: {}",
-            err.lines().last().unwrap_or("pip error")
-        ));
+        let pip = venv_pip(&target_venv);
+        on_progress("Installing pinned runtime (ctranslate2, sentencepiece, sacremoses)…");
+        if let Err(err) = run_pip_install(
+            &pip,
+            &["--prefer-binary"],
+            &[
+                "ctranslate2>=4.0,<5",
+                "sentencepiece>=0.2,<0.3",
+                "sacremoses>=0.1,<0.2",
+                "packaging>=23",
+            ],
+            &mut on_progress,
+        ) {
+            let _ = std::fs::remove_dir_all(&target_venv);
+            return Err(format!("Failed to install Python dependencies: {err}"));
+        }
+
+        on_progress("Installing argostranslate (lightweight, no torch/stanza/minisbd)…");
+        if let Err(err) = run_pip_install(
+            &pip,
+            &["--no-deps"],
+            &["argostranslate>=1.9,<2"],
+            &mut on_progress,
+        ) {
+            let _ = std::fs::remove_dir_all(&target_venv);
+            return Err(format!("Failed to install argostranslate: {err}"));
+        }
+    } else {
+        on_progress("Reusing existing Python offline runtime…");
     }
 
     on_progress("Downloading Argos EN → ZH model (~67 MB)…");
@@ -528,8 +614,14 @@ where
             "-fSL",
             "-C",
             "-",
+            "--connect-timeout",
+            "20",
+            "--retry",
+            "3",
+            "--retry-delay",
+            "2",
             "--max-time",
-            "300",
+            "600",
             "-o",
             &model_file.to_string_lossy(),
             model_url,
@@ -537,19 +629,30 @@ where
         .output()
         .map_err(|e| format!("Download failed: {e}"))?;
     if !dl_out.status.success() {
-        return Err("Failed to download Argos EN → ZH model (check network and retry; download resumes automatically).".to_owned());
+        let detail = String::from_utf8_lossy(&dl_out.stderr).trim().to_owned();
+        let tail = detail.lines().last().unwrap_or("");
+        let suffix = if tail.is_empty() {
+            String::new()
+        } else {
+            format!(" ({tail})")
+        };
+        return Err(format!(
+            "Failed to download Argos EN → ZH model{suffix}. Check network and retry; download resumes automatically."
+        ));
     }
 
     on_progress("Unpacking & verifying offline model…");
     std::fs::create_dir_all(&target_pkgs).map_err(|e| e.to_string())?;
-    let venv_py = venv_python(&target_venv);
+    let verify_script = format!(
+        "{ARGOS_STUB_PRELUDE}\nimport argostranslate.package as p, argostranslate.translate as t\np.install_from_path(sys.argv[1])\nassert t.translate('hello', 'en', 'zh')\n"
+    );
     let inst_out = crate::platform::command(&venv_py)
-        .args([
-            "-c",
-            "import sys, types; sys.modules.setdefault('stanza', types.ModuleType('stanza')); import argostranslate.package as p, argostranslate.translate as t; p.install_from_path(sys.argv[1]); assert t.translate('hello', 'en', 'zh')",
-            &model_file.to_string_lossy(),
-        ])
+        .args(["-c", &verify_script, &model_file.to_string_lossy()])
+        .env("XDG_DATA_HOME", app_data_dir.join("argos-data"))
+        .env("XDG_CONFIG_HOME", app_data_dir.join("argos-config"))
+        .env("XDG_CACHE_HOME", app_data_dir.join("argos-cache"))
         .env("ARGOS_PACKAGES_DIR", &target_pkgs)
+        .env("ARGOS_CHUNK_TYPE", "MINISBD")
         .env("ARGOS_STANZA_AVAILABLE", "0")
         .env("ARGOS_DEVICE_TYPE", "cpu")
         .env("PYTHONUTF8", "1")
@@ -622,9 +725,8 @@ fn find_local_argos(app_data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
 }
 
 fn run_local_argos(py: &Path, root: &Path, text: &str) -> Result<TranslationResult, ()> {
-    let script = r#"
-import json, re, sys, types
-sys.modules.setdefault("stanza", types.ModuleType("stanza"))
+    let body = r#"
+import json, re
 import argostranslate.translate
 
 ABBREVS = {
@@ -695,8 +797,9 @@ for raw_line in raw.split("\n"):
 full_tr = "\n".join(formatted_lines).strip()
 print(json.dumps({"translation": full_tr, "segments": segments}, ensure_ascii=True))
 "#;
+    let script = format!("{ARGOS_STUB_PRELUDE}\n{body}");
     let mut child = crate::platform::command(py)
-        .args(["-c", script])
+        .args(["-c", &script])
         .env("XDG_DATA_HOME", root.join("argos-data"))
         .env("XDG_CONFIG_HOME", root.join("argos-config"))
         .env("XDG_CACHE_HOME", root.join("argos-cache"))
