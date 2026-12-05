@@ -27,10 +27,14 @@
     "page": "src/options/options.html",
     "open_in_tab": true
   },
+  "side_panel": {
+    "default_path": "src/sidepanel/sidepanel.html"
+  },
   "permissions": [
     "storage",
     "contextMenus",
-    "activeTab"
+    "activeTab",
+    "sidePanel"
   ],
   "host_permissions": [
     "http://127.0.0.1/*"

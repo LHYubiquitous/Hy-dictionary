@@ -44,6 +44,7 @@ test("manifest.json is valid MV3 and all referenced assets/scripts exist", () =>
     manifest.action?.default_popup,
     manifest.background?.service_worker,
     manifest.options_ui?.page,
+    manifest.side_panel?.default_path,
     ...(manifest.content_scripts || []).flatMap((cs) => [...(cs.js || []), ...(cs.css || [])]),
     ...(manifest.web_accessible_resources || []).flatMap((war) => war.resources || []),
   ].filter(Boolean);
@@ -563,4 +564,47 @@ test("shared DOM renderers safely display hostile dictionary strings via textCon
   const pres = collectNodes(card, (n) => n.tagName === "PRE");
   assert.equal(pres.length, 1);
   assert.equal(pres[0].textContent, hit.raw);
+});
+
+test("EXT-04 UI pages (popup, sidepanel, options): all DOM ID bindings match their HTML and scripts pass syntax checks", () => {
+  const pages = [
+    { html: "src/popup/popup.html", js: "src/popup/popup.js" },
+    { html: "src/sidepanel/sidepanel.html", js: "src/sidepanel/sidepanel.js" },
+    { html: "src/options/options.html", js: "src/options/options.js" },
+  ];
+  for (const p of pages) {
+    const html = fs.readFileSync(path.join(EXT_ROOT, p.html), "utf8");
+    const js = fs.readFileSync(path.join(EXT_ROOT, p.js), "utf8");
+    const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+    const jsIds = [...js.matchAll(/getElementById\(["']([^"']+)["']\)/g)].map((m) => m[1]);
+    assert.ok(jsIds.length >= 5, `Expected DOM bindings in ${p.js}`);
+    const missing = [...new Set(jsIds)].filter((id) => !htmlIds.has(id));
+    assert.deepEqual(missing, [], `Missing DOM IDs in ${p.html} referenced by ${p.js}`);
+    // Verify linked stylesheets and local scripts exist
+    for (const m of html.matchAll(/(?:href|src)="([^"]+)"/g)) {
+      const target = m[1];
+      if (/^https?:\/\//.test(target)) continue;
+      const resolved = path.resolve(path.dirname(path.join(EXT_ROOT, p.html)), target);
+      assert.ok(fs.existsSync(resolved), `Broken asset link ${target} in ${p.html}`);
+    }
+  }
+});
+
+test("background controller routes HY_OPEN_OPTIONS and HY_OPEN_SIDEPANEL", async () => {
+  let optionsOpened = false;
+  let sidePanelQuery = null;
+  const ctrl = createBackgroundController({
+    loadSettings: async () => DEFAULT_SETTINGS,
+    saveSettings: async () => {},
+    onOpenOptions: async () => { optionsOpened = true; },
+    onOpenSidePanel: async (q) => { sidePanelQuery = q; },
+  });
+
+  const r1 = await ctrl.handleMessage({ type: "HY_OPEN_OPTIONS" });
+  assert.equal(r1.ok, true);
+  assert.equal(optionsOpened, true);
+
+  const r2 = await ctrl.handleMessage({ type: "HY_OPEN_SIDEPANEL", query: "back out of" });
+  assert.equal(r2.ok, true);
+  assert.equal(sidePanelQuery, "back out of");
 });

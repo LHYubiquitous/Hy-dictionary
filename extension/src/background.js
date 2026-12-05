@@ -18,6 +18,7 @@ import {
 } from "./api.js";
 
 const SETTINGS_STORAGE_KEY = "hy_extension_settings";
+const PENDING_SIDEPANEL_QUERY_KEY = "hy_sidepanel_pending_query";
 const CONTEXT_MENU_ID = "hy-lookup-selection";
 const HEALTH_CACHE_TTL_MS = 5000;
 
@@ -56,6 +57,7 @@ export function createBackgroundController({
   extRuntimeId = null,
   onHealthUpdate = null,
   onOpenOptions = null,
+  onOpenSidePanel = null,
   now = () => Date.now(),
 }) {
   let cachedHealth = null;
@@ -183,6 +185,14 @@ export function createBackgroundController({
         return { ok: false, error: "Options page unavailable" };
       }
 
+      case "HY_OPEN_SIDEPANEL": {
+        if (onOpenSidePanel) {
+          await onOpenSidePanel(String(message.query || "").trim(), sender);
+          return { ok: true };
+        }
+        return { ok: false, error: "Side panel unavailable" };
+      }
+
       default:
         return { ok: false, error: `Unknown message type: ${message.type}` };
     }
@@ -229,6 +239,33 @@ function attachBrowserRuntime() {
     onOpenOptions: async () => {
       if (ext.runtime?.openOptionsPage) {
         await ext.runtime.openOptionsPage();
+      }
+    },
+    onOpenSidePanel: async (query, sender) => {
+      if (query) {
+        await ext.storage.local.set({ [PENDING_SIDEPANEL_QUERY_KEY]: query });
+      }
+      if (ext.sidePanel?.open) {
+        let windowId = sender?.tab?.windowId;
+        if (!windowId && ext.windows?.getLastFocused) {
+          try {
+            const win = await ext.windows.getLastFocused();
+            windowId = win?.id;
+          } catch {
+            // Fall through
+          }
+        }
+        if (windowId) {
+          await ext.sidePanel.open({ windowId });
+          return;
+        }
+      }
+      // Fallback window for Safari / browsers without Chrome sidePanel API
+      const url = ext.runtime.getURL("src/sidepanel/sidepanel.html");
+      if (ext.windows?.create) {
+        await ext.windows.create({ url, type: "popup", width: 440, height: 700 });
+      } else if (ext.tabs?.create) {
+        await ext.tabs.create({ url });
       }
     },
   });

@@ -3,8 +3,73 @@
 <head>
   <meta charset="utf-8">
   <title>Hy-dictionary</title>
+  <link rel="stylesheet" href="../ui.css">
 </head>
-<body>
-  <main id="hy-popup-root">Hy-dictionary popup (EXT-04)</main>
+<body class="page-popup">
+  <header class="topbar">
+    <div class="topbar-brand">
+      <img src="../../assets/icon-32.png" alt="Hy-dictionary">
+      <span class="topbar-title">Hy-dictionary</span>
+    </div>
+    <div class="topbar-actions">
+      <button id="bridge-badge" type="button" class="bridge-badge" title="Click to refresh desktop bridge status">
+        <span id="bridge-dot" class="status-dot"></span>
+        <span id="bridge-label">Checking…</span>
+      </button>
+      <button id="open-sidepanel" type="button" class="hy-btn hy-btn-sm" title="Open Side Panel">Panel</button>
+      <button id="open-options" type="button" class="hy-btn hy-btn-ghost hy-btn-sm" title="Options" aria-label="Options">⚙</button>
+    </div>
+  </header>
+
+  <section class="search-bar">
+    <select id="query-mode" aria-label="Lookup mode">
+      <option value="auto">Auto</option>
+      <option value="word">Word</option>
+      <option value="sentence">Sentence</option>
+    </select>
+    <textarea id="query-input" rows="1" autofocus autocomplete="off" spellcheck="false" placeholder="Look up word, phrase, or sentence…"></textarea>
+    <button id="search-btn" type="button" class="hy-btn hy-btn-primary">Go</button>
+  </section>
+
+  <section class="quick-bar">
+    <div class="quick-bar-group">
+      <span>Trigger:</span>
+      <select id="quick-trigger" class="form-control" style="padding: 2px 6px; font-size: 11.5px;" aria-label="Selection trigger mode">
+        <option value="icon">Icon</option>
+        <option value="shortcut">Alt+D</option>
+        <option value="instant">Instant</option>
+      </select>
+    </div>
+    <button id="site-toggle" type="button" class="hy-btn hy-btn-xs site-toggle-btn hy-hidden"></button>
+  </section>
+
+  <main class="main-scroll">
+    <div id="status-line" class="status-banner">Enter a word or phrase, or select text on any webpage.</div>
+    <div id="desktop-bar" class="hy-hidden">
+      <button id="open-desktop" type="button" class="hy-btn hy-btn-sm">Open in Desktop ↗</button>
+    </div>
+    <div id="results" class="results-stack"></div>
+
+    <section id="ai-panel" class="ai-panel hy-hidden">
+      <div class="ai-panel-head">
+        <span class="hy-section-title">AI Supplement (Manual)</span>
+        <div class="input-inline">
+          <select id="ai-task" class="form-control" style="padding: 3px 6px; font-size: 11.5px;" aria-label="AI Task">
+            <option value="term">Term 术语</option>
+            <option value="context">Context 语境</option>
+            <option value="synonyms">Synonyms 同义</option>
+            <option value="etymology">Etymology 词源</option>
+            <option value="sentence">Sentence 句子</option>
+            <option value="slang">Slang 俚语</option>
+          </select>
+          <button id="ask-ai-btn" type="button" class="hy-btn hy-btn-primary hy-btn-sm">Ask AI</button>
+        </div>
+      </div>
+      <div id="ai-result" class="hy-hidden"></div>
+    </section>
+  </main>
+
+  <script src="../shared.js"></script>
+  <script src="popup.js"></script>
 </body>
 </html>

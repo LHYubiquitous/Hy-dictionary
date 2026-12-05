@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Hy-dictionary Side Panel</title>
+  <link rel="stylesheet" href="../ui.css">
+</head>
+<body class="page-sidepanel">
+  <header class="topbar">
+    <div class="topbar-brand">
+      <img src="../../assets/icon-32.png" alt="Hy-dictionary">
+      <span class="topbar-title">Hy-dictionary</span>
+    </div>
+    <div class="topbar-actions">
+      <button id="bridge-badge" type="button" class="bridge-badge" title="Click to refresh desktop bridge status">
+        <span id="bridge-dot" class="status-dot"></span>
+        <span id="bridge-label">Checking…</span>
+      </button>
+      <button id="open-desktop" type="button" class="hy-btn hy-btn-sm hy-hidden">Desktop ↗</button>
+      <button id="open-options" type="button" class="hy-btn hy-btn-ghost hy-btn-sm" title="Options" aria-label="Options">⚙</button>
+    </div>
+  </header>
+
+  <section class="search-bar">
+    <select id="query-mode" aria-label="Lookup mode">
+      <option value="auto">Auto</option>
+      <option value="word">Word</option>
+      <option value="sentence">Sentence</option>
+    </select>
+    <textarea id="query-input" rows="1" autofocus autocomplete="off" spellcheck="false" placeholder="Search a word, phrase, or sentence…"></textarea>
+    <button id="search-btn" type="button" class="hy-btn hy-btn-primary">Enter</button>
+    <button id="clear-btn" type="button" class="hy-btn">Clear</button>
+  </section>
+
+  <nav id="history-strip" class="history-strip hy-hidden" aria-label="Recent lookups"></nav>
+
+  <main class="main-scroll">
+    <div id="status-line" class="status-banner">Ready. Uses local desktop dictionaries when running, or standalone fallback.</div>
+    <div id="results" class="results-stack"></div>
+
+    <section id="ai-panel" class="ai-panel hy-hidden">
+      <div class="ai-panel-head">
+        <span class="hy-section-title">AI Supplement · Manual Only</span>
+        <button id="ask-ai-btn" type="button" class="hy-btn hy-btn-primary hy-btn-sm">Ask AI</button>
+      </div>
+      <div id="ai-chips" class="ai-chips">
+        <label class="ai-chip"><input type="checkbox" value="term" checked> Term 术语</label>
+        <label class="ai-chip"><input type="checkbox" value="context"> Context 语境</label>
+        <label class="ai-chip"><input type="checkbox" value="synonyms"> Synonyms 同义</label>
+        <label class="ai-chip"><input type="checkbox" value="etymology"> Etymology 词源</label>
+        <label class="ai-chip"><input type="checkbox" value="sentence"> Sentence 句子</label>
+        <label class="ai-chip"><input type="checkbox" value="slang"> Slang 俚语</label>
+      </div>
+      <div id="ai-result" class="hy-hidden"></div>
+    </section>
+  </main>
+
+  <script src="../shared.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>
