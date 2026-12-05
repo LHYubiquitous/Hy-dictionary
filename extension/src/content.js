@@ -968,5 +968,6 @@
     });
   }
 
+  syncFabVisibility();
   refreshPublicConfig().catch(() => {});
 })();

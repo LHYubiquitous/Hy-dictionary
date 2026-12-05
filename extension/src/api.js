@@ -211,13 +211,18 @@ export async function checkBridgeHealth(rawSettings, opts = {}) {
       sources: Number(data.sources || 0),
     };
   } catch (err) {
+    const rawMsg = err?.message || "";
+    const friendly =
+      !rawMsg || /failed to fetch|load failed|econnrefused|networkerror/i.test(rawMsg)
+        ? `Could not connect to ${baseUrl} — ensure the latest Hy-dictionary desktop app is running and Settings → Browser Extension is enabled.`
+        : rawMsg;
     return {
       online: false,
       reason: "unreachable",
       url: baseUrl,
       version: null,
       sources: 0,
-      error: err?.message || "Desktop bridge unreachable",
+      error: friendly,
     };
   }
 }

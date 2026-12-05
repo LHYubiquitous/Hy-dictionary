@@ -69,9 +69,9 @@ body {
 
 /* Page layout presets */
 body.page-popup {
-  width: 396px;
-  min-height: 360px;
-  max-height: 600px;
+  width: 400px;
+  min-height: 170px;
+  max-height: 580px;
   display: flex;
   flex-direction: column;
 }
@@ -159,7 +159,7 @@ body.page-options {
 /* Search bar */
 .search-bar {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 6px;
   padding: 10px 12px 8px;
   border-bottom: 1px solid var(--hy-border);
@@ -171,7 +171,8 @@ body.page-options {
 .form-control {
   font: inherit;
   font-size: 12.5px;
-  padding: 6px 8px;
+  height: 34px;
+  padding: 5px 8px;
   border-radius: 7px;
   border: 1px solid var(--hy-border);
   background: var(--hy-bg);
@@ -180,9 +181,11 @@ body.page-options {
 
 .search-bar textarea {
   flex: 1;
+  height: 34px;
   min-height: 34px;
   max-height: 120px;
   resize: none;
+  overflow-y: hidden;
   font: inherit;
   font-size: 13px;
   padding: 6px 9px;
@@ -190,7 +193,15 @@ body.page-options {
   border: 1px solid var(--hy-border);
   background: var(--hy-bg);
   color: var(--hy-text);
-  line-height: 1.4;
+  line-height: 20px;
+}
+
+.search-bar .hy-btn {
+  height: 34px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .search-bar textarea:focus,

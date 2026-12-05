@@ -49,8 +49,10 @@
   let isComposing = false;
 
   function autoGrow() {
-    queryInput.style.height = "auto";
-    queryInput.style.height = `${Math.min(110, Math.max(34, queryInput.scrollHeight))}px`;
+    queryInput.style.height = "34px";
+    const h = Math.min(110, Math.max(34, queryInput.scrollHeight));
+    queryInput.style.height = `${h}px`;
+    queryInput.style.overflowY = h >= 110 ? "auto" : "hidden";
   }
 
   function renderHealth(health) {
