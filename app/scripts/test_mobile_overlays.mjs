@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  applyAndroidOverlay,
+  applyIosOverlay,
+  patchAndroidManifest,
+  patchIosInfoPlist,
+} from "./apply_mobile_overlays.mjs";
+
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hy-mobile-overlays-"));
+
+try {
+  // 1. Test Android overlay + idempotency
+  const genAndroid = path.join(tmpRoot, "android");
+  const manifestDir = path.join(genAndroid, "app", "src", "main");
+  fs.mkdirSync(manifestDir, { recursive: true });
+  const sampleManifest = `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:label="Hy-dictionary">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+`;
+  fs.writeFileSync(path.join(manifestDir, "AndroidManifest.xml"), sampleManifest, "utf8");
+
+  const a1 = applyAndroidOverlay(genAndroid);
+  const patched1 = fs.readFileSync(a1.manifestPath, "utf8");
+  assert.match(patched1, /android:usesCleartextTraffic="true"/);
+  assert.match(patched1, /android:launchMode="singleTask"/);
+  assert.match(patched1, /android\.intent\.action\.PROCESS_TEXT/);
+  assert.match(patched1, /android\.intent\.action\.SEND/);
+  assert.match(patched1, /android:scheme="hydict"/);
+  assert.ok(fs.existsSync(path.join(a1.pkgDir, "HyMobilePlugin.kt")));
+  assert.ok(fs.existsSync(path.join(a1.pkgDir, "MainActivity.kt")));
+
+  // Re-applying must be idempotent
+  const patched2 = patchAndroidManifest(patched1);
+  assert.equal(patched2, patched1);
+
+  // 2. Test iOS overlay + idempotency
+  const genApple = path.join(tmpRoot, "apple");
+  const iosDir = path.join(genApple, "hy-dictionary-app_iOS");
+  fs.mkdirSync(iosDir, { recursive: true });
+  const samplePlist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Hy-dictionary</string>
+</dict>
+</plist>
+`;
+  fs.writeFileSync(path.join(iosDir, "Info.plist"), samplePlist, "utf8");
+
+  const i1 = applyIosOverlay(genApple);
+  const plist1 = fs.readFileSync(i1.plistPath, "utf8");
+  assert.match(plist1, /<string>hydict<\/string>/);
+  assert.match(plist1, /<key>UIFileSharingEnabled<\/key>/);
+  assert.match(plist1, /<string>dev\.hy\.dictionary\.mdx<\/string>/);
+  assert.match(plist1, /<string>dev\.hy\.dictionary\.mdd<\/string>/);
+  assert.match(plist1, /<key>NSAllowsLocalNetworking<\/key>/);
+
+  const plist2 = patchIosInfoPlist(plist1);
+  assert.equal(plist2, plist1);
+
+  console.log("Mobile overlay tests passed (Android + iOS idempotent patching OK).");
+} finally {
+  fs.rmSync(tmpRoot, { recursive: true, force: true });
+}

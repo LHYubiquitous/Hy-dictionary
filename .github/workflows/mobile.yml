@@ -1,0 +1,181 @@
+name: Mobile CI (Android APK & iOS Simulator)
+
+on:
+  push:
+    branches:
+      - main
+      - feat/mobile-ios-android
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  check:
+    name: Mobile Rust, UI & Overlay Checks
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Install Linux GTK / WebKitGTK dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            libgtk-3-dev \
+            libxdo-dev
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.97.1 --profile minimal
+
+      - name: Test hy-core (unit + P1 regression)
+        run: cargo +1.97.1 test --locked --manifest-path core/Cargo.toml
+
+      - name: Test app_lib (unit including pure-Rust HTTP/SSE & mobile import)
+        run: cargo +1.97.1 test --locked --manifest-path app/src-tauri/Cargo.toml --lib
+
+      - name: Verify frontend syntax and DOM ID bindings
+        run: node app/scripts/check_ui.mjs
+
+      - name: Verify Android & iOS native overlay scripts
+        run: node app/scripts/test_mobile_overlays.mjs
+
+  build-android:
+    name: Build Android APK (arm64-v8a)
+    needs: check
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: app/package-lock.json
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK 27 and Build Tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Install pinned Rust toolchain + Android arm64 target
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal
+          rustup target add aarch64-linux-android --toolchain 1.97.1
+
+      - name: Install app dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: Initialize Android project & apply Hy-dictionary overlays
+        working-directory: app
+        env:
+          RUSTUP_TOOLCHAIN: '1.97.1'
+        run: |
+          npx tauri android init --ci
+          node scripts/apply_mobile_overlays.mjs --android
+          npx tauri icon ../assets/brand/logo_a2/png/logo_a2_1024.png
+
+      - name: Build Android arm64-v8a APK
+        working-directory: app
+        env:
+          RUSTUP_TOOLCHAIN: '1.97.1'
+        run: npx tauri android build --apk --target aarch64 --debug
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hy-dictionary-android-arm64-debug-apk
+          path: app/src-tauri/gen/android/app/build/outputs/apk/universal/debug/*.apk
+          if-no-files-found: warn
+
+      - name: Upload Android arm64 ABI APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hy-dictionary-android-arm64-abi-apk
+          path: app/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/*.apk
+          if-no-files-found: warn
+
+  build-ios-sim:
+    name: Build iOS Simulator App (arm64-sim)
+    needs: check
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install pinned Rust toolchain + iOS targets
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal
+          rustup target add aarch64-apple-ios-sim aarch64-apple-ios --toolchain 1.97.1
+
+      - name: Install app dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: Initialize iOS project & apply Hy-dictionary overlays
+        working-directory: app
+        env:
+          RUSTUP_TOOLCHAIN: '1.97.1'
+        run: |
+          npx tauri ios init --ci
+          node scripts/apply_mobile_overlays.mjs --ios
+          npx tauri icon ../assets/brand/logo_a2/png/logo_a2_1024.png
+
+      - name: Cargo check app_lib for iOS Simulator target
+        run: cargo +1.97.1 check --locked --manifest-path app/src-tauri/Cargo.toml --lib --target aarch64-apple-ios-sim
+
+      - name: Build unsigned iOS Simulator .app via Xcode
+        working-directory: app/src-tauri/gen/apple
+        env:
+          RUSTUP_TOOLCHAIN: '1.97.1'
+        run: |
+          SCHEME=$(xcodebuild -list -json | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); const s = d.project.schemes.find(x => x.includes('iOS')) || d.project.schemes[0]; console.log(s);")
+          echo "Building iOS Simulator scheme: $SCHEME"
+          xcodebuild \
+            -scheme "$SCHEME" \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Package & upload iOS Simulator .app artifact
+        run: |
+          mkdir -p dist-ios-sim
+          find app/src-tauri/gen/apple/build/Build/Products/Debug-iphonesimulator -maxdepth 1 -name '*.app' -exec cp -R {} dist-ios-sim/ \;
+          ls -la dist-ios-sim
+
+      - name: Upload iOS Simulator .app
+        uses: actions/upload-artifact@v4
+        with:
+          name: hy-dictionary-ios-simulator-app
+          path: dist-ios-sim/*.app
+          if-no-files-found: error
