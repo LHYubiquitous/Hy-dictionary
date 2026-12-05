@@ -1,8 +1,12 @@
 # Hy-dictionary
 
+**English** | [简体中文](README.zh-CN.md)
+
 An offline-first, dictionary-first, AI-optional desktop dictionary and translator built with **Tauri 2 + Rust (`hy-core` / `mdictlib`) + Web UI** for **macOS, Windows, and Linux**.
 
-Start with [PRD.md](PRD.md), [STATUS.md](STATUS.md), [DECISIONS.md](DECISIONS.md), and [ROADMAP.md](ROADMAP.md). The detailed baseline specification is in [CrossPlatform_Dictionary_PRD_v0.2.md](CrossPlatform_Dictionary_PRD_v0.2.md).
+Download prebuilt installers from **[GitHub Releases (v0.1.0)](https://github.com/LHYubiquitous/Hy-dictionary/releases/tag/v0.1.0)** (Windows `.exe`/`.msi`, macOS `.dmg`, Linux `.deb`/`.rpm`/`.AppImage`), or see [README.zh-CN.md](README.zh-CN.md) for a step-by-step Chinese setup guide.
+
+Project docs: [PRD.md](PRD.md) · [STATUS.md](STATUS.md) · [DECISIONS.md](DECISIONS.md) · [ROADMAP.md](ROADMAP.md) · [Browser Extension Plan](docs/PLAN_BROWSER_EXTENSION.md) · [Mobile Plan](docs/PLAN_MOBILE.md).
 
 ## Platform Support & Prerequisites
 
