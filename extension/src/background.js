@@ -12,6 +12,7 @@ import {
   hybridAskAi,
   hybridLookup,
   hybridTranslate,
+  hybridTranslateBatch,
   normalizeSettings,
   openInDesktop,
   testBridgeConnection,
@@ -47,6 +48,9 @@ export function pickPublicConfig(settings) {
     standaloneOnlineEnabled: s.standaloneOnlineEnabled,
     triggerMode: s.triggerMode,
     blockedSites: s.blockedSites,
+    immersiveFabEnabled: s.immersiveFabEnabled,
+    immersiveDisplayMode: s.immersiveDisplayMode,
+    immersiveTargetLang: s.immersiveTargetLang,
   };
 }
 
@@ -152,8 +156,19 @@ export function createBackgroundController({
         const result = await hybridTranslate(message.query, settings, {
           fetchImpl,
           forceSentence: message.forceSentence !== false,
+          targetLang: message.targetLang || settings.immersiveTargetLang || "auto",
         });
         return { ok: true, result };
+      }
+
+      case "HY_TRANSLATE_BATCH": {
+        const settings = await getSettings();
+        const batch = await hybridTranslateBatch(message.items, settings, {
+          fetchImpl,
+          targetLang: message.targetLang || settings.immersiveTargetLang || "auto",
+          concurrency: message.concurrency || 3,
+        });
+        return { ok: true, ...batch };
       }
 
       case "HY_ASK_AI": {

@@ -552,3 +552,108 @@
   color: var(--hy-text-muted);
   padding: 6px 2px;
 }
+
+/* EXT-08: Immersive page translation floating ball (docked on right edge inside closed Shadow DOM) */
+.hy-fab-wrap {
+  position: fixed;
+  right: 0;
+  top: 62%;
+  z-index: 2147483645;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  user-select: none;
+  touch-action: none;
+}
+
+.hy-fab-menu {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 999px;
+  background: var(--hy-bg);
+  border: 1px solid var(--hy-border);
+  box-shadow: var(--hy-shadow);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(8px);
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+
+.hy-fab-wrap:hover .hy-fab-menu,
+.hy-fab-wrap:focus-within .hy-fab-menu {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(0);
+}
+
+.hy-fab {
+  appearance: none;
+  position: relative;
+  height: 38px;
+  min-width: 38px;
+  padding: 0 9px 0 11px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-right: none;
+  border-radius: 999px 0 0 999px;
+  background: linear-gradient(180deg, var(--hy-brand), var(--hy-brand-deep));
+  color: #ffffff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  opacity: 0.86;
+  box-shadow: 0 6px 18px rgba(77, 9, 19, 0.34);
+  transition: opacity 0.14s ease, transform 0.14s ease, background 0.16s ease;
+}
+
+.hy-fab:hover {
+  opacity: 1;
+  transform: translateX(-2px);
+}
+
+.hy-fab.hy-fab-active {
+  opacity: 1;
+  background: linear-gradient(180deg, #16803d, #115e2e);
+  box-shadow: 0 6px 18px rgba(22, 128, 61, 0.38);
+}
+
+.hy-fab.hy-fab-busy {
+  opacity: 1;
+}
+
+.hy-fab-count {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.hy-toast {
+  position: fixed;
+  right: 14px;
+  bottom: 18px;
+  z-index: 2147483647;
+  max-width: min(360px, calc(100vw - 28px));
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--hy-bg);
+  color: var(--hy-text);
+  border: 1px solid var(--hy-border);
+  box-shadow: var(--hy-shadow);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+
+.hy-toast-msg {
+  flex: 1;
+}
+

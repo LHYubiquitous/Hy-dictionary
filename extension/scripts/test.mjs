@@ -15,6 +15,7 @@ import {
   hybridAskAi,
   hybridLookup,
   hybridTranslate,
+  hybridTranslateBatch,
   openInDesktop,
   parseAiMarkdownSections,
   sanitizeBridgeUrl,
@@ -743,4 +744,110 @@ test("EXT-06 Safari Web Extension browser.* Promise API compatibility (messaging
   assert.ok(args.includes("--bundle-identifier"));
   assert.ok(args.includes("dev.hy.dictionary.safari"));
   assert.equal(args[args.length - 1], "/tmp/safari-webext");
+});
+
+test("EXT-08 hybridTranslateBatch, background routing, and paragraph filter (EN <-> ZH)", async () => {
+  const shared = loadSharedModule();
+  // Paragraph filtering: prose accepted, code/URLs/numbers/same-target skipped
+  assert.equal(shared.isTranslatableParagraph("She decided to back out of the deal.", "auto"), true);
+  assert.equal(shared.isTranslatableParagraph("她决定退出这笔交易。", "auto"), true);
+  assert.equal(shared.isTranslatableParagraph("https://github.com/LHYubiquitous/Hy-dictionary", "auto"), false);
+  assert.equal(shared.isTranslatableParagraph("/usr/local/bin/node", "auto"), false);
+  assert.equal(shared.isTranslatableParagraph("2026", "auto"), false);
+  assert.equal(shared.isTranslatableParagraph("{ a: 1, b: [2, 3] }", "auto"), false);
+  assert.equal(shared.isTranslatableParagraph("这是纯中文段落。", "zh"), false);
+  assert.equal(shared.isTranslatableParagraph("Pure English paragraph.", "en"), false);
+
+  // Batch translation via bridge (both EN->ZH and ZH->EN)
+  const seen = [];
+  const bridgeBatch = await hybridTranslateBatch(
+    [
+      { id: "p1", text: "Hello world from browser." },
+      { id: "p2", text: "这是一段中文测试文本。" },
+    ],
+    { ...DEFAULT_SETTINGS, bridgeToken: "d".repeat(64) },
+    {
+      fetchImpl: async (url, init) => {
+        const body = JSON.parse(init.body);
+        seen.push(body.query);
+        const tr = /[\u4e00-\u9fff]/.test(body.query)
+          ? "This is a Chinese test paragraph."
+          : "来自浏览器的你好世界。";
+        return jsonResponse({
+          is_sentence: true,
+          tokens: [],
+          translation: {
+            source: body.query,
+            translation: tr,
+            segments: [],
+            status: "translated",
+            provider: "argos-local",
+            provenance: "translation",
+            network: "offline",
+            message: null,
+          },
+        });
+      },
+      concurrency: 2,
+    }
+  );
+  assert.equal(bridgeBatch.fatalError, null);
+  assert.equal(bridgeBatch.results.length, 2);
+  assert.equal(bridgeBatch.results[0].translation, "来自浏览器的你好世界。");
+  assert.equal(bridgeBatch.results[1].translation, "This is a Chinese test paragraph.");
+  assert.equal(seen.length, 2);
+
+  // Fatal D-003 online_disabled aborts batch immediately without spamming network
+  let calls = 0;
+  const aborted = await hybridTranslateBatch(
+    [
+      { id: "p1", text: "Paragraph one." },
+      { id: "p2", text: "Paragraph two." },
+      { id: "p3", text: "Paragraph three." },
+    ],
+    { ...DEFAULT_SETTINGS, bridgeEnabled: false, standaloneOnlineEnabled: false },
+    {
+      fetchImpl: async () => {
+        calls += 1;
+        throw new Error("must not call network when disabled");
+      },
+      concurrency: 1,
+    }
+  );
+  assert.equal(calls, 0);
+  assert.equal(aborted.fatalError?.status, "online_disabled");
+  assert.equal(aborted.results.length, 1);
+
+  // Background controller exposes immersive public config & routes HY_TRANSLATE_BATCH
+  const ctrl = createBackgroundController({
+    loadSettings: async () => ({ ...DEFAULT_SETTINGS, bridgeToken: "e".repeat(64) }),
+    saveSettings: async () => {},
+    fetchImpl: async () =>
+      jsonResponse({
+        is_sentence: true,
+        tokens: [],
+        translation: {
+          source: "Hello",
+          translation: "你好",
+          segments: [],
+          status: "translated",
+          provider: "argos-local",
+          provenance: "translation",
+          network: "offline",
+          message: null,
+        },
+      }),
+  });
+  const pub = await ctrl.handleMessage({ type: "HY_GET_PUBLIC_CONFIG" }, { url: "https://example.com" });
+  assert.equal(pub.config.immersiveFabEnabled, true);
+  assert.equal(pub.config.immersiveDisplayMode, "bilingual");
+  assert.equal(pub.config.immersiveTargetLang, "auto");
+  assert.equal("bridgeToken" in pub.config, false);
+
+  const bResp = await ctrl.handleMessage(
+    { type: "HY_TRANSLATE_BATCH", items: [{ id: "1", text: "Hello world." }] },
+    { url: "https://example.com" }
+  );
+  assert.equal(bResp.ok, true);
+  assert.equal(bResp.results[0].translation, "你好");
 });

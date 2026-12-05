@@ -28,6 +28,7 @@
   const queryMode = document.getElementById("query-mode");
   const queryInput = document.getElementById("query-input");
   const searchBtn = document.getElementById("search-btn");
+  const translatePageBtn = document.getElementById("translate-page-btn");
   const quickTrigger = document.getElementById("quick-trigger");
   const siteToggleBtn = document.getElementById("site-toggle");
   const statusLine = document.getElementById("status-line");
@@ -41,6 +42,7 @@
 
   let settings = null;
   let currentHost = "";
+  let activeTabId = null;
   let currentQuery = "";
   let lookupSeq = 0;
   let aiSeq = 0;
@@ -84,15 +86,43 @@
       : `Exclude ${currentHost} from webpage selection lookup`;
   }
 
+  function renderPageTranslateBtn(active) {
+    if (!translatePageBtn) return;
+    translatePageBtn.textContent = active ? "Restore Original" : "Translate Page";
+    translatePageBtn.classList.toggle("hy-btn-primary", !active);
+  }
+
+  async function sendToActiveTab(payload) {
+    if (!activeTabId || !ext?.tabs?.sendMessage) return null;
+    try {
+      if (globalThis.browser?.tabs?.sendMessage) {
+        return await globalThis.browser.tabs.sendMessage(activeTabId, payload);
+      }
+      return await new Promise((resolve) => {
+        ext.tabs.sendMessage(activeTabId, payload, (resp) => {
+          if (ext.runtime?.lastError) resolve(null);
+          else resolve(resp || null);
+        });
+      });
+    } catch {
+      return null;
+    }
+  }
+
   async function detectActiveTabHost() {
     try {
       const tabs = await ext?.tabs?.query?.({ active: true, currentWindow: true });
       const tab = Array.isArray(tabs) ? tabs[0] : null;
       if (!tab?.url) return;
+      activeTabId = tab.id ?? null;
       const u = new URL(tab.url);
       if (u.protocol === "http:" || u.protocol === "https:") {
         currentHost = u.hostname.toLowerCase();
         renderSiteToggle();
+        const st = await sendToActiveTab({ type: "HY_GET_PAGE_TRANSLATE_STATE" });
+        if (st?.ok) renderPageTranslateBtn(Boolean(st.active));
+      } else {
+        translatePageBtn.disabled = true;
       }
     } catch {
       // Ignore restricted tab URLs
@@ -189,6 +219,18 @@
       openDesktopBtn.textContent = "Open in Desktop ↗";
       openDesktopBtn.disabled = false;
     }, 1500);
+  });
+
+  translatePageBtn.addEventListener("click", async () => {
+    const resp = await sendToActiveTab({ type: "HY_TOGGLE_PAGE_TRANSLATE" });
+    if (resp?.ok) {
+      renderPageTranslateBtn(Boolean(resp.active));
+      statusLine.textContent = resp.active
+        ? "Translating page (bilingual EN ↔ ZH)…"
+        : "Original webpage restored.";
+    } else {
+      statusLine.textContent = "Reload the webpage to enable page translation on this tab.";
+    }
   });
 
   quickTrigger.addEventListener("change", async () => {

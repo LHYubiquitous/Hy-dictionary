@@ -164,6 +164,45 @@
       </div>
     </section>
 
+    <!-- Section 4: Immersive Bilingual Page Translation (EXT-08) -->
+    <section class="card-group">
+      <div class="card-group-head">
+        <h2>4. Immersive Page Translation (Alt+T)</h2>
+      </div>
+      <div class="hint">
+        One-click EN ↔ ZH bilingual translation for visible paragraphs via floating ball, <code>Alt+T</code> shortcut, or toolbar Popup. Skips code blocks, navigation, and forms automatically.
+      </div>
+
+      <div class="form-row">
+        <div class="form-label">
+          <div class="form-label-title">Show floating translate ball</div>
+          <div class="hint">Docked on the right edge of webpages (draggable vertically; <code>Alt+T</code> works even when hidden).</div>
+        </div>
+        <input id="immersive-fab" type="checkbox">
+      </div>
+
+      <div class="form-row">
+        <div class="form-label">
+          <div class="form-label-title">Default display style</div>
+        </div>
+        <select id="immersive-display" class="form-control input-wide" aria-label="Immersive display style">
+          <option value="bilingual">Bilingual (Original + Translation)</option>
+          <option value="translated">Translation Only</option>
+        </select>
+      </div>
+
+      <div class="form-row">
+        <div class="form-label">
+          <div class="form-label-title">Target language</div>
+        </div>
+        <select id="immersive-target" class="form-control input-wide" aria-label="Immersive target language">
+          <option value="auto">Auto (EN → ZH &amp; ZH → EN)</option>
+          <option value="zh">Always Simplified Chinese (EN → ZH)</option>
+          <option value="en">Always English (ZH → EN)</option>
+        </select>
+      </div>
+    </section>
+
     <footer class="options-footer">
       <span id="save-status" class="hint" role="status"></span>
       <div class="options-footer-actions">

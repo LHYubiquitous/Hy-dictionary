@@ -28,6 +28,9 @@
   const aiKeyToggle = document.getElementById("ai-key-toggle");
 
   const blockedSites = document.getElementById("blocked-sites");
+  const immersiveFab = document.getElementById("immersive-fab");
+  const immersiveDisplay = document.getElementById("immersive-display");
+  const immersiveTarget = document.getElementById("immersive-target");
   const saveStatus = document.getElementById("save-status");
   const resetBtn = document.getElementById("reset-btn");
   const saveBtn = document.getElementById("save-btn");
@@ -44,6 +47,9 @@
     standaloneAiModel: "",
     triggerMode: "icon",
     blockedSites: [],
+    immersiveFabEnabled: true,
+    immersiveDisplayMode: "bilingual",
+    immersiveTargetLang: "auto",
   };
 
   function bindPasswordToggle(inputEl, btnEl) {
@@ -82,6 +88,9 @@
     aiApiKey.value = s.standaloneAiApiKey || "";
     setTriggerMode(s.triggerMode || "icon");
     blockedSites.value = Array.isArray(s.blockedSites) ? s.blockedSites.join("\n") : "";
+    immersiveFab.checked = s.immersiveFabEnabled !== false;
+    immersiveDisplay.value = s.immersiveDisplayMode || "bilingual";
+    immersiveTarget.value = s.immersiveTargetLang || "auto";
     syncConditionalRows();
   }
 
@@ -102,6 +111,9 @@
       standaloneAiModel: aiModel.value.trim(),
       triggerMode: getTriggerMode(),
       blockedSites: sites,
+      immersiveFabEnabled: immersiveFab.checked,
+      immersiveDisplayMode: immersiveDisplay.value,
+      immersiveTargetLang: immersiveTarget.value,
     };
   }
 

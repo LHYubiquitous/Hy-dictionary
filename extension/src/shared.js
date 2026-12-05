@@ -67,6 +67,49 @@
     return text;
   }
 
+  function isPrimarilyChineseText(text) {
+    let cjk = 0;
+    let alpha = 0;
+    for (const ch of String(text || "")) {
+      const code = ch.codePointAt(0);
+      if (code >= 0x4e00 && code <= 0x9fff) cjk += 1;
+      else if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) alpha += 1;
+    }
+    return cjk > 0 && cjk * 2 >= alpha;
+  }
+
+  /**
+   * Filters prose paragraphs suitable for immersive EN<->ZH page translation.
+   * Rejects pure numbers, URLs, file paths, code identifiers, and already-target-language blocks.
+   */
+  function isTranslatableParagraph(raw, targetLang = "auto") {
+    const text = String(raw || "").replace(/\s+/g, " ").trim();
+    if (text.length < 2 || text.length > 4000) return false;
+    // Skip pure URLs, emails, or paths
+    if (/^(https?:\/\/\S+|\S+@\S+\.\S+|\/[\w./-]+)$/i.test(text)) return false;
+
+    let cjk = 0;
+    let latin = 0;
+    for (const ch of text) {
+      const code = ch.codePointAt(0);
+      if (code >= 0x4e00 && code <= 0x9fff) cjk += 1;
+      else if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) latin += 1;
+    }
+    if (cjk === 0 && latin < 2) return false;
+    // Skip short single-token UI labels/breadcrumbs unless Chinese phrase
+    if (cjk === 0 && latin < 4 && !/\s/.test(text)) return false;
+    // Skip lines that look overwhelmingly like code/symbols
+    if (cjk === 0 && (latin / text.length) < 0.35) return false;
+
+    if (targetLang === "zh" && cjk > 0 && latin < 8 && isPrimarilyChineseText(text)) {
+      return false;
+    }
+    if (targetLang === "en" && cjk === 0) {
+      return false;
+    }
+    return true;
+  }
+
   function isHostBlocked(hostname, blockedSites) {
     const host = String(hostname || "").trim().toLowerCase().replace(/\.$/, "");
     if (!host || !Array.isArray(blockedSites) || blockedSites.length === 0) return false;
@@ -464,6 +507,8 @@
     getExt,
     sendMessage,
     normalizeSelectionText,
+    isPrimarilyChineseText,
+    isTranslatableParagraph,
     isHostBlocked,
     clampPopoverPosition,
     copyToClipboard,
