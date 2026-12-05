@@ -1890,14 +1890,19 @@ function renderOfflineModelStatus(st) {
     offlinePkgPill.textContent = 'Installed ✓';
     offlinePkgInstall.classList.add('hidden');
     offlinePkgRemove.classList.remove('hidden');
+  } else if (st.state === 'installed_partial') {
+    offlinePkgPill.textContent = 'Partial';
+    offlinePkgInstall.textContent = 'Add Missing Direction';
+    offlinePkgInstall.classList.remove('hidden');
+    offlinePkgRemove.classList.remove('hidden');
   } else if (st.state === 'installed_dev') {
     offlinePkgPill.textContent = 'Dev Local';
-    offlinePkgInstall.textContent = 'Install to App Data';
+    offlinePkgInstall.textContent = 'Install EN ↔ ZH';
     offlinePkgInstall.classList.remove('hidden');
     offlinePkgRemove.classList.add('hidden');
   } else {
     offlinePkgPill.textContent = 'Not Installed';
-    offlinePkgInstall.textContent = 'Download (~70 MB)';
+    offlinePkgInstall.textContent = 'Download EN ↔ ZH (~138 MB)';
     offlinePkgInstall.classList.remove('hidden');
     offlinePkgRemove.classList.add('hidden');
   }
