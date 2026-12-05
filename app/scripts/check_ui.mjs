@@ -14,11 +14,11 @@ const html = fs.readFileSync(htmlPath, "utf8");
 const js = fs.readFileSync(jsPath, "utf8");
 const css = fs.readFileSync(cssPath, "utf8");
 
-if (!html.includes("viewport-fit=cover")) {
-  console.error("index.html is missing viewport-fit=cover meta tag for mobile safe areas.");
+if (!html.includes("viewport-fit=cover") || !html.includes("user-scalable=no")) {
+  console.error("index.html is missing viewport-fit=cover or user-scalable=no meta attributes for mobile.");
   process.exit(1);
 }
-for (const token of ["safe-area-inset-top", "safe-area-inset-bottom", "@media (max-width: 720px)"]) {
+for (const token of ["safe-area-inset-top", "safe-area-inset-bottom", "@media (max-width: 720px)", "height: 90dvh", "hySheetUp", "--content-scale"]) {
   if (!css.includes(token)) {
     console.error(`style.css is missing required responsive mobile token: ${token}`);
     process.exit(1);

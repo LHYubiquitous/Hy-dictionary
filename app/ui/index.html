@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#7E1322">
 <title>Hy-dictionary</title>
 <link rel="icon" type="image/png" href="assets/logo-32.png">
@@ -183,6 +183,26 @@
               <label class="mod-toggle"><input type="checkbox" data-mod="examples" checked> <span>Examples 例句</span></label>
               <label class="mod-toggle"><input type="checkbox" data-mod="etymology" checked> <span>Etymology 词源</span></label>
               <label class="mod-toggle"><input type="checkbox" data-mod="phrases" checked> <span>Phrases 短语</span></label>
+            </div>
+          </div>
+
+          <div class="settings-group">
+            <div class="settings-group-title">Reading Font Size</div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div>Entry &amp; translation text size <span id="font-scale-val" class="status-pill" style="margin-left:6px;">100%</span></div>
+                <div class="settings-hint">Adjusts dictionary definitions, examples, sentences, and AI text.</div>
+              </div>
+              <div class="font-scale-ctrl">
+                <button id="font-scale-dec" type="button" class="btn-sm" aria-label="Decrease font size">A−</button>
+                <input id="font-scale-range" type="range" min="85" max="140" step="5" value="100" aria-label="Reading font size percentage">
+                <button id="font-scale-inc" type="button" class="btn-sm" aria-label="Increase font size">A+</button>
+                <button id="font-scale-reset" type="button" class="btn-sm">Reset</button>
+              </div>
+            </div>
+            <div class="font-scale-preview">
+              <div class="sense-en">move fast on foot</div>
+              <div class="sense-zh">跑；奔跑</div>
             </div>
           </div>
 

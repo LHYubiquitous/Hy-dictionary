@@ -71,6 +71,7 @@ let latest = 0;
 let aiReqId = 0;
 let debounceTimer = null;
 let defaultView = localStorage.getItem('hy_default_view') || 'structured';
+let fontScalePct = Math.min(140, Math.max(85, parseInt(localStorage.getItem('hy_font_scale') || '100', 10) || 100));
 let modules = { phonetics: true, pos: true, definitions: true, examples: true, etymology: true, phrases: true };
 let aiConfig = { active_profile_id: 'gemini', profiles: [] };
 let historyState = { max_items: 100, items: [] };
@@ -327,24 +328,125 @@ function switchSettingsTab(tabKey) {
   });
 }
 
+const settingsShell = settingsModal.querySelector('.settings-shell');
+let settingsCloseTimer = null;
+
 function openSettings(tabKey) {
+  if (settingsCloseTimer) { clearTimeout(settingsCloseTimer); settingsCloseTimer = null; }
+  settingsModal.classList.remove('closing');
+  if (settingsShell) {
+    settingsShell.style.animation = '';
+    settingsShell.style.transform = '';
+    settingsShell.style.transition = '';
+  }
   if (tabKey) switchSettingsTab(tabKey);
   settingsModal.classList.remove('hidden');
+}
+
+function closeSettings(fromDrag = false) {
+  if (settingsModal.classList.contains('hidden')) return;
+  if (window.innerWidth <= 720) {
+    if (settingsCloseTimer) return;
+    if (fromDrag && settingsShell) {
+      settingsShell.style.animation = 'none';
+      settingsShell.style.transition = 'transform 200ms cubic-bezier(0.4, 0, 1, 1)';
+      settingsShell.style.transform = 'translateY(100%)';
+    } else if (settingsShell) {
+      settingsShell.style.animation = '';
+      settingsShell.style.transform = '';
+      settingsShell.style.transition = '';
+    }
+    settingsModal.classList.add('closing');
+    settingsCloseTimer = setTimeout(() => {
+      settingsModal.classList.add('hidden');
+      settingsModal.classList.remove('closing');
+      if (settingsShell) {
+        settingsShell.style.animation = '';
+        settingsShell.style.transform = '';
+        settingsShell.style.transition = '';
+      }
+      settingsCloseTimer = null;
+    }, 210);
+  } else {
+    settingsModal.classList.add('hidden');
+  }
+}
+
+// Swipe down on mobile Settings sheet grab area / nav / header to dismiss smoothly
+if (settingsShell) {
+  let swipeStartX = null;
+  let swipeStartY = null;
+  let swipeActive = false;
+  let swipeDy = 0;
+
+  settingsShell.addEventListener('touchstart', (ev) => {
+    if (window.innerWidth > 720 || ev.touches.length !== 1) return;
+    const inHeaderArea = ev.target === settingsShell
+      || Boolean(ev.target.closest('.settings-nav, .modal-head'));
+    if (!inHeaderArea) return;
+    swipeStartX = ev.touches[0].clientX;
+    swipeStartY = ev.touches[0].clientY;
+    swipeActive = false;
+    swipeDy = 0;
+  }, { passive: true });
+
+  settingsShell.addEventListener('touchmove', (ev) => {
+    if (swipeStartY === null || ev.touches.length !== 1) return;
+    const dx = ev.touches[0].clientX - swipeStartX;
+    const dy = ev.touches[0].clientY - swipeStartY;
+    if (!swipeActive) {
+      if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 8) {
+        // Horizontal scroll on settings tab strip: abort vertical swipe
+        swipeStartX = null;
+        swipeStartY = null;
+        return;
+      }
+      if (dy > 8 && dy > Math.abs(dx)) {
+        swipeActive = true;
+        settingsShell.style.animation = 'none';
+        settingsShell.style.transition = 'none';
+      } else {
+        return;
+      }
+    }
+    if (dy > 0) {
+      swipeDy = dy;
+      settingsShell.style.transform = `translateY(${dy}px)`;
+      ev.preventDefault();
+    }
+  }, { passive: false });
+
+  const finishSwipe = () => {
+    if (swipeStartY === null) return;
+    swipeStartX = null;
+    swipeStartY = null;
+    if (!swipeActive) return;
+    swipeActive = false;
+    if (swipeDy > 80) {
+      closeSettings(true);
+    } else {
+      settingsShell.style.transition = 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1)';
+      settingsShell.style.transform = 'translateY(0)';
+    }
+    swipeDy = 0;
+  };
+  settingsShell.addEventListener('touchend', finishSwipe, { passive: true });
+  settingsShell.addEventListener('touchcancel', finishSwipe, { passive: true });
 }
 
 document.querySelectorAll('.settings-tab').forEach((btn) => {
   btn.addEventListener('click', () => switchSettingsTab(btn.dataset.tab));
 });
 document.getElementById('settings-open').addEventListener('click', () => openSettings());
-document.getElementById('settings-close').addEventListener('click', () => settingsModal.classList.add('hidden'));
+document.getElementById('settings-close').addEventListener('click', () => closeSettings());
 settingsModal.addEventListener('click', (ev) => {
-  if (ev.target === settingsModal) settingsModal.classList.add('hidden');
+  if (ev.target === settingsModal) closeSettings();
 });
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape') {
     hidePopover();
     historyPopover.classList.add('hidden');
-    if (!settingsModal.classList.contains('hidden')) settingsModal.classList.add('hidden');
+    if (!settingsModal.classList.contains('hidden')) closeSettings();
     return;
   }
   const mod = ev.metaKey || ev.ctrlKey;
@@ -353,10 +455,10 @@ document.addEventListener('keydown', (ev) => {
   if (k === ',' && !ev.shiftKey) {
     ev.preventDefault();
     if (settingsModal.classList.contains('hidden')) openSettings();
-    else settingsModal.classList.add('hidden');
+    else closeSettings();
   } else if ((k === 'k' || k === 'l') && !ev.shiftKey) {
     ev.preventDefault();
-    settingsModal.classList.add('hidden');
+    closeSettings();
     historyPopover.classList.add('hidden');
     q.focus();
     q.select();
@@ -514,6 +616,46 @@ document.querySelectorAll('#view-mode-picker .view-card').forEach((card) => {
   });
 });
 syncViewModePicker();
+
+// Reading Font Size control (persisted locally; works across Desktop, iPhone, iPad & Android)
+const fontScaleVal = document.getElementById('font-scale-val');
+const fontScaleRange = document.getElementById('font-scale-range');
+function applyFontScale(pct) {
+  const clamped = Math.min(140, Math.max(85, Math.round(pct / 5) * 5));
+  fontScalePct = clamped;
+  localStorage.setItem('hy_font_scale', String(clamped));
+  document.documentElement.style.setProperty('--content-scale', String(clamped / 100));
+  if (fontScaleVal) fontScaleVal.textContent = `${clamped}%`;
+  if (fontScaleRange) fontScaleRange.value = String(clamped);
+  document.querySelectorAll('iframe.entry-frame').forEach((frame) => {
+    try {
+      const doc = frame.contentDocument;
+      if (doc?.body) {
+        doc.body.style.fontSize = `${clamped}%`;
+        frame.style.height = `${Math.max(90, doc.documentElement.scrollHeight + 16)}px`;
+      }
+    } catch (_) {}
+  });
+}
+if (fontScaleRange) {
+  fontScaleRange.addEventListener('input', () => applyFontScale(parseInt(fontScaleRange.value, 10) || 100));
+}
+document.getElementById('font-scale-dec')?.addEventListener('click', () => applyFontScale(fontScalePct - 5));
+document.getElementById('font-scale-inc')?.addEventListener('click', () => applyFontScale(fontScalePct + 5));
+document.getElementById('font-scale-reset')?.addEventListener('click', () => applyFontScale(100));
+applyFontScale(fontScalePct);
+
+// Disable iOS/Android pinch-to-zoom gestures on mobile (use Settings -> Display -> Reading Font Size instead)
+for (const evName of ['gesturestart', 'gesturechange', 'gestureend']) {
+  document.addEventListener(evName, (ev) => {
+    if (platformInfo.is_mobile) ev.preventDefault();
+  }, { passive: false });
+}
+document.addEventListener('touchmove', (ev) => {
+  if (platformInfo.is_mobile && (ev.touches.length > 1 || (typeof ev.scale === 'number' && ev.scale !== 1))) {
+    ev.preventDefault();
+  }
+}, { passive: false });
 
 function resetAiResult(tab = activeTab()) {
   if (!tab.ai) tab.ai = { state: 'idle', reqId: 0, streamId: '', streamText: '', res: null, error: null };
@@ -1483,7 +1625,7 @@ function renderSearchHits(query, res) {
       frameRef = frame;
       frame.className = 'entry-frame';
       frame.sandbox = 'allow-same-origin';
-      frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:8px;font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei UI","Noto Sans CJK SC",system-ui,sans-serif;line-height:1.5;color:#111;background:#fff;}img{max-width:100%;height:auto;}</style></head><body>${hit.rendered_html}</body></html>`;
+      frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:8px;font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei UI","Noto Sans CJK SC",system-ui,sans-serif;font-size:${fontScalePct}%;line-height:1.5;color:#111;background:#fff;}img{max-width:100%;height:auto;}</style></head><body>${hit.rendered_html}</body></html>`;
       frame.addEventListener('load', () => {
         try {
           const doc = frame.contentDocument;
