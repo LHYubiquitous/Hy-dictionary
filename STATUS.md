@@ -142,7 +142,14 @@ Updated: 2026-12-01 (Australia/Sydney). Phase 0 in progress. No Desktop MVP exis
     - **Side Panel:** sentence lookup rendered 2 bilingual segments + recent history chip.
     - **Live webpages (Wikipedia `Serendipity`, `example.com`, and a dark `#0d1117` strict-CSP fixture):** text selection mounted `[data-hy-dict-root="1"]` with `shadowRoot === null` (closed Shadow DOM confirmed), sent `0` network calls on selection alone (icon-click privacy rule), and explicit `Alt+D` sent authenticated `/v1/search` with `Origin: chrome-extension://<id>` without triggering AI.
     - **Offline fallback:** stopping the bridge degraded Popup cleanly to `Desktop Offline` with D-003 opt-in notice (`standalone online translation is disabled`).
-  - **Refreshed local macOS test totals:** `hy-core` **24/24**, `app_lib` (including `bridge.rs`) **16/16**, `extension/scripts/test.mjs` **17/17**, `app/scripts/check_ui.mjs` **73 DOM IDs**. **Remaining remote CI gate:** pushing `feat/browser-extension` to run Windows/Linux/macOS bridge + extension tests and `macos-latest` Xcode Safari Web Extension build.
+  - **Refreshed local macOS test totals:** `hy-core` **24/24**, `app_lib` (including `bridge.rs`) **16/16**, `extension/scripts/test.mjs` **17/17**, `app/scripts/check_ui.mjs` **73 DOM IDs**.
+- **Browser Extension 3-OS + Xcode CI verification passed (commit `942a521`, 2026-12-06).**
+  - Pushed `feat/browser-extension` (`942a521`) to `origin/feat/browser-extension` without force-push.
+  - [Browser Extension CI run 47550730413](https://github.com/LHYubiquitous/Hy-dictionary/actions/runs/47550730413) passed **7/7**:
+    - **Windows (`windows-latest`):** `Extension Test & Pack` passed (21 s, 17/17 tests + `Expand-Archive` ZIP check); `Desktop Bridge Tests` passed (3m02s, `bridge.rs` + `BCryptGenRandom` + `app_lib` 16/16 + `check_ui.mjs`).
+    - **Linux (`ubuntu-latest` / `ubuntu-22.04`):** `Extension Test & Pack` passed (9 s, uploaded `hy-dictionary-chromium-extension` `.zip` artifact); `Desktop Bridge Tests` passed (2m25s).
+    - **macOS (`macos-latest`):** `Extension Test & Pack` passed (10 s); `Desktop Bridge Tests` passed (2m12s); **`Safari Web Extension Build Check` passed (56 s)** — verified real `xcrun safari-web-extension-converter` + `xcodebuild -configuration Release CODE_SIGNING_ALLOWED=NO build` with full Xcode.
+  - [Phase 0 probes run 47550730107](https://github.com/LHYubiquitous/Hy-dictionary/actions/runs/47550730107) also passed. **Not yet interactively verified:** live macOS/iOS Safari browser UI click-through (requires Apple developer signing or Safari Develop → Allow Unsigned Extensions on a Mac with Xcode) and interactive desktop GUI click-through on Windows/Linux.
 
 ## Next exact tasks
 
