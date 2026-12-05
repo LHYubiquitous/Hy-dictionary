@@ -152,29 +152,16 @@ jobs:
       - name: Cargo check app_lib for iOS Simulator target
         run: cargo +1.97.1 check --locked --manifest-path app/src-tauri/Cargo.toml --lib --target aarch64-apple-ios-sim
 
-      - name: Build unsigned iOS Simulator .app via Xcode
-        working-directory: app/src-tauri/gen/apple
+      - name: Build unsigned iOS Simulator .app via Tauri 2 CLI
+        working-directory: app
         env:
           RUSTUP_TOOLCHAIN: '1.97.1'
-        run: |
-          SCHEME=$(xcodebuild -list -json | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); const s = d.project.schemes.find(x => x.includes('iOS')) || d.project.schemes[0]; console.log(s);")
-          echo "Building iOS Simulator scheme: $SCHEME"
-          xcodebuild \
-            -scheme "$SCHEME" \
-            -configuration debug \
-            -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath build \
-            ARCHS=arm64 \
-            ONLY_ACTIVE_ARCH=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            build
+        run: npx tauri ios build --target aarch64-sim --debug --no-sign --ci
 
-      - name: Package & upload iOS Simulator .app artifact
+      - name: Package iOS Simulator .app artifact
         run: |
           mkdir -p dist-ios-sim
-          find app/src-tauri/gen/apple/build/Build/Products -maxdepth 2 -iname '*.app' -exec cp -R {} dist-ios-sim/ \;
+          find app/src-tauri/gen/apple/build -iname '*.app' -maxdepth 5 -exec cp -R {} dist-ios-sim/ \;
           ls -la dist-ios-sim
 
       - name: Upload iOS Simulator .app

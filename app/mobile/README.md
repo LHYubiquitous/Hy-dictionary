@@ -38,14 +38,8 @@ npx tauri icon ../assets/brand/logo_a2/png/logo_a2_1024.png
 Build unsigned iOS Simulator `.app`:
 
 ```bash
-cd app/src-tauri/gen/apple
-xcodebuild \
-  -scheme hy-dictionary-app_iOS \
-  -configuration Debug \
-  -sdk iphonesimulator \
-  -destination 'generic/platform=iOS Simulator' \
-  CODE_SIGNING_ALLOWED=NO \
-  build
+cd app
+npx tauri ios build --target aarch64-sim --debug --no-sign --ci
 ```
 
 Included native integrations:
