@@ -608,11 +608,162 @@ button:hover, select:hover { background: var(--surface-hover); }
 .sources-mobile-list { display: none; }
 
 /* ==========================================================================
-   Touch-first Mobile & Narrow Viewport Adaptation (<= 720px / iOS & Android)
+   Touch-first Mobile (iPhone + Android) & iPad Landscape Adaptation
    ========================================================================== */
 body.is-mobile {
   -webkit-tap-highlight-color: transparent;
   overscroll-behavior-y: contain;
+}
+
+/* Prevent iOS/iPadOS WKWebView auto-zoom on focusing any form control (< 16px triggers zoom) */
+body.is-mobile input:not([type="checkbox"]):not([type="radio"]),
+body.is-mobile textarea,
+body.is-mobile select {
+  font-size: 16px !important;
+}
+
+/* On all touch/mobile platforms (including iPad landscape), prefer touch cards + ↑/↓ over mouse-drag tables */
+body.is-mobile .desktop-dict-table { display: none; }
+body.is-mobile .sources-mobile-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Shared mobile card styles (used on <= 720px AND on iPad landscape via body.is-mobile) */
+.dict-m-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dict-m-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dict-m-order {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  min-width: 24px;
+}
+.dict-m-reorder {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: auto;
+}
+.dict-m-btn {
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0 10px;
+  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.dict-m-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.dict-m-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  min-height: 40px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 13px;
+}
+.dict-m-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.dict-m-actions button {
+  min-height: 40px;
+  flex: 1 1 auto;
+}
+
+/* iPad Landscape & Wide Touch Tablet Adaptation (min-width: 721px) */
+@media (min-width: 721px) {
+  body.is-mobile .tab-bar {
+    padding: calc(8px + env(safe-area-inset-top, 0px)) calc(20px + env(safe-area-inset-right, 0px)) 0 calc(20px + env(safe-area-inset-left, 0px));
+    gap: 6px;
+  }
+  body.is-mobile .tab-item {
+    min-height: 40px;
+    padding: 8px 14px;
+    font-size: 13.5px;
+  }
+  body.is-mobile .tab-add {
+    min-width: 38px;
+    min-height: 38px;
+  }
+  body.is-mobile header {
+    top: calc(49px + env(safe-area-inset-top, 0px));
+    padding: 12px calc(24px + env(safe-area-inset-right, 0px)) 12px calc(24px + env(safe-area-inset-left, 0px));
+    gap: 10px;
+    align-items: center;
+  }
+  body.is-mobile #q {
+    min-height: 44px;
+    font-size: 16px; /* Prevents iPadOS WKWebView focus zoom */
+    padding: 10px 14px;
+    resize: none;
+  }
+  body.is-mobile header button,
+  body.is-mobile header select {
+    min-height: 44px;
+    font-size: 14px;
+  }
+  body.is-mobile .icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+  body.is-mobile .page-wrap {
+    max-width: 980px;
+    padding: 12px calc(28px + env(safe-area-inset-right, 0px)) calc(64px + env(safe-area-inset-bottom, 0px)) calc(28px + env(safe-area-inset-left, 0px));
+  }
+  body.is-mobile .modal-card.settings-shell {
+    width: min(940px, calc(100vw - 40px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+    height: min(680px, 88dvh);
+  }
+  body.is-mobile .settings-nav {
+    width: 210px;
+    padding: 18px 12px;
+    gap: 6px;
+  }
+  body.is-mobile .settings-tab {
+    min-height: 44px;
+    padding: 0 12px;
+    font-size: 14.5px;
+  }
+  body.is-mobile .icon-btn-sm {
+    width: 40px;
+    height: 40px;
+  }
+  body.is-mobile .sources-mobile-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  body.is-mobile .mod-toggle,
+  body.is-mobile .ai-chip {
+    min-height: 42px;
+  }
+  body.is-mobile .popover {
+    width: min(460px, calc(100vw - 48px));
+  }
 }
 
 .tab-bar {
@@ -751,6 +902,11 @@ body.is-mobile {
     border-bottom: 0;
     padding: 14px 16px calc(16px + env(safe-area-inset-bottom, 0px));
   }
+  #history-filter {
+    min-height: 44px;
+    padding: 10px 12px;
+    font-size: 16px;
+  }
   .history-row { min-height: 44px; padding: 8px 10px; }
   .history-del { opacity: 1; width: 34px; height: 34px; font-size: 13px; }
 
@@ -829,68 +985,6 @@ body.is-mobile {
     display: flex;
     flex-direction: column;
     gap: 10px;
-  }
-  .dict-m-card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-  .dict-m-top {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .dict-m-order {
-    font-size: 12px;
-    font-weight: 700;
-    color: var(--muted);
-    min-width: 24px;
-  }
-  .dict-m-reorder {
-    display: inline-flex;
-    gap: 6px;
-    margin-left: auto;
-  }
-  .dict-m-btn {
-    min-width: 40px;
-    min-height: 40px;
-    padding: 0 10px;
-    font-size: 14px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-  .dict-m-controls {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 10px;
-  }
-  .dict-m-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 10px;
-    min-height: 40px;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--bg);
-    font-size: 13px;
-  }
-  .dict-m-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    padding-top: 8px;
-    border-top: 1px solid var(--border);
-  }
-  .dict-m-actions button {
-    min-height: 40px;
-    flex: 1 1 auto;
   }
 
   /* Responsive Settings controls */

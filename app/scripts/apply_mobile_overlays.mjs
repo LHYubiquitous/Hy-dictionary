@@ -24,6 +24,15 @@ const ANDROID_PROCESS_TEXT_FILTER = `
                 <data android:scheme="hydict" />
             </intent-filter>`;
 
+const IOS_IPAD_ORIENTATIONS = `
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>`;
+
 const IOS_INFO_PLIST_ADDITIONS = `
 	<!-- Hy-dictionary: hydict:// URL scheme, MDX/MDD document types, Files sharing & LAN networking (MOB-05 / MOB-06) -->
 	<key>UIFileSharingEnabled</key>
@@ -140,14 +149,22 @@ export function patchAndroidManifest(xml) {
 }
 
 export function patchIosInfoPlist(plist) {
-  if (plist.includes("<string>hydict</string>") && plist.includes("dev.hy.dictionary.mdx")) {
-    return plist;
+  let out = plist;
+  const insertBeforeEndDict = (doc, snippet) => {
+    const endDictIdx = doc.lastIndexOf("</dict>");
+    if (endDictIdx === -1) {
+      throw new Error("Info.plist missing root </dict> closing tag");
+    }
+    return `${doc.slice(0, endDictIdx)}${snippet}\n${doc.slice(endDictIdx)}`;
+  };
+
+  if (!out.includes("UISupportedInterfaceOrientations~ipad")) {
+    out = insertBeforeEndDict(out, IOS_IPAD_ORIENTATIONS);
   }
-  const endDictIdx = plist.lastIndexOf("</dict>");
-  if (endDictIdx === -1) {
-    throw new Error("Info.plist missing root </dict> closing tag");
+  if (!out.includes("<string>hydict</string>") || !out.includes("dev.hy.dictionary.mdx")) {
+    out = insertBeforeEndDict(out, IOS_INFO_PLIST_ADDITIONS);
   }
-  return `${plist.slice(0, endDictIdx)}${IOS_INFO_PLIST_ADDITIONS}\n${plist.slice(endDictIdx)}`;
+  return out;
 }
 
 export function applyAndroidOverlay(genAndroidDir, mobileSrcDir = path.join(appRoot, "mobile", "android")) {

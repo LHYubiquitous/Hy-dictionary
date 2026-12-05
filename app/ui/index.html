@@ -204,7 +204,7 @@
 
         <!-- Tab 3: Translation -->
         <section class="settings-panel hidden" data-panel="translation">
-          <div class="settings-group">
+          <div id="tr-offline-group" class="settings-group">
             <div class="settings-group-title">Offline Engine</div>
             <div class="setting-row">
               <div class="setting-label">
@@ -244,11 +244,11 @@
           </div>
 
           <div class="settings-group">
-            <div class="settings-group-title">Online Fallback</div>
+            <div id="tr-online-title" class="settings-group-title">Online Fallback</div>
             <div class="setting-row">
               <div class="setting-label">
                 <div>Enable online translation</div>
-                <div class="settings-hint">Used only when enabled and offline engine is unavailable.</div>
+                <div id="tr-online-hint" class="settings-hint">Used only when enabled and offline engine is unavailable.</div>
               </div>
               <input id="tr-online" type="checkbox">
             </div>

@@ -62,6 +62,8 @@ try {
   const i1 = applyIosOverlay(genApple);
   const plist1 = fs.readFileSync(i1.plistPath, "utf8");
   assert.match(plist1, /<string>hydict<\/string>/);
+  assert.match(plist1, /<key>UISupportedInterfaceOrientations~ipad<\/key>/);
+  assert.match(plist1, /<string>UIInterfaceOrientationLandscapeRight<\/string>/);
   assert.match(plist1, /<key>UIFileSharingEnabled<\/key>/);
   assert.match(plist1, /<string>dev\.hy\.dictionary\.mdx<\/string>/);
   assert.match(plist1, /<string>dev\.hy\.dictionary\.mdd<\/string>/);

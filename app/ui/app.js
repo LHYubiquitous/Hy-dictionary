@@ -18,6 +18,9 @@ const historySettingsMeta = document.getElementById('history-settings-meta');
 const clipboardToggleBtn = document.getElementById('clipboard-toggle');
 const settingsModal = document.getElementById('settings-modal');
 const tabBar = document.getElementById('tab-bar');
+const trOfflineGroup = document.getElementById('tr-offline-group');
+const trOnlineTitle = document.getElementById('tr-online-title');
+const trOnlineHint = document.getElementById('tr-online-hint');
 const trOfflineEngine = document.getElementById('tr-offline-engine');
 const trOfflineEndpoint = document.getElementById('tr-offline-endpoint');
 const trOfflineModel = document.getElementById('tr-offline-model');
@@ -183,7 +186,10 @@ function autoGrowInput() {
   q.style.height = `${Math.min(200, Math.max(36, q.scrollHeight))}px`;
 }
 
-// Clipboard watch (GoldenDict-style header toggle, opt-in only)
+// Clipboard auto-lookup:
+// - Desktop: opt-in 500ms background Clipboard Watch (PRD §9.2)
+// - Mobile (iOS/Android): opt-in Eudic-style foreground auto-paste when switching into the app
+//   (zero 500ms polling spam; on iOS 16+, set Settings -> Hy-dictionary -> Paste from Other Apps -> Allow)
 const MAX_CLIPBOARD_CHARS = 4000;
 let clipTimer = null;
 let clipBusy = false;
@@ -191,49 +197,35 @@ let lastClipText = null;
 let clipEnabled = localStorage.getItem('hy_clipboard_watch') === '1';
 
 function syncClipboardBtn() {
-  if (!platformInfo.supports_clipboard_watch) {
-    clipboardToggleBtn.classList.remove('active');
-    clipboardToggleBtn.setAttribute('aria-pressed', 'false');
-    clipboardToggleBtn.setAttribute('aria-label', 'Paste & Look Up');
-    clipboardToggleBtn.title = 'Paste & Look Up';
-    return;
-  }
   clipboardToggleBtn.classList.toggle('active', clipEnabled);
   clipboardToggleBtn.setAttribute('aria-pressed', clipEnabled ? 'true' : 'false');
+  if (!platformInfo.supports_clipboard_watch) {
+    clipboardToggleBtn.setAttribute('aria-label', 'Auto Paste on Open');
+    clipboardToggleBtn.title = clipEnabled
+      ? 'Auto Paste on Return: ON'
+      : 'Auto Paste on Return: OFF';
+    return;
+  }
   clipboardToggleBtn.setAttribute('aria-label', 'Clipboard Watch');
   clipboardToggleBtn.title = clipEnabled ? 'Clipboard Watch: ON' : 'Clipboard Watch: OFF';
 }
 
-async function pasteAndLookupOnce() {
+async function readClipboardSafe() {
   try {
-    let txt = '';
-    try {
-      txt = (await invoke('read_clipboard') || '').trim();
-    } catch (_) {
-      if (navigator.clipboard?.readText) {
-        txt = (await navigator.clipboard.readText() || '').trim();
-      }
+    return (await invoke('read_clipboard') || '').trim();
+  } catch (_) {
+    if (navigator.clipboard?.readText) {
+      return (await navigator.clipboard.readText() || '').trim();
     }
-    if (!txt) {
-      status.textContent = 'Clipboard is empty.';
-      return;
-    }
-    if (txt.length > MAX_CLIPBOARD_CHARS) {
-      txt = txt.slice(0, MAX_CLIPBOARD_CHARS);
-    }
-    q.value = txt;
-    autoGrowInput();
-    runSearch();
-  } catch (e) {
-    status.textContent = `Paste failed: ${e}`;
+    return '';
   }
 }
 
 async function pollClipboardOnce() {
-  if (!platformInfo.supports_clipboard_watch || !clipEnabled || clipBusy) return;
+  if (!clipEnabled || clipBusy) return;
   clipBusy = true;
   try {
-    const txt = (await invoke('read_clipboard') || '').trim();
+    const txt = await readClipboardSafe();
     if (!txt || txt === lastClipText || txt.length > MAX_CLIPBOARD_CHARS) return;
     lastClipText = txt;
     q.value = txt;
@@ -246,9 +238,16 @@ async function pollClipboardOnce() {
 }
 
 async function startClipboardWatch(triggerExistingIfEmpty = false) {
-  if (!platformInfo.supports_clipboard_watch || clipTimer) return;
+  if (!platformInfo.supports_clipboard_watch) {
+    // Mobile: never start a 500ms polling loop; only check on explicit toggle & foreground return.
+    if (triggerExistingIfEmpty) {
+      await pollClipboardOnce();
+    }
+    return;
+  }
+  if (clipTimer) return;
   try {
-    const current = (await invoke('read_clipboard') || '').trim();
+    const current = await readClipboardSafe();
     if (triggerExistingIfEmpty && current && current.length <= MAX_CLIPBOARD_CHARS && !q.value.trim()) {
       lastClipText = current;
       q.value = current;
@@ -276,26 +275,28 @@ async function checkPendingQuickLookup() {
     runSearch();
   } catch (_) {}
 }
-window.addEventListener('focus', () => {
-  if (platformInfo.supports_clipboard_watch && clipEnabled) pollClipboardOnce();
+const onAppForeground = () => {
   checkPendingQuickLookup();
-});
+  if (clipEnabled) pollClipboardOnce();
+};
+window.addEventListener('focus', onAppForeground);
+window.addEventListener('pageshow', onAppForeground);
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) {
-    if (platformInfo.supports_clipboard_watch && clipEnabled) pollClipboardOnce();
-    checkPendingQuickLookup();
-  }
+  if (!document.hidden) onAppForeground();
 });
 clipboardToggleBtn.addEventListener('click', () => {
-  if (!platformInfo.supports_clipboard_watch) {
-    pasteAndLookupOnce();
-    return;
-  }
   clipEnabled = !clipEnabled;
   localStorage.setItem('hy_clipboard_watch', clipEnabled ? '1' : '0');
   syncClipboardBtn();
-  if (clipEnabled) startClipboardWatch(true);
-  else stopClipboardWatch();
+  if (clipEnabled) {
+    if (platformInfo.is_mobile && platformInfo.os === 'ios') {
+      status.textContent = 'Auto-paste ON (tip: set iOS Settings → Hy-dictionary → Paste from Other Apps → Allow).';
+    }
+    startClipboardWatch(true);
+  } else {
+    stopClipboardWatch();
+    if (platformInfo.is_mobile) status.textContent = 'Auto-paste OFF.';
+  }
 });
 syncClipboardBtn();
 if (clipEnabled && platformInfo.supports_clipboard_watch) startClipboardWatch(false);
@@ -449,7 +450,9 @@ historyToggleBtn.addEventListener('click', (ev) => {
   historyPopover.classList.toggle('hidden', !willOpen);
   if (willOpen) {
     renderHistory();
-    historyFilter.focus();
+    if (!platformInfo.is_mobile && window.innerWidth > 720) {
+      historyFilter.focus();
+    }
   }
 });
 document.getElementById('history-close').addEventListener('click', () => historyPopover.classList.add('hidden'));
@@ -706,8 +709,9 @@ async function showSelectionPreview(text, rect) {
   popBody.append(loading);
 
   if (window.innerWidth > 720 && rect) {
-    const top = Math.min(window.innerHeight - 250, Math.max(60, rect.bottom + 8));
-    const left = Math.min(window.innerWidth - 416, Math.max(16, rect.left));
+    const offset = platformInfo.is_mobile ? 18 : 8;
+    const top = Math.min(window.innerHeight - 250, Math.max(60, rect.bottom + offset));
+    const left = Math.min(window.innerWidth - 460, Math.max(16, rect.left));
     popover.style.top = `${top}px`;
     popover.style.left = `${left}px`;
   } else {
@@ -1740,7 +1744,7 @@ document.getElementById('tr-save').addEventListener('click', async () => {
   try {
     const saved = await invoke('set_translation_settings', {
       settings: {
-        offline_engine: trOfflineEngine.value,
+        offline_engine: platformInfo.supports_argos_local ? trOfflineEngine.value : 'none',
         offline_endpoint: trOfflineEndpoint.value.trim(),
         offline_model: trOfflineModel.value.trim(),
         online_enabled: trOnline.checked,
@@ -2202,17 +2206,24 @@ function applyPlatformInfo(info) {
   }
   if (!platformInfo.supports_clipboard_watch) {
     stopClipboardWatch();
-    clipEnabled = false;
+    if (clipEnabled) pollClipboardOnce();
   }
   syncClipboardBtn();
   if (sourcesHint && platformInfo.is_mobile) {
     sourcesHint.textContent = 'Imported files are copied into app storage. Use ↑ / ↓ to reorder.';
   }
-  if (!platformInfo.supports_argos_local) {
+  if (platformInfo.is_mobile) {
+    if (document.activeElement === q) q.blur();
+    // Hide desktop Offline Engine / Local LLM settings on mobile; keep clean online providers.
+    if (trOfflineGroup) trOfflineGroup.classList.add('hidden');
+    if (trOnlineTitle) trOnlineTitle.textContent = 'Sentence Translation';
+    if (trOnlineHint) trOnlineHint.textContent = 'Opt-in online translation for sentences and multi-word phrases.';
     const argosOpt = trOfflineEngine.querySelector('option[value="argos-local"]');
-    if (argosOpt) argosOpt.hidden = true;
-    if (trOfflineEngine.value === 'argos-local') {
-      trOfflineEngine.value = 'ollama-local';
+    if (argosOpt) argosOpt.remove();
+    // Remove desktop-only localhost AI presets on mobile (Custom still supports any URL).
+    for (const localKey of ['antigravity', 'ollama']) {
+      const opt = aiPresetSelect.querySelector(`option[value="${localKey}"]`);
+      if (opt) opt.remove();
     }
     syncTrRows();
   }
@@ -2237,11 +2248,9 @@ invoke('has_deepl_key').then((has) => {
   if (has) trDeeplKeyInput.placeholder = 'DeepL key saved ✓';
 }).catch(() => {});
 invoke('get_translation_settings').then((s) => {
-  let offEngine = s.offline_engine || (platformInfo.supports_argos_local ? 'argos-local' : 'ollama-local');
-  if (!platformInfo.supports_argos_local && offEngine === 'argos-local') {
-    offEngine = 'ollama-local';
+  if (platformInfo.supports_argos_local) {
+    trOfflineEngine.value = s.offline_engine || 'argos-local';
   }
-  trOfflineEngine.value = offEngine;
   trOfflineEndpoint.value = s.offline_endpoint || '';
   trOfflineModel.value = s.offline_model || '';
   trOnline.checked = Boolean(s.online_enabled);
@@ -2251,6 +2260,6 @@ invoke('get_translation_settings').then((s) => {
   syncTrRows();
 }).catch(() => {});
 renderTabs();
-if (window.innerWidth > 720) {
+if (!platformInfo.is_mobile && window.innerWidth > 720) {
   q.focus();
 }

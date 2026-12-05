@@ -38,50 +38,55 @@ pub struct AiConfig {
 
 impl Default for AiConfig {
     fn default() -> Self {
+        #[allow(unused_mut)]
+        let mut profiles = vec![
+            AiProfile {
+                id: "gemini".to_owned(),
+                name: "Gemini (Google AI)".to_owned(),
+                base_url: "https://generativelanguage.googleapis.com/v1beta/openai".to_owned(),
+                model: String::new(),
+                timeout_seconds: default_timeout(),
+                max_tokens: default_max_tokens(),
+            },
+            AiProfile {
+                id: "openai".to_owned(),
+                name: "OpenAI".to_owned(),
+                base_url: "https://api.openai.com/v1".to_owned(),
+                model: String::new(),
+                timeout_seconds: default_timeout(),
+                max_tokens: default_max_tokens(),
+            },
+            AiProfile {
+                id: "deepseek".to_owned(),
+                name: "DeepSeek".to_owned(),
+                base_url: "https://api.deepseek.com/v1".to_owned(),
+                model: String::new(),
+                timeout_seconds: default_timeout(),
+                max_tokens: default_max_tokens(),
+            },
+        ];
+        #[cfg(desktop)]
+        {
+            profiles.push(AiProfile {
+                id: "antigravity".to_owned(),
+                name: "Antigravity".to_owned(),
+                base_url: "http://127.0.0.1:8045/v1".to_owned(),
+                model: String::new(),
+                timeout_seconds: default_timeout(),
+                max_tokens: default_max_tokens(),
+            });
+            profiles.push(AiProfile {
+                id: "ollama".to_owned(),
+                name: "Ollama".to_owned(),
+                base_url: "http://127.0.0.1:11434/v1".to_owned(),
+                model: String::new(),
+                timeout_seconds: default_timeout(),
+                max_tokens: default_max_tokens(),
+            });
+        }
         Self {
             active_profile_id: "gemini".to_owned(),
-            profiles: vec![
-                AiProfile {
-                    id: "gemini".to_owned(),
-                    name: "Gemini (Google AI)".to_owned(),
-                    base_url: "https://generativelanguage.googleapis.com/v1beta/openai".to_owned(),
-                    model: String::new(),
-                    timeout_seconds: default_timeout(),
-                    max_tokens: default_max_tokens(),
-                },
-                AiProfile {
-                    id: "openai".to_owned(),
-                    name: "OpenAI".to_owned(),
-                    base_url: "https://api.openai.com/v1".to_owned(),
-                    model: String::new(),
-                    timeout_seconds: default_timeout(),
-                    max_tokens: default_max_tokens(),
-                },
-                AiProfile {
-                    id: "deepseek".to_owned(),
-                    name: "DeepSeek".to_owned(),
-                    base_url: "https://api.deepseek.com/v1".to_owned(),
-                    model: String::new(),
-                    timeout_seconds: default_timeout(),
-                    max_tokens: default_max_tokens(),
-                },
-                AiProfile {
-                    id: "antigravity".to_owned(),
-                    name: "Antigravity".to_owned(),
-                    base_url: "http://127.0.0.1:8045/v1".to_owned(),
-                    model: String::new(),
-                    timeout_seconds: default_timeout(),
-                    max_tokens: default_max_tokens(),
-                },
-                AiProfile {
-                    id: "ollama".to_owned(),
-                    name: "Ollama".to_owned(),
-                    base_url: "http://127.0.0.1:11434/v1".to_owned(),
-                    model: String::new(),
-                    timeout_seconds: default_timeout(),
-                    max_tokens: default_max_tokens(),
-                },
-            ],
+            profiles,
         }
     }
 }

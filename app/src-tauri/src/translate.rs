@@ -33,7 +33,14 @@ pub struct TranslationSettings {
 }
 
 fn default_offline_engine() -> String {
-    "argos-local".to_owned()
+    #[cfg(mobile)]
+    {
+        "none".to_owned()
+    }
+    #[cfg(desktop)]
+    {
+        "argos-local".to_owned()
+    }
 }
 
 fn default_online_provider() -> String {
@@ -201,7 +208,7 @@ pub fn translate_sentence_with_ai(
     // 2. Online translation requires explicit user opt-in (D-003).
     if !settings.online_enabled {
         #[cfg(mobile)]
-        let msg = "No translation engine enabled. Configure a LAN LLM (Ollama / LM Studio) or enable Online Fallback in Settings → Translation.".to_owned();
+        let msg = "Enable online translation in Settings → Translation (MyMemory, DeepL, AI Profile, or Custom).".to_owned();
         #[cfg(desktop)]
         let msg = "Offline engine unavailable; install offline model or enable online fallback in Settings → Translation.".to_owned();
         return TranslationResult {
