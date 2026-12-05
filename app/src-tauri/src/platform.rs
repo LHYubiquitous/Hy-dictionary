@@ -39,11 +39,151 @@ pub fn command<S: AsRef<OsStr>>(program: S) -> Command {
     cmd
 }
 
+/// Parses Windows `ProxyServer` registry values such as `"127.0.0.1:7890"`,
+/// `"http=127.0.0.1:7897;https=127.0.0.1:7897"`, or `"socks=127.0.0.1:1080"`.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn parse_windows_proxy_server(raw: &str) -> (Option<String>, Option<String>) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (None, None);
+    }
+    let with_scheme = |val: &str, default_scheme: &str| -> Option<String> {
+        let v = val.trim();
+        if v.is_empty() {
+            return None;
+        }
+        if v.contains("://") {
+            Some(v.to_owned())
+        } else {
+            Some(format!("{default_scheme}://{v}"))
+        }
+    };
+
+    if !trimmed.contains('=') {
+        let p = with_scheme(trimmed, "http");
+        return (p.clone(), p);
+    }
+
+    let mut http = None;
+    let mut https = None;
+    let mut socks = None;
+    for part in trimmed.split(';') {
+        if let Some((k, v)) = part.split_once('=') {
+            match k.trim().to_ascii_lowercase().as_str() {
+                "http" => http = with_scheme(v, "http"),
+                "https" => https = with_scheme(v, "http"),
+                "socks" | "socks5" => socks = with_scheme(v, "socks5h"),
+                _ => {}
+            }
+        }
+    }
+    (
+        http.or_else(|| socks.clone()),
+        https.or_else(|| socks),
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn detect_windows_system_proxy() -> (Option<String>, Option<String>) {
+    use std::ffi::c_void;
+
+    // Win64 HKEY_CURRENT_USER = ((HKEY)(ULONG_PTR)((LONG)0x80000001))
+    const HKEY_CURRENT_USER: isize = (0x8000_0001u32 as i32) as isize;
+    const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
+    const RRF_RT_REG_SZ: u32 = 0x0000_0002;
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegGetValueW(
+            hkey: isize,
+            lp_sub_key: *const u16,
+            lp_value: *const u16,
+            dw_flags: u32,
+            pdw_type: *mut u32,
+            pv_data: *mut c_void,
+            pcb_data: *mut u32,
+        ) -> i32;
+    }
+
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let subkey = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings");
+    let enable_name = wide("ProxyEnable");
+    let mut enabled: u32 = 0;
+    let mut size: u32 = std::mem::size_of::<u32>() as u32;
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            enable_name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut enabled as *mut u32).cast::<c_void>(),
+            &mut size,
+        )
+    };
+    if rc != 0 || enabled == 0 {
+        return (None, None);
+    }
+
+    let server_name = wide("ProxyServer");
+    let mut bytes: u32 = 0;
+    let rc_len = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            server_name.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut bytes,
+        )
+    };
+    if rc_len != 0 || bytes == 0 || bytes > 4096 {
+        return (None, None);
+    }
+    let mut buf = vec![0u16; (bytes as usize + 1) / 2];
+    let rc_val = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            server_name.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast::<c_void>(),
+            &mut bytes,
+        )
+    };
+    if rc_val != 0 {
+        return (None, None);
+    }
+    let nul_pos = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let server = String::from_utf16_lossy(&buf[..nul_pos]);
+    parse_windows_proxy_server(&server)
+}
+
 /// Returns a `Command` targeting the platform `curl` binary without console windows on Windows.
+/// On Windows, automatically inherits the WinINet system proxy when no explicit proxy env var is set.
 pub fn curl_command() -> Command {
     #[cfg(target_os = "windows")]
     {
-        command("curl.exe")
+        let mut cmd = command("curl.exe");
+        let has_env_proxy = std::env::var_os("HTTPS_PROXY").is_some()
+            || std::env::var_os("https_proxy").is_some()
+            || std::env::var_os("HTTP_PROXY").is_some()
+            || std::env::var_os("http_proxy").is_some()
+            || std::env::var_os("ALL_PROXY").is_some()
+            || std::env::var_os("all_proxy").is_some();
+        if !has_env_proxy {
+            let (http_p, https_p) = detect_windows_system_proxy();
+            if let Some(p) = http_p {
+                cmd.env("HTTP_PROXY", p);
+            }
+            if let Some(p) = https_p {
+                cmd.env("HTTPS_PROXY", p);
+            }
+            cmd.env("NO_PROXY", "localhost,127.0.0.1,::1");
+        }
+        cmd
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -142,5 +282,31 @@ mod tests {
         assert_eq!(std::fs::read(dst.join("sub").join("b.txt")).unwrap(), b"world");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_windows_proxy_registry_formats() {
+        assert_eq!(
+            parse_windows_proxy_server("127.0.0.1:7890"),
+            (
+                Some("http://127.0.0.1:7890".to_owned()),
+                Some("http://127.0.0.1:7890".to_owned())
+            )
+        );
+        assert_eq!(
+            parse_windows_proxy_server("http=127.0.0.1:7897;https=127.0.0.1:7898"),
+            (
+                Some("http://127.0.0.1:7897".to_owned()),
+                Some("http://127.0.0.1:7898".to_owned())
+            )
+        );
+        assert_eq!(
+            parse_windows_proxy_server("socks=127.0.0.1:1080"),
+            (
+                Some("socks5h://127.0.0.1:1080".to_owned()),
+                Some("socks5h://127.0.0.1:1080".to_owned())
+            )
+        );
+        assert_eq!(parse_windows_proxy_server("  "), (None, None));
     }
 }

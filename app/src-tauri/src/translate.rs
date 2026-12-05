@@ -608,36 +608,65 @@ where
 
     on_progress("Downloading Argos EN → ZH model (~67 MB)…");
     let model_file = app_data_dir.join("translate-en_zh-1_9.argosmodel");
-    let model_url = "https://data.argosopentech.com/argospm/v1/translate-en_zh-1_9.argosmodel";
-    let dl_out = crate::platform::curl_command()
-        .args([
-            "-fSL",
-            "-C",
-            "-",
-            "--connect-timeout",
-            "20",
-            "--retry",
-            "3",
-            "--retry-delay",
-            "2",
-            "--max-time",
-            "600",
-            "-o",
-            &model_file.to_string_lossy(),
-            model_url,
-        ])
-        .output()
-        .map_err(|e| format!("Download failed: {e}"))?;
-    if !dl_out.status.success() {
+    // Official argospm-index primary host (`argos-net.com`) first, followed by legacy fallbacks.
+    let model_urls = [
+        (
+            "argos-net.com",
+            "https://argos-net.com/v1/translate-en_zh-1_9.argosmodel",
+        ),
+        (
+            "argosopentech.com",
+            "https://www.argosopentech.com/argospm/v1/translate-en_zh-1_9.argosmodel",
+        ),
+        (
+            "data.argosopentech.com",
+            "https://data.argosopentech.com/argospm/v1/translate-en_zh-1_9.argosmodel",
+        ),
+    ];
+    let mut downloaded = false;
+    let mut last_dl_err = String::new();
+    for (idx, (host, model_url)) in model_urls.iter().enumerate() {
+        if idx > 0 {
+            on_progress(&format!(
+                "Primary model host failed, retrying via {host}…"
+            ));
+        }
+        let dl_out = crate::platform::curl_command()
+            .args([
+                "-fSL",
+                "-C",
+                "-",
+                "--connect-timeout",
+                "20",
+                "--retry",
+                "2",
+                "--retry-delay",
+                "2",
+                "--max-time",
+                "600",
+                "-o",
+                &model_file.to_string_lossy(),
+                model_url,
+            ])
+            .output()
+            .map_err(|e| format!("Download failed: {e}"))?;
+        if dl_out.status.success() {
+            downloaded = true;
+            break;
+        }
         let detail = String::from_utf8_lossy(&dl_out.stderr).trim().to_owned();
-        let tail = detail.lines().last().unwrap_or("");
-        let suffix = if tail.is_empty() {
+        if let Some(tail) = detail.lines().rev().find(|l| !l.trim().is_empty()) {
+            last_dl_err = format!("{host}: {tail}");
+        }
+    }
+    if !downloaded {
+        let suffix = if last_dl_err.is_empty() {
             String::new()
         } else {
-            format!(" ({tail})")
+            format!(" ({last_dl_err})")
         };
         return Err(format!(
-            "Failed to download Argos EN → ZH model{suffix}. Check network and retry; download resumes automatically."
+            "Failed to download Argos EN → ZH model{suffix}. Check network/proxy and retry; download resumes automatically."
         ));
     }
 
