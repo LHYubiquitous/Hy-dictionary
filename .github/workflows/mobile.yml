@@ -62,20 +62,29 @@ jobs:
           cache-dependency-path: app/package-lock.json
 
       - name: Setup Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Setup Android SDK & NDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android NDK 27 and Build Tools
+      - name: Install Android SDK Platform 35, Build Tools, and NDK 27
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
-          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found under $SDK_ROOT"
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;27.2.12479018"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Install pinned Rust toolchain + Android arm64 target
         run: |
@@ -101,19 +110,12 @@ jobs:
           RUSTUP_TOOLCHAIN: '1.97.1'
         run: npx tauri android build --apk --target aarch64 --debug
 
-      - name: Upload Android APK artifact
+      - name: Upload Android APK artifacts
         uses: actions/upload-artifact@v4
         with:
           name: hy-dictionary-android-arm64-debug-apk
-          path: app/src-tauri/gen/android/app/build/outputs/apk/universal/debug/*.apk
-          if-no-files-found: warn
-
-      - name: Upload Android arm64 ABI APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: hy-dictionary-android-arm64-abi-apk
-          path: app/src-tauri/gen/android/app/build/outputs/apk/arm64/debug/*.apk
-          if-no-files-found: warn
+          path: app/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
 
   build-ios-sim:
     name: Build iOS Simulator App (arm64-sim)
@@ -159,10 +161,12 @@ jobs:
           echo "Building iOS Simulator scheme: $SCHEME"
           xcodebuild \
             -scheme "$SCHEME" \
-            -configuration Debug \
+            -configuration debug \
             -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath build \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             build
@@ -170,7 +174,7 @@ jobs:
       - name: Package & upload iOS Simulator .app artifact
         run: |
           mkdir -p dist-ios-sim
-          find app/src-tauri/gen/apple/build/Build/Products/Debug-iphonesimulator -maxdepth 1 -name '*.app' -exec cp -R {} dist-ios-sim/ \;
+          find app/src-tauri/gen/apple/build/Build/Products -maxdepth 2 -iname '*.app' -exec cp -R {} dist-ios-sim/ \;
           ls -la dist-ios-sim
 
       - name: Upload iOS Simulator .app
