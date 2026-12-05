@@ -7,11 +7,13 @@ use hy_core::{Dictionary, Hit, LookupError, MatchKind, RedirectStatus};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::http::{Response, StatusCode};
 use tauri::{Emitter, Manager};
 
 mod ai;
+#[cfg(desktop)]
+mod bridge;
 mod clipboard;
 mod history;
 mod platform;
@@ -38,7 +40,10 @@ struct Inner {
     history: HistoryStore,
 }
 
-struct AppState(Mutex<Inner>);
+struct AppState(Arc<Mutex<Inner>>);
+
+#[cfg(desktop)]
+struct BridgeState(Mutex<bridge::BridgeManager>);
 
 #[derive(Serialize)]
 struct HitDto {
@@ -728,6 +733,226 @@ fn clear_history(state: tauri::State<AppState>) -> Result<HistoryStore, String> 
     Ok(inner.history.clone())
 }
 
+#[cfg(desktop)]
+struct DesktopBridgeBackend {
+    inner: Arc<Mutex<Inner>>,
+    app: Option<tauri::AppHandle>,
+}
+
+#[cfg(desktop)]
+impl bridge::BridgeBackend for DesktopBridgeBackend {
+    fn source_count(&self) -> usize {
+        self.inner
+            .lock()
+            .map(|g| g.catalog.sources().len())
+            .unwrap_or(0)
+    }
+
+    fn search(&self, query: &str) -> serde_json::Value {
+        match self.inner.lock() {
+            Ok(inner) => {
+                let res = execute_search(&inner, query);
+                serde_json::to_value(res).unwrap_or_else(|_| serde_json::json!({ "hits": [], "hidden_hits": 0, "source_errors": ["serialization failed"] }))
+            }
+            Err(_) => serde_json::json!({ "hits": [], "hidden_hits": 0, "source_errors": ["state poisoned"] }),
+        }
+    }
+
+    fn translate(&self, query: &str, force_sentence: bool) -> serde_json::Value {
+        let is_sent = if force_sentence {
+            true
+        } else {
+            sentence::is_sentence_query(query)
+        };
+        if !is_sent {
+            return serde_json::to_value(SentenceAnalysis {
+                is_sentence: false,
+                tokens: Vec::new(),
+                translation: None,
+            })
+            .unwrap_or_default();
+        }
+        let snapshot = {
+            let Ok(inner) = self.inner.lock() else {
+                return serde_json::json!({ "error": "state poisoned" });
+            };
+            let tokens = sentence::tokenize_sentence(query, |_| false);
+            let cached = inner.tr_cache.get(query.trim()).cloned();
+            let pid = if inner.translation.online_ai_profile_id.trim().is_empty() {
+                inner.ai.active_profile_id.as_str()
+            } else {
+                inner.translation.online_ai_profile_id.trim()
+            };
+            let ai_profile = inner
+                .ai
+                .profiles
+                .iter()
+                .find(|p| p.id == pid)
+                .or_else(|| inner.ai.profiles.first())
+                .cloned();
+            (
+                tokens,
+                inner.translation.clone(),
+                inner.app_data_dir.clone(),
+                ai_profile,
+                cached,
+            )
+        };
+        let (tokens, translation_settings, app_data_dir, ai_profile, cached) = snapshot;
+        let translation = if let Some(hit) = cached {
+            hit
+        } else {
+            let res = translate::translate_sentence_with_ai(
+                query,
+                &translation_settings,
+                &app_data_dir,
+                ai_profile.as_ref(),
+            );
+            if res.status == "translated" {
+                if let Ok(mut inner) = self.inner.lock() {
+                    inner.tr_cache.insert(query.trim().to_owned(), res.clone());
+                }
+            }
+            res
+        };
+        serde_json::to_value(SentenceAnalysis {
+            is_sentence: true,
+            tokens,
+            translation: Some(translation),
+        })
+        .unwrap_or_default()
+    }
+
+    fn ai_supplement(
+        &self,
+        tasks: Vec<String>,
+        query: String,
+        context: Option<String>,
+        profile_id: Option<String>,
+    ) -> Result<serde_json::Value, String> {
+        let (profile, cache_key, cached) = {
+            let inner = self
+                .inner
+                .lock()
+                .map_err(|_| "state poisoned".to_owned())?;
+            let pid = profile_id
+                .as_deref()
+                .unwrap_or(&inner.ai.active_profile_id);
+            let profile = inner
+                .ai
+                .profiles
+                .iter()
+                .find(|p| p.id == pid)
+                .or_else(|| inner.ai.profiles.first())
+                .cloned()
+                .ok_or_else(|| "No AI profile configured".to_owned())?;
+            let mut sorted_tasks = tasks.clone();
+            sorted_tasks.sort();
+            let key = format!(
+                "{}|{}|{}|{}|{}",
+                profile.id,
+                profile.model,
+                sorted_tasks.join(","),
+                query.trim(),
+                context.as_deref().unwrap_or("").trim()
+            );
+            let cached = inner.ai_cache.get(&key).cloned();
+            (profile, key, cached)
+        };
+        if let Some(mut hit) = cached {
+            hit.cached = true;
+            return serde_json::to_value(hit).map_err(|e| e.to_string());
+        }
+        let res = ai::run_supplement(&tasks, &query, context.as_deref(), &profile);
+        if res.status == "ok" {
+            if let Ok(mut inner) = self.inner.lock() {
+                inner.ai_cache.insert(cache_key, res.clone());
+            }
+        }
+        serde_json::to_value(res).map_err(|e| e.to_string())
+    }
+
+    fn open_in_desktop(&self, query: &str) -> Result<(), String> {
+        if let Some(app) = &self.app {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+            app.emit("bridge-open-query", query.to_owned())
+                .map_err(|e| format!("failed to emit open event: {e}"))?;
+        }
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn get_bridge_settings(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(desktop)]
+    {
+        let state = app.state::<BridgeState>();
+        let mgr = state
+            .0
+            .lock()
+            .map_err(|_| "bridge state poisoned".to_owned())?;
+        serde_json::to_value(mgr.status()).map_err(|e| e.to_string())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        Ok(serde_json::json!({
+            "enabled": false,
+            "port": 18423,
+            "token": "",
+            "running": false,
+            "bind_url": "",
+            "error": "Desktop only"
+        }))
+    }
+}
+
+#[tauri::command]
+fn set_bridge_settings(
+    enabled: bool,
+    port: u16,
+    app: tauri::AppHandle,
+) -> Result<serde_json::Value, String> {
+    #[cfg(desktop)]
+    {
+        let state = app.state::<BridgeState>();
+        let mut mgr = state
+            .0
+            .lock()
+            .map_err(|_| "bridge state poisoned".to_owned())?;
+        let status = mgr.update(enabled, port)?;
+        serde_json::to_value(status).map_err(|e| e.to_string())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (enabled, port, app);
+        Err("Browser extension bridge is desktop-only.".to_owned())
+    }
+}
+
+#[tauri::command]
+fn regenerate_bridge_token(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(desktop)]
+    {
+        let state = app.state::<BridgeState>();
+        let mut mgr = state
+            .0
+            .lock()
+            .map_err(|_| "bridge state poisoned".to_owned())?;
+        let status = mgr.regenerate_token()?;
+        serde_json::to_value(status).map_err(|e| e.to_string())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        Err("Browser extension bridge is desktop-only.".to_owned())
+    }
+}
+
 #[tauri::command]
 fn search(query: String, state: tauri::State<AppState>) -> Result<SearchResponse, String> {
     let inner = lock(&state)?;
@@ -791,7 +1016,7 @@ fn build_state(app_data_dir: PathBuf) -> AppState {
             }
         }
     }
-    AppState(Mutex::new(inner))
+    AppState(Arc::new(Mutex::new(inner)))
 }
 
 fn serve_resource(state: &AppState, path: &str) -> Response<Vec<u8>> {
@@ -832,7 +1057,17 @@ pub fn run() {
         })
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
-            app.manage(build_state(dir));
+            let app_state = build_state(dir.clone());
+            #[cfg(desktop)]
+            {
+                let backend = Arc::new(DesktopBridgeBackend {
+                    inner: Arc::clone(&app_state.0),
+                    app: Some(app.handle().clone()),
+                });
+                let bridge_mgr = bridge::BridgeManager::init(dir.join("bridge.json"), backend);
+                app.manage(BridgeState(Mutex::new(bridge_mgr)));
+            }
+            app.manage(app_state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -870,6 +1105,9 @@ pub fn run() {
             remove_history_item,
             clear_history,
             analyze_sentence,
+            get_bridge_settings,
+            set_bridge_settings,
+            regenerate_bridge_token,
             search
         ])
         .run(tauri::generate_context!())
@@ -929,5 +1167,73 @@ mod tests {
         let res = execute_search(&inner, "run");
         assert!(res.hits.is_empty());
         assert_eq!(res.source_errors, vec!["broken: corrupt".to_owned()]);
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn desktop_bridge_backend_executes_real_search_and_translate() {
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+
+        let dir = std::env::temp_dir().join(format!("hy-desktop-bridge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = build_state(dir.clone());
+        let backend = Arc::new(DesktopBridgeBackend {
+            inner: Arc::clone(&state.0),
+            app: None,
+        });
+        let token = bridge::generate_token().expect("token");
+        let mut srv =
+            bridge::BridgeServer::start(0, token.clone(), backend).expect("start bridge");
+        let port = srv.port();
+
+        let post = |path: &str, body: &str| -> (u16, serde_json::Value) {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let req = format!(
+                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: chrome-extension://integrationtest\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            s.write_all(req.as_bytes()).unwrap();
+            let mut raw = Vec::new();
+            s.read_to_end(&mut raw).unwrap();
+            let text = String::from_utf8(raw).unwrap();
+            let (head, b) = text.split_once("\r\n\r\n").unwrap();
+            let code: u16 = head
+                .lines()
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse()
+                .unwrap();
+            (code, serde_json::from_str(b).unwrap())
+        };
+
+        let (code, search_res) = post("/v1/search", r#"{"query":"run"}"#);
+        assert_eq!(code, 200);
+        assert!(search_res["hits"].is_array());
+        assert_eq!(search_res["hidden_hits"], 0);
+
+        // Online translation is disabled by default (D-003); offline-first must not fail with 500.
+        let (code, tr_res) = post(
+            "/v1/translate",
+            r#"{"query":"She decided to back out of the deal.","force_sentence":true}"#,
+        );
+        assert_eq!(code, 200);
+        assert_eq!(tr_res["is_sentence"], true);
+        assert!(tr_res["translation"]["provenance"] == "translation");
+
+        // Manual AI with default unconfigured profile must safely return not_configured without hitting network.
+        let (code, ai_res) = post(
+            "/v1/ai",
+            r#"{"tasks":["term"],"query":"run","context":null,"profile_id":null}"#,
+        );
+        assert_eq!(code, 200);
+        assert_eq!(ai_res["status"], "not_configured");
+        assert_eq!(ai_res["provenance"], "ai-supplement");
+
+        srv.stop();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

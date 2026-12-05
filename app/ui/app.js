@@ -249,6 +249,7 @@ const SETTINGS_TITLES = {
   display: 'Display',
   translation: 'Translation',
   ai: 'AI Providers',
+  extension: 'Browser Extension',
 };
 
 function switchSettingsTab(tabKey) {
@@ -1906,7 +1907,78 @@ if (window.__TAURI__?.event?.listen) {
   window.__TAURI__.event.listen('offline-model-progress', ({ payload }) => {
     if (payload) offlinePkgDetail.textContent = String(payload);
   });
+  window.__TAURI__.event.listen('bridge-open-query', ({ payload }) => {
+    const query = String(payload || '').trim();
+    if (query) openInNewTab(query);
+  });
 }
+
+// Browser Extension Loopback Bridge (Settings -> Browser Extension)
+const bridgeStatusPill = document.getElementById('bridge-status-pill');
+const bridgeUrlHint = document.getElementById('bridge-url-hint');
+const bridgeEnabled = document.getElementById('bridge-enabled');
+const bridgePort = document.getElementById('bridge-port');
+const bridgeSave = document.getElementById('bridge-save');
+const bridgeTokenInput = document.getElementById('bridge-token');
+const bridgeTokenReveal = document.getElementById('bridge-token-reveal');
+const bridgeTokenCopy = document.getElementById('bridge-token-copy');
+const bridgeTokenRegen = document.getElementById('bridge-token-regen');
+const bridgeMsg = document.getElementById('bridge-msg');
+let currentBridgeToken = '';
+
+function renderBridgeStatus(st) {
+  if (!st) return;
+  bridgeEnabled.checked = Boolean(st.enabled);
+  if (st.port) bridgePort.value = String(st.port);
+  currentBridgeToken = st.token || '';
+  bridgeTokenInput.value = currentBridgeToken;
+  if (st.running) {
+    bridgeStatusPill.textContent = 'Running ✓';
+    bridgeUrlHint.textContent = `Listening on ${st.bind_url} (loopback only).`;
+  } else if (st.error) {
+    bridgeStatusPill.textContent = 'Error';
+    bridgeUrlHint.textContent = st.error;
+  } else {
+    bridgeStatusPill.textContent = 'Stopped';
+    bridgeUrlHint.textContent = 'Off by default; allows the browser extension to use offline MDX dictionaries and translation.';
+  }
+}
+
+async function saveBridgeConfig() {
+  const port = Math.min(65535, Math.max(1024, parseInt(bridgePort.value, 10) || 18423));
+  bridgePort.value = String(port);
+  try {
+    const st = await invoke('set_bridge_settings', { enabled: bridgeEnabled.checked, port });
+    renderBridgeStatus(st);
+    bridgeMsg.textContent = st.error ? `Error: ${st.error}` : 'Saved ✓';
+    if (!st.error) setTimeout(() => { bridgeMsg.textContent = ''; }, 1800);
+  } catch (e) {
+    bridgeMsg.textContent = `Error: ${e}`;
+  }
+}
+
+bridgeEnabled.addEventListener('change', saveBridgeConfig);
+bridgeSave.addEventListener('click', saveBridgeConfig);
+bridgeTokenReveal.addEventListener('click', () => {
+  const showing = bridgeTokenInput.type === 'text';
+  bridgeTokenInput.type = showing ? 'password' : 'text';
+  bridgeTokenReveal.textContent = showing ? 'Show' : 'Hide';
+});
+bridgeTokenCopy.addEventListener('click', async () => {
+  if (!currentBridgeToken) return;
+  const ok = await copyText(currentBridgeToken);
+  bridgeMsg.textContent = ok ? 'Token copied ✓' : 'Copy failed';
+  setTimeout(() => { bridgeMsg.textContent = ''; }, 1800);
+});
+bridgeTokenRegen.addEventListener('click', async () => {
+  try {
+    const st = await invoke('regenerate_bridge_token');
+    renderBridgeStatus(st);
+    bridgeMsg.textContent = 'Token regenerated ✓ (update extension Options)';
+  } catch (e) {
+    bridgeMsg.textContent = `Error: ${e}`;
+  }
+});
 
 offlinePkgInstall.addEventListener('click', async () => {
   offlinePkgInstall.disabled = true;
@@ -1942,6 +2014,7 @@ invoke('get_platform_info').then((info) => {
 }).catch(() => {});
 
 invoke('get_offline_model_status').then(renderOfflineModelStatus).catch(() => {});
+invoke('get_bridge_settings').then(renderBridgeStatus).catch(() => {});
 
 invoke('list_sources').then(renderSources).catch((e) => { status.textContent = `Error: ${e}`; });
 invoke('get_module_visibility').then((m) => {

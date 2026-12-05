@@ -94,6 +94,9 @@
       <button type="button" class="settings-tab" data-tab="ai" role="tab" aria-selected="false">
         <span>AI Providers</span>
       </button>
+      <button type="button" class="settings-tab" data-tab="extension" role="tab" aria-selected="false">
+        <span>Browser Extension</span>
+      </button>
     </aside>
 
     <div class="settings-main">
@@ -307,6 +310,48 @@
             </div>
           </div>
           <div id="ai-profiles-list" class="ai-profiles-list"></div>
+        </section>
+
+        <!-- Tab 5: Browser Extension -->
+        <section class="settings-panel hidden" data-panel="extension">
+          <div class="settings-group">
+            <div class="settings-group-title">Local Loopback Bridge <span id="bridge-status-pill" class="status-pill" style="margin-left:6px;">Stopped</span></div>
+            <div class="settings-hint" style="margin-bottom: 10px;">
+              Binds strictly to <code>127.0.0.1</code> and accepts only extension origins with your pairing token.
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div>Enable desktop bridge</div>
+                <div id="bridge-url-hint" class="settings-hint">Off by default; allows the browser extension to use offline MDX dictionaries and translation.</div>
+              </div>
+              <input id="bridge-enabled" type="checkbox">
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div>Loopback port</div>
+                <div class="settings-hint">Default 18423 (range 1024–65535).</div>
+              </div>
+              <div class="history-limit-ctrl">
+                <input id="bridge-port" type="number" class="num-input" min="1024" max="65535" value="18423" style="width: 88px;">
+                <button id="bridge-save" type="button" class="btn-primary">Save</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div>Pairing token</div>
+                <div class="settings-hint">Paste into the Hy-dictionary browser extension Options page.</div>
+              </div>
+              <div class="history-limit-ctrl">
+                <input id="bridge-token" class="tr-url-input" style="width: 175px; font-family: monospace;" type="password" readonly autocomplete="off">
+                <button id="bridge-token-reveal" type="button">Show</button>
+                <button id="bridge-token-copy" type="button" class="btn-primary">Copy Token</button>
+                <button id="bridge-token-regen" type="button">Regenerate</button>
+              </div>
+            </div>
+            <div class="group-footer">
+              <span id="bridge-msg" class="settings-hint"></span>
+            </div>
+          </div>
         </section>
       </div>
     </div>
