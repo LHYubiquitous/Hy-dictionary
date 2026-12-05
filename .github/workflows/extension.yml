@@ -1,0 +1,130 @@
+name: Browser Extension CI (Chromium MV3 + Safari + Desktop Bridge)
+
+on:
+  push:
+    paths:
+      - 'extension/**'
+      - 'app/src-tauri/src/bridge.rs'
+      - 'app/src-tauri/src/lib.rs'
+      - 'app/ui/**'
+      - '.github/workflows/extension.yml'
+  pull_request:
+    paths:
+      - 'extension/**'
+      - 'app/src-tauri/src/bridge.rs'
+      - 'app/src-tauri/src/lib.rs'
+      - 'app/ui/**'
+      - '.github/workflows/extension.yml'
+  workflow_dispatch:
+
+jobs:
+  extension-test-and-pack:
+    name: Extension Test & Pack (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Syntax check extension scripts
+        run: |
+          node --check extension/src/api.js
+          node --check extension/src/background.js
+          node --check extension/src/shared.js
+          node --check extension/src/content.js
+          node --check extension/src/popup/popup.js
+          node --check extension/src/sidepanel/sidepanel.js
+          node --check extension/src/options/options.js
+          node --check extension/scripts/build.mjs
+          node --check extension/scripts/build_safari.mjs
+
+      - name: Run extension unit, contract, security & Safari compat tests
+        run: node --test extension/scripts/test.mjs
+
+      - name: Build Chromium & Safari MV3 bundles and Chromium ZIP
+        run: node extension/scripts/build.mjs
+
+      - name: Verify Chromium ZIP integrity (Unix)
+        if: runner.os != 'Windows'
+        run: unzip -t extension/dist/hy-dictionary-chromium-v*.zip
+
+      - name: Verify Chromium ZIP integrity (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem extension/dist/hy-dictionary-chromium-v*.zip | Select-Object -First 1
+          Expand-Archive -Path $zip.FullName -DestinationPath "$env:RUNNER_TEMP/ext-verify" -Force
+          if (-not (Test-Path "$env:RUNNER_TEMP/ext-verify/manifest.json")) {
+            throw "Extracted ZIP is missing manifest.json"
+          }
+
+      - name: Upload Chromium MV3 ZIP artifact
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hy-dictionary-chromium-extension
+          path: extension/dist/hy-dictionary-chromium-v*.zip
+          if-no-files-found: error
+
+  rust-bridge-test:
+    name: Desktop Bridge Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Install Linux GTK / WebKitGTK dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            libgtk-3-dev \
+            libxdo-dev
+
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.97.1 --profile minimal
+
+      - name: Test desktop bridge & app_lib
+        run: cargo +1.97.1 test --locked --manifest-path app/src-tauri/Cargo.toml --lib
+
+      - name: Verify desktop UI syntax and DOM ID bindings
+        run: node app/scripts/check_ui.mjs
+
+  safari-web-extension-check:
+    name: Safari Web Extension Build Check (macos-latest)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Verify Xcode & Safari converter availability
+        run: |
+          xcodebuild -version
+          xcrun --find safari-web-extension-converter
+
+      - name: Convert Safari MV3 bundle and verify macOS Xcode build
+        run: node extension/scripts/build_safari.mjs --verify-xcodebuild
