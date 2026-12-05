@@ -1,7 +1,9 @@
 //! Cross-platform OS utilities (process spawning, atomic writes, recursive copy).
 
+#[cfg(desktop)]
 use std::ffi::OsStr;
 use std::path::Path;
+#[cfg(desktop)]
 use std::process::Command;
 
 #[cfg(target_os = "windows")]
@@ -21,13 +23,33 @@ pub const fn os_name() -> &'static str {
     {
         "linux"
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    #[cfg(target_os = "ios")]
+    {
+        "ios"
+    }
+    #[cfg(target_os = "android")]
+    {
+        "android"
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "ios",
+        target_os = "android"
+    )))]
     {
         "other"
     }
 }
 
+/// Returns true when compiled for iOS or Android.
+pub const fn is_mobile() -> bool {
+    cfg!(any(target_os = "ios", target_os = "android"))
+}
+
 /// Creates a `Command` that suppresses console window flashes on Windows GUI builds.
+#[cfg(desktop)]
 pub fn command<S: AsRef<OsStr>>(program: S) -> Command {
     #[allow(unused_mut)]
     let mut cmd = Command::new(program);
@@ -163,6 +185,8 @@ fn detect_windows_system_proxy() -> (Option<String>, Option<String>) {
 
 /// Returns a `Command` targeting the platform `curl` binary without console windows on Windows.
 /// On Windows, automatically inherits the WinINet system proxy when no explicit proxy env var is set.
+/// Desktop-only: mobile platforms (iOS/Android) use pure-Rust `crate::http`.
+#[cfg(desktop)]
 pub fn curl_command() -> Command {
     #[cfg(target_os = "windows")]
     {

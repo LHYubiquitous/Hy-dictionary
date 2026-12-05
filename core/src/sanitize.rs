@@ -1,8 +1,8 @@
 //! Untrusted MDict HTML sanitizer (P1-06).
 //! Strips active content and event handlers, blocks external/traversal URLs,
 //! and rewrites same-source MDD resources to the platform `hyres` URI scheme
-//! (`http://hyres.localhost/<source_id>/...` on Windows WebView2,
-//! `hyres://localhost/<source_id>/...` on macOS/Linux).
+//! (`http://hyres.localhost/<source_id>/...` on Windows WebView2 and Android WebView,
+//! `hyres://localhost/<source_id>/...` on macOS/iOS WKWebView and Linux WebKitGTK).
 
 use crate::resources::{resolve_resource_key, sanitize_css, ResourcePolicyResult};
 
@@ -12,14 +12,15 @@ const STRIPPED_WITH_BODY: &[&str] = &[
 const STRIPPED_VOID_TAGS: &[&str] = &["base", "meta"];
 
 /// Returns the platform-appropriate base URL for the `hyres` custom URI protocol.
-/// Tauri 2 maps custom protocols to `http://<scheme>.localhost` on Windows WebView2
-/// and `<scheme>://localhost` on macOS (WKWebView) and Linux (WebKitGTK).
+/// Tauri 2 maps custom protocols to `http://<scheme>.localhost` on Windows (WebView2)
+/// and Android (WebView), and `<scheme>://localhost` on macOS/iOS (WKWebView)
+/// and Linux (WebKitGTK).
 pub const fn resource_base_url() -> &'static str {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "android"))]
     {
         "http://hyres.localhost"
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "android")))]
     {
         "hyres://localhost"
     }
@@ -348,9 +349,14 @@ mod tests {
         assert!(clean.contains(&format!("href=\"{base}/3/oalecd9.css\"")));
         assert!(clean.contains("data-entry-link=\"go\""));
 
-        let win_clean = sanitize_entry_html_with_base(html, 3, "http://hyres.localhost");
-        assert!(win_clean.contains("href=\"http://hyres.localhost/3/oalecd9.css\""));
-        let unix_clean = sanitize_entry_html_with_base(html, 3, "hyres://localhost");
-        assert!(unix_clean.contains("href=\"hyres://localhost/3/oalecd9.css\""));
+        let win_android_clean = sanitize_entry_html_with_base(html, 3, "http://hyres.localhost");
+        assert!(win_android_clean.contains("href=\"http://hyres.localhost/3/oalecd9.css\""));
+        let unix_ios_clean = sanitize_entry_html_with_base(html, 3, "hyres://localhost");
+        assert!(unix_ios_clean.contains("href=\"hyres://localhost/3/oalecd9.css\""));
+
+        #[cfg(any(target_os = "windows", target_os = "android"))]
+        assert_eq!(resource_base_url(), "http://hyres.localhost");
+        #[cfg(not(any(target_os = "windows", target_os = "android")))]
+        assert_eq!(resource_base_url(), "hyres://localhost");
     }
 }

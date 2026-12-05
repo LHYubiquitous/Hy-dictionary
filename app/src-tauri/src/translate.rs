@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(desktop)]
+use std::path::PathBuf;
+#[cfg(desktop)]
 use std::process::Stdio;
 
 const MAX_TEXT_BYTES: usize = 12288;
@@ -63,6 +66,7 @@ pub fn read_deepl_key() -> Option<String> {
     crate::secrets::read_secret(TR_KEYCHAIN_SERVICE, DEEPL_KEYCHAIN_ACCOUNT)
 }
 
+#[cfg(desktop)]
 fn venv_python(venv_dir: &Path) -> PathBuf {
     #[cfg(target_os = "windows")]
     {
@@ -74,6 +78,7 @@ fn venv_python(venv_dir: &Path) -> PathBuf {
     }
 }
 
+#[cfg(desktop)]
 fn venv_pip(venv_dir: &Path) -> PathBuf {
     #[cfg(target_os = "windows")]
     {
@@ -168,7 +173,7 @@ pub fn translate_sentence_with_ai(
         }
         "custom-local" => {
             let ep = settings.offline_endpoint.trim();
-            if ep.starts_with("http://127.0.0.1") || ep.starts_with("http://localhost") {
+            if crate::http::is_local_or_lan_endpoint(ep) {
                 let mut res = call_libretranslate_endpoint(ep, trimmed);
                 if res.status == "translated" {
                     res.provider = "custom-local";
@@ -178,16 +183,27 @@ pub fn translate_sentence_with_ai(
             }
         }
         _ => {
-            if let Some((py, root)) = find_local_argos(app_data_dir) {
-                if let Ok(out) = run_local_argos(&py, &root, trimmed) {
-                    return out;
+            #[cfg(desktop)]
+            {
+                if let Some((py, root)) = find_local_argos(app_data_dir) {
+                    if let Ok(out) = run_local_argos(&py, &root, trimmed) {
+                        return out;
+                    }
                 }
+            }
+            #[cfg(mobile)]
+            {
+                let _ = app_data_dir;
             }
         }
     }
 
     // 2. Online translation requires explicit user opt-in (D-003).
     if !settings.online_enabled {
+        #[cfg(mobile)]
+        let msg = "No translation engine enabled. Configure a LAN LLM (Ollama / LM Studio) or enable Online Fallback in Settings → Translation.".to_owned();
+        #[cfg(desktop)]
+        let msg = "Offline engine unavailable; install offline model or enable online fallback in Settings → Translation.".to_owned();
         return TranslationResult {
             source: text.to_owned(),
             translation: String::new(),
@@ -196,10 +212,7 @@ pub fn translate_sentence_with_ai(
             provider: "none",
             provenance: "translation",
             network: "offline",
-            message: Some(
-                "Offline engine unavailable; install offline model or enable online fallback in Settings → Translation."
-                    .to_owned(),
-            ),
+            message: Some(msg),
         };
     }
 
@@ -273,6 +286,7 @@ pub struct OfflineModelStatus {
     pub detail: String,
 }
 
+#[cfg(desktop)]
 fn has_argos_package(root: &Path) -> bool {
     let pkg_dir = root.join("argos-packages");
     if !pkg_dir.is_dir() {
@@ -284,6 +298,7 @@ fn has_argos_package(root: &Path) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(desktop)]
 pub fn offline_model_status(app_data_dir: &Path) -> OfflineModelStatus {
     let app_py = venv_python(&app_data_dir.join("argos-venv"));
     if app_py.is_file() && has_argos_package(app_data_dir) {
@@ -307,6 +322,32 @@ pub fn offline_model_status(app_data_dir: &Path) -> OfflineModelStatus {
     }
 }
 
+#[cfg(mobile)]
+pub fn offline_model_status(_app_data_dir: &Path) -> OfflineModelStatus {
+    OfflineModelStatus {
+        state: "unsupported_mobile",
+        path: None,
+        detail: "Python Argos runtime is desktop-only. Use a LAN Ollama/LM Studio server or Online Fallback on mobile.".to_owned(),
+    }
+}
+
+#[cfg(mobile)]
+pub fn install_offline_model<F>(
+    _app_data_dir: &Path,
+    _on_progress: F,
+) -> Result<OfflineModelStatus, String>
+where
+    F: FnMut(&str),
+{
+    Err("Argos Python offline runtime is not supported on iOS/Android. Configure a LAN LLM or Online Fallback in Settings → Translation.".to_owned())
+}
+
+#[cfg(mobile)]
+pub fn remove_offline_model(app_data_dir: &Path) -> Result<OfflineModelStatus, String> {
+    Ok(offline_model_status(app_data_dir))
+}
+
+#[cfg(desktop)]
 fn python_install_hint() -> &'static str {
     #[cfg(target_os = "macos")]
     {
@@ -326,6 +367,7 @@ fn python_install_hint() -> &'static str {
     }
 }
 
+#[cfg(desktop)]
 fn find_compatible_python() -> Result<(String, Vec<&'static str>), String> {
     let mut candidates: Vec<(String, Vec<&'static str>)> = Vec::new();
 
@@ -433,6 +475,7 @@ fn find_compatible_python() -> Result<(String, Vec<&'static str>), String> {
     }
 }
 
+#[cfg(desktop)]
 const ARGOS_STUB_PRELUDE: &str = r#"
 import sys, types
 sys.modules.setdefault("stanza", types.ModuleType("stanza"))
@@ -452,11 +495,13 @@ if "minisbd" not in sys.modules:
     sys.modules["minisbd.models"] = _msm
 "#;
 
+#[cfg(desktop)]
 const PYPI_FALLBACK_MIRRORS: &[(&str, &str)] = &[
     ("Tsinghua PyPI mirror", "https://pypi.tuna.tsinghua.edu.cn/simple"),
     ("Aliyun PyPI mirror", "https://mirrors.aliyun.com/pypi/simple/"),
 ];
 
+#[cfg(desktop)]
 fn run_pip_install<F>(
     pip: &Path,
     extra_args: &[&str],
@@ -513,6 +558,7 @@ where
     Err(last_err)
 }
 
+#[cfg(desktop)]
 pub fn install_offline_model<F>(
     app_data_dir: &Path,
     mut on_progress: F,
@@ -701,12 +747,14 @@ where
     Ok(offline_model_status(app_data_dir))
 }
 
+#[cfg(desktop)]
 pub fn remove_offline_model(app_data_dir: &Path) -> Result<OfflineModelStatus, String> {
     let _ = std::fs::remove_dir_all(app_data_dir.join("argos-packages"));
     let _ = std::fs::remove_dir_all(app_data_dir.join("argos-venv"));
     Ok(offline_model_status(app_data_dir))
 }
 
+#[cfg(desktop)]
 fn find_local_argos(app_data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
     // Explicit env override
     if let (Some(py), Some(root)) = (
@@ -753,6 +801,7 @@ fn find_local_argos(app_data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
     None
 }
 
+#[cfg(desktop)]
 fn run_local_argos(py: &Path, root: &Path, text: &str) -> Result<TranslationResult, ()> {
     let body = r#"
 import json, re
@@ -944,47 +993,11 @@ fn call_deepl(text: &str) -> TranslationResult {
         "text": [text],
         "target_lang": target_lang,
     });
-    let mut child = match crate::platform::curl_command()
-        .args([
-            "-sS",
-            "--max-time",
-            "15",
-            "-H",
-            "Content-Type: application/json",
-            "-H",
-            &format!("Authorization: DeepL-Auth-Key {key}"),
-            "--data-binary",
-            "@-",
-            url,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(_) => {
-            return TranslationResult {
-                source: text.to_owned(),
-                translation: String::new(),
-                segments: Vec::new(),
-                status: "network_error",
-                provider: "deepl",
-                provenance: "translation",
-                network: "offline",
-                message: Some("DeepL request failed (curl unavailable).".to_owned()),
-            };
-        }
-    };
-    if let Some(mut stdin) = child.stdin.take() {
-        use std::io::Write;
-        let _ = stdin.write_all(payload.to_string().as_bytes());
-    }
-    let output = child.wait_with_output();
-
-    match output {
-        Ok(res) if res.status.success() => {
-            if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&res.stdout) {
+    let auth = format!("DeepL-Auth-Key {key}");
+    let payload_bytes = payload.to_string().into_bytes();
+    match crate::http::post_json(url, &[("Authorization", auth.as_str())], &payload_bytes, 15, false) {
+        Ok(res) if res.is_success() => {
+            if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&res.body) {
                 if let Some(tr) = json
                     .get("translations")
                     .and_then(|arr| arr.get(0))
@@ -1029,7 +1042,23 @@ fn call_deepl(text: &str) -> TranslationResult {
                 message: Some("Unexpected response from DeepL API.".to_owned()),
             }
         }
-        _ => TranslationResult {
+        Ok(res) => {
+            let msg = serde_json::from_slice::<serde_json::Value>(&res.body)
+                .ok()
+                .and_then(|j| j.get("message").and_then(|v| v.as_str()).map(str::to_owned))
+                .unwrap_or_else(|| format!("HTTP {}", res.status));
+            TranslationResult {
+                source: text.to_owned(),
+                translation: String::new(),
+                segments: Vec::new(),
+                status: "provider_error",
+                provider: "deepl",
+                provenance: "translation",
+                network: "online",
+                message: Some(format!("DeepL error: {msg}")),
+            }
+        }
+        Err(_) => TranslationResult {
             source: text.to_owned(),
             translation: String::new(),
             segments: Vec::new(),
@@ -1075,27 +1104,15 @@ fn call_openai_translate(
         ]
     });
 
-    let mut cmd = crate::platform::curl_command();
-    cmd.args([
-        "-sS",
-        "--max-time",
-        "45",
-        "-H",
-        "Content-Type: application/json",
-    ]);
-    if is_local {
-        cmd.args(["--noproxy", "*"]);
+    let auth = api_key.map(|k| format!("Bearer {k}"));
+    let mut hdrs: Vec<(&str, &str)> = Vec::new();
+    if let Some(v) = auth.as_deref() {
+        hdrs.push(("Authorization", v));
     }
-    if let Some(k) = api_key {
-        cmd.args(["-H", &format!("Authorization: Bearer {k}")]);
-    }
-    cmd.args(["--data-binary", "@-", &url])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
+    let no_proxy = is_local || crate::http::is_local_or_lan_endpoint(base);
+    let payload_bytes = payload.to_string().into_bytes();
+    let resp = match crate::http::post_json(&url, &hdrs, &payload_bytes, 45, no_proxy) {
+        Ok(r) => r,
         Err(e) => {
             return TranslationResult {
                 source: text.to_owned(),
@@ -1105,28 +1122,12 @@ fn call_openai_translate(
                 provider,
                 provenance: "translation",
                 network: if is_local { "offline" } else { "online" },
-                message: Some(format!("Failed to invoke curl: {e}")),
+                message: Some(format!("Translation request failed: {e}")),
             }
         }
     };
-    if let Some(mut stdin) = child.stdin.take() {
-        use std::io::Write;
-        let _ = stdin.write_all(payload.to_string().as_bytes());
-    }
-    let Ok(out) = child.wait_with_output() else {
-        return TranslationResult {
-            source: text.to_owned(),
-            translation: String::new(),
-            segments: Vec::new(),
-            status: "network_error",
-            provider,
-            provenance: "translation",
-            network: if is_local { "offline" } else { "online" },
-            message: Some("Translation request I/O error.".to_owned()),
-        };
-    };
 
-    if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+    if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&resp.body) {
         if let Some(raw) = json
             .get("choices")
             .and_then(|c| c.get(0))
@@ -1183,13 +1184,11 @@ fn call_mymemory(text: &str) -> TranslationResult {
         "https://api.mymemory.translated.net/get?q={}&langpair={langpair}",
         percent_encode_utf8(text)
     );
-    let output = crate::platform::curl_command()
-        .args(["-fsS", "--max-time", "8", &url])
-        .output();
+    let output = crate::http::get_bytes(&url, &[], 8, false);
 
     match output {
-        Ok(res) if res.status.success() => {
-            if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&res.stdout) {
+        Ok(res) if res.is_success() => {
+            if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&res.body) {
                 if let Some(tr) = json
                     .get("responseData")
                     .and_then(|d| d.get("translatedText"))
@@ -1243,34 +1242,13 @@ fn call_libretranslate_endpoint(endpoint: &str, text: &str) -> TranslationResult
         "target": "zh",
         "format": "text"
     });
-    let mut cmd = crate::platform::curl_command();
-    cmd.args([
-        "-fsS",
-        "--max-time",
-        "8",
-        "-H",
-        "Content-Type: application/json",
-    ]);
-    if endpoint.starts_with("http://127.0.0.1") || endpoint.starts_with("http://localhost") {
-        cmd.args(["--noproxy", "*"]);
-    }
-    let output = cmd
-        .args(["--data-binary", "@-", endpoint])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .and_then(|mut child| {
-            if let Some(mut stdin) = child.stdin.take() {
-                use std::io::Write;
-                let _ = stdin.write_all(payload.to_string().as_bytes());
-            }
-            child.wait_with_output()
-        });
+    let no_proxy = crate::http::is_local_or_lan_endpoint(endpoint);
+    let payload_bytes = payload.to_string().into_bytes();
+    let output = crate::http::post_json(endpoint, &[], &payload_bytes, 8, no_proxy);
 
     match output {
-        Ok(res) if res.status.success() => {
-            if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&res.stdout) {
+        Ok(res) if res.is_success() => {
+            if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&res.body) {
                 if let Some(tr) = json
                     .get("translatedText")
                     .or_else(|| json.get("translation"))
@@ -1357,17 +1335,20 @@ mod tests {
     fn percent_encodes_utf8_and_resolves_platform_venv_paths() {
         assert_eq!(percent_encode_utf8("back out"), "back%20out");
         assert_eq!(percent_encode_utf8("你好"), "%E4%BD%A0%E5%A5%BD");
-        let py = venv_python(Path::new("argos-venv"));
-        let pip = venv_pip(Path::new("argos-venv"));
-        #[cfg(target_os = "windows")]
+        #[cfg(desktop)]
         {
-            assert!(py.ends_with(Path::new("Scripts").join("python.exe")));
-            assert!(pip.ends_with(Path::new("Scripts").join("pip.exe")));
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            assert!(py.ends_with(Path::new("bin").join("python")));
-            assert!(pip.ends_with(Path::new("bin").join("pip")));
+            let py = venv_python(Path::new("argos-venv"));
+            let pip = venv_pip(Path::new("argos-venv"));
+            #[cfg(target_os = "windows")]
+            {
+                assert!(py.ends_with(Path::new("Scripts").join("python.exe")));
+                assert!(pip.ends_with(Path::new("Scripts").join("pip.exe")));
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                assert!(py.ends_with(Path::new("bin").join("python")));
+                assert!(pip.ends_with(Path::new("bin").join("pip")));
+            }
         }
     }
 }

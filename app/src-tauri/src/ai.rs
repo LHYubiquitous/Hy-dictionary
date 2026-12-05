@@ -188,18 +188,11 @@ pub fn read_api_key(profile_id: &str) -> Option<String> {
 }
 
 fn is_local_endpoint(url: &str) -> bool {
-    let low = url.trim().to_ascii_lowercase();
-    low.starts_with("http://127.0.0.1")
-        || low.starts_with("http://localhost")
-        || low.starts_with("http://[::1]")
-        || low.starts_with("http://0.0.0.0")
-        || low.starts_with("http://192.168.")
-        || low.starts_with("http://10.")
-        || low.starts_with("http://host.docker.internal")
+    crate::http::is_local_or_lan_endpoint(url)
 }
 
 /// Fetches available model IDs from `{base_url}/models` (OpenAI-compatible),
-/// with automatic `--noproxy '*'` for local endpoints and Ollama `/api/tags` fallback.
+/// bypassing proxies for local/LAN endpoints and falling back to Ollama `/api/tags`.
 pub fn fetch_models(profile: &AiProfile) -> Result<Vec<String>, String> {
     let base = profile.base_url.trim().trim_end_matches('/');
     if !base.starts_with("https://") && !base.starts_with("http://") {
@@ -210,7 +203,7 @@ pub fn fetch_models(profile: &AiProfile) -> Result<Vec<String>, String> {
     if key.is_none() && !local {
         return Err("Save an API key for this profile first.".to_owned());
     }
-    let timeout = profile.timeout_seconds.clamp(5, 30).to_string();
+    let timeout_secs = profile.timeout_seconds.clamp(5, 30);
 
     let mut urls = vec![format!("{base}/models")];
     if local {
@@ -221,32 +214,30 @@ pub fn fetch_models(profile: &AiProfile) -> Result<Vec<String>, String> {
         urls.push(format!("{root}/api/tags"));
     }
 
+    let auth_val = key.as_ref().map(|k| format!("Bearer {k}"));
+
     let mut last_err = String::new();
     let mut body: Option<Vec<u8>> = None;
     for url in &urls {
-        let mut cmd = crate::platform::curl_command();
-        cmd.args(["-fsS", "--max-time", &timeout]);
-        if local {
-            cmd.args(["--noproxy", "*"]);
+        let mut hdrs: Vec<(&str, &str)> = Vec::new();
+        if let Some(v) = auth_val.as_deref() {
+            hdrs.push(("Authorization", v));
         }
-        if let Some(k) = &key {
-            cmd.args(["-H", &format!("Authorization: Bearer {k}")]);
-        }
-        cmd.arg(url);
-        match cmd.output() {
-            Ok(out) if out.status.success() => {
-                body = Some(out.stdout);
+        match crate::http::get_bytes(url, &hdrs, timeout_secs, local) {
+            Ok(resp) if resp.is_success() => {
+                body = Some(resp.body);
                 break;
             }
-            Ok(out) => {
-                let err_txt = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-                last_err = if err_txt.is_empty() {
-                    format!("{url} failed")
+            Ok(resp) => {
+                let err_txt = String::from_utf8_lossy(&resp.body);
+                let snippet: String = err_txt.trim().chars().take(180).collect();
+                last_err = if snippet.is_empty() {
+                    format!("{url}: HTTP {}", resp.status)
                 } else {
-                    format!("{url}: {err_txt}")
+                    format!("{url}: HTTP {} ({snippet})", resp.status)
                 };
             }
-            Err(e) => last_err = format!("curl failed: {e}"),
+            Err(e) => last_err = format!("{url}: {e}"),
         }
     }
 
@@ -567,13 +558,15 @@ where
         ]
     });
 
-    let url = if is_local_endpoint(base) && !base.ends_with("/v1") {
+    let local = is_local_endpoint(base);
+    let url = if local && !base.ends_with("/v1") {
         format!("{base}/v1/chat/completions")
     } else {
         format!("{base}/chat/completions")
     };
-    let timeout = profile.timeout_seconds.max(60).min(120).to_string();
+    let timeout_secs = profile.timeout_seconds.max(60).min(120);
     let payload_bytes = payload.to_string().into_bytes();
+    let auth_val = key.as_ref().map(|k| format!("Bearer {k}"));
 
     // Retry transient 503 / 429 capacity spikes up to 2 times (when nothing streamed yet).
     let mut last_non_sse = String::new();
@@ -588,57 +581,27 @@ where
         last_non_sse.clear();
         last_code = 0;
 
-        let mut cmd = crate::platform::curl_command();
-        cmd.args([
-            "-N",
-            "-sS",
-            "--max-time",
-            &timeout,
-            "-w",
-            "\n__HY_HTTP_CODE__%{http_code}\n",
-            "-H",
-            "Content-Type: application/json",
-            "-H",
-            "Accept: text/event-stream",
-        ]);
-        if is_local_endpoint(base) {
-            cmd.args(["--noproxy", "*"]);
-        }
-        if let Some(k) = &key {
-            cmd.args(["-H", &format!("Authorization: Bearer {k}")]);
-        }
-        cmd.args(["--data-binary", "@-", &url])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => return fail("network_error", format!("Failed to spawn curl: {e}")),
-        };
-        if let Some(mut stdin) = child.stdin.take() {
-            use std::io::Write;
-            let _ = stdin.write_all(&payload_bytes);
+        let mut hdrs: Vec<(&str, &str)> = Vec::new();
+        if let Some(v) = auth_val.as_deref() {
+            hdrs.push(("Authorization", v));
         }
 
         let mut in_think = false;
-        if let Some(stdout) = child.stdout.take() {
-            use std::io::{BufRead, BufReader};
-            let reader = BufReader::new(stdout);
-            for line_res in reader.lines() {
-                let Ok(line) = line_res else { break };
+        let stream_res = crate::http::post_sse_lines(
+            &url,
+            &hdrs,
+            &payload_bytes,
+            timeout_secs,
+            local,
+            |line| {
                 let trimmed = line.trim();
-                if let Some(code_str) = trimmed.strip_prefix("__HY_HTTP_CODE__") {
-                    last_code = code_str.trim().parse().unwrap_or(0);
-                    continue;
-                }
                 if trimmed.is_empty() || trimmed.starts_with(':') {
-                    continue;
+                    return;
                 }
                 if let Some(data) = trimmed.strip_prefix("data:") {
                     let data = data.trim();
                     if data == "[DONE]" {
-                        continue;
+                        return;
                     }
                     if let Ok(v) = serde_json::from_str::<serde_json::Value>(data) {
                         if let Some(delta) = v
@@ -669,23 +632,15 @@ where
                     last_non_sse.push_str(trimmed);
                     last_non_sse.push('\n');
                 }
-            }
-        }
+            },
+        );
 
-        let out = match child.wait_with_output() {
-            Ok(o) => o,
-            Err(e) => return fail("network_error", format!("AI request I/O error: {e}")),
-        };
-        if !out.status.success() && streamed_text.is_empty() {
-            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-            return fail(
-                "network_error",
-                if stderr.is_empty() {
-                    format!("AI request failed ({url}).")
-                } else {
-                    format!("AI request failed: {stderr}")
-                },
-            );
+        match stream_res {
+            Ok(code) => last_code = code,
+            Err(e) if streamed_text.is_empty() => {
+                return fail("network_error", format!("AI request failed: {e}"));
+            }
+            Err(_) => {}
         }
 
         if (200..300).contains(&last_code)

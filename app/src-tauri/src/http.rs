@@ -1,0 +1,376 @@
+//! Pure-Rust HTTP/HTTPS and SSE streaming client (`reqwest` + `rustls`/`ring` + `webpki-roots`).
+//!
+//! Replaces `curl` subprocess calls across desktop and mobile (iOS & Android),
+//! avoiding subprocess restrictions on iOS/Android and avoiding `rustls-platform-verifier`
+//! JNI initialization panics on Android by explicitly using `webpki-roots`.
+
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+#[derive(Debug, Clone)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+impl HttpResponse {
+    pub fn is_success(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+}
+
+/// Returns true for loopback, RFC-1918 LAN, Docker host, or `.local` mDNS HTTP endpoints.
+/// Used to bypass system proxies and allow optional API keys for local/LAN LLM servers.
+pub fn is_local_or_lan_endpoint(url: &str) -> bool {
+    let low = url.trim().to_ascii_lowercase();
+    let Some(rest) = low.strip_prefix("http://") else {
+        return false;
+    };
+    let host_port = rest.split('/').next().unwrap_or("");
+    let host = if host_port.starts_with('[') {
+        host_port
+            .split(']')
+            .next()
+            .map(|h| format!("{h}]"))
+            .unwrap_or_default()
+    } else {
+        host_port.split(':').next().unwrap_or("").to_owned()
+    };
+
+    if matches!(
+        host.as_str(),
+        "127.0.0.1" | "localhost" | "[::1]" | "0.0.0.0" | "host.docker.internal"
+    ) {
+        return true;
+    }
+    if host.starts_with("192.168.") || host.starts_with("10.") || host.ends_with(".local") {
+        return true;
+    }
+    if let Some(after_172) = host.strip_prefix("172.") {
+        if let Some(octet) = after_172.split('.').next().and_then(|s| s.parse::<u8>().ok()) {
+            if (16..=31).contains(&octet) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    static RT: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+    match RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("hy-http")
+            .enable_all()
+            .build()
+            .map_err(|e| format!("Failed to initialize HTTP runtime: {e}"))
+    }) {
+        Ok(rt) => Ok(rt),
+        Err(e) => Err(e.clone()),
+    }
+}
+
+#[allow(deprecated)]
+fn build_tls_config() -> rustls::ClientConfig {
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let root_store = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("rustls default protocol versions")
+        .with_root_certificates(root_store)
+        .with_no_client_auth()
+}
+
+fn build_client(no_proxy: bool) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
+        .use_preconfigured_tls(build_tls_config())
+        .connect_timeout(Duration::from_secs(15));
+    if no_proxy {
+        builder = builder.no_proxy();
+    }
+    builder
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {e}"))
+}
+
+fn client(no_proxy: bool) -> Result<&'static reqwest::Client, String> {
+    static LOCAL_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    static REMOTE_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    let slot = if no_proxy { &LOCAL_CLIENT } else { &REMOTE_CLIENT };
+    match slot.get_or_init(|| build_client(no_proxy)) {
+        Ok(c) => Ok(c),
+        Err(e) => Err(e.clone()),
+    }
+}
+
+fn build_headers(headers: &[(&str, &str)]) -> Result<HeaderMap, String> {
+    let mut map = HeaderMap::new();
+    for &(k, v) in headers {
+        let name = HeaderName::from_bytes(k.as_bytes())
+            .map_err(|e| format!("Invalid header name `{k}`: {e}"))?;
+        let val = HeaderValue::from_str(v)
+            .map_err(|e| format!("Invalid header value for `{k}`: {e}"))?;
+        map.insert(name, val);
+    }
+    Ok(map)
+}
+
+/// Performs an HTTP(S) GET request and returns `(status, body)`.
+pub fn get_bytes(
+    url: &str,
+    headers: &[(&str, &str)],
+    timeout_secs: u64,
+    no_proxy: bool,
+) -> Result<HttpResponse, String> {
+    let c = client(no_proxy)?;
+    let hdrs = build_headers(headers)?;
+    let url = url.to_owned();
+    let timeout = Duration::from_secs(timeout_secs.max(1));
+
+    runtime()?.block_on(async move {
+        let resp = c
+            .get(&url)
+            .headers(hdrs)
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(|e| format!("HTTP GET error: {e}"))?;
+        let status = resp.status().as_u16();
+        let body = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("HTTP response read error: {e}"))?
+            .to_vec();
+        Ok(HttpResponse { status, body })
+    })
+}
+
+/// Performs an HTTP(S) POST with a JSON body and returns `(status, body)`.
+pub fn post_json(
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    timeout_secs: u64,
+    no_proxy: bool,
+) -> Result<HttpResponse, String> {
+    let c = client(no_proxy)?;
+    let mut hdrs = build_headers(headers)?;
+    hdrs.entry(reqwest::header::CONTENT_TYPE)
+        .or_insert_with(|| HeaderValue::from_static("application/json"));
+    let url = url.to_owned();
+    let payload = body.to_vec();
+    let timeout = Duration::from_secs(timeout_secs.max(1));
+
+    runtime()?.block_on(async move {
+        let resp = c
+            .post(&url)
+            .headers(hdrs)
+            .timeout(timeout)
+            .body(payload)
+            .send()
+            .await
+            .map_err(|e| format!("HTTP POST error: {e}"))?;
+        let status = resp.status().as_u16();
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("HTTP response read error: {e}"))?
+            .to_vec();
+        Ok(HttpResponse {
+            status,
+            body: bytes,
+        })
+    })
+}
+
+/// Incremental line splitter for SSE byte chunks.
+struct LineBuffer {
+    pending: Vec<u8>,
+}
+
+impl LineBuffer {
+    fn new() -> Self {
+        Self {
+            pending: Vec::new(),
+        }
+    }
+
+    fn push_chunk<F>(&mut self, chunk: &[u8], on_line: &mut F)
+    where
+        F: FnMut(&str),
+    {
+        self.pending.extend_from_slice(chunk);
+        while let Some(pos) = self.pending.iter().position(|&b| b == b'\n') {
+            let mut line_bytes = self.pending.drain(..=pos).collect::<Vec<u8>>();
+            if line_bytes.last() == Some(&b'\n') {
+                line_bytes.pop();
+            }
+            if line_bytes.last() == Some(&b'\r') {
+                line_bytes.pop();
+            }
+            let line = String::from_utf8_lossy(&line_bytes);
+            on_line(&line);
+        }
+    }
+
+    fn finish<F>(&mut self, on_line: &mut F)
+    where
+        F: FnMut(&str),
+    {
+        if !self.pending.is_empty() {
+            if self.pending.last() == Some(&b'\r') {
+                self.pending.pop();
+            }
+            let line = String::from_utf8_lossy(&self.pending);
+            on_line(&line);
+            self.pending.clear();
+        }
+    }
+}
+
+/// Performs an HTTP(S) POST with a JSON body and streams response lines incrementally.
+/// Returns the HTTP status code once the response stream finishes.
+pub fn post_sse_lines<F>(
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    timeout_secs: u64,
+    no_proxy: bool,
+    mut on_line: F,
+) -> Result<u16, String>
+where
+    F: FnMut(&str),
+{
+    let c = client(no_proxy)?;
+    let mut hdrs = build_headers(headers)?;
+    hdrs.entry(reqwest::header::CONTENT_TYPE)
+        .or_insert_with(|| HeaderValue::from_static("application/json"));
+    hdrs.entry(reqwest::header::ACCEPT)
+        .or_insert_with(|| HeaderValue::from_static("text/event-stream"));
+    let url = url.to_owned();
+    let payload = body.to_vec();
+    let timeout = Duration::from_secs(timeout_secs.max(1));
+
+    runtime()?.block_on(async move {
+        let mut resp = c
+            .post(&url)
+            .headers(hdrs)
+            .timeout(timeout)
+            .body(payload)
+            .send()
+            .await
+            .map_err(|e| format!("HTTP stream request error: {e}"))?;
+        let status = resp.status().as_u16();
+        let mut lines = LineBuffer::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("HTTP stream read error: {e}"))?
+        {
+            lines.push_chunk(&chunk, &mut on_line);
+        }
+        lines.finish(&mut on_line);
+        Ok(status)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn detects_local_and_lan_endpoints() {
+        assert!(is_local_or_lan_endpoint("http://127.0.0.1:11434/v1"));
+        assert!(is_local_or_lan_endpoint("http://localhost:8045/v1"));
+        assert!(is_local_or_lan_endpoint("http://[::1]:11434/v1"));
+        assert!(is_local_or_lan_endpoint("http://192.168.1.42:11434/v1"));
+        assert!(is_local_or_lan_endpoint("http://10.0.0.5:8080/v1"));
+        assert!(is_local_or_lan_endpoint("http://172.16.0.9:11434/v1"));
+        assert!(is_local_or_lan_endpoint("http://172.31.255.1:11434/v1"));
+        assert!(is_local_or_lan_endpoint("http://macbook.local:11434/v1"));
+
+        assert!(!is_local_or_lan_endpoint("http://172.32.0.1:11434/v1"));
+        assert!(!is_local_or_lan_endpoint("https://api.openai.com/v1"));
+        assert!(!is_local_or_lan_endpoint("https://127.0.0.1:11434/v1"));
+    }
+
+    #[test]
+    fn line_buffer_handles_split_chunks_and_crlf() {
+        let mut lb = LineBuffer::new();
+        let mut out = Vec::new();
+        lb.push_chunk(b"data: {\"a\":1}\r\nda", &mut |l| out.push(l.to_owned()));
+        lb.push_chunk(b"ta: [DONE]\nlast-no-nl", &mut |l| out.push(l.to_owned()));
+        lb.finish(&mut |l| out.push(l.to_owned()));
+        assert_eq!(out, vec!["data: {\"a\":1}", "data: [DONE]", "last-no-nl"]);
+    }
+
+    #[test]
+    fn loopback_get_post_and_sse_stream_work_end_to_end() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().unwrap();
+
+        let server = std::thread::spawn(move || {
+            for idx in 0..3 {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut req_buf = [0u8; 2048];
+                let _ = sock.read(&mut req_buf);
+                let resp = match idx {
+                    0 => {
+                        let body = r#"{"ok":"get"}"#;
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    }
+                    1 => {
+                        let body = r#"{"ok":"post"}"#;
+                        format!(
+                            "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    }
+                    _ => concat!(
+                        "HTTP/1.1 200 OK\r\n",
+                        "Content-Type: text/event-stream\r\n",
+                        "Connection: close\r\n\r\n",
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n",
+                        "data: [DONE]\n"
+                    )
+                    .to_owned(),
+                };
+                sock.write_all(resp.as_bytes()).unwrap();
+                sock.flush().unwrap();
+            }
+        });
+
+        let base = format!("http://{addr}");
+        let r1 = get_bytes(&format!("{base}/models"), &[], 5, true).unwrap();
+        assert_eq!(r1.status, 200);
+        assert_eq!(String::from_utf8_lossy(&r1.body), r#"{"ok":"get"}"#);
+
+        let r2 = post_json(&format!("{base}/translate"), &[], b"{}", 5, true).unwrap();
+        assert_eq!(r2.status, 201);
+        assert_eq!(String::from_utf8_lossy(&r2.body), r#"{"ok":"post"}"#);
+
+        let mut sse_lines = Vec::new();
+        let code = post_sse_lines(&format!("{base}/chat"), &[], b"{}", 5, true, |line| {
+            if !line.is_empty() {
+                sse_lines.push(line.to_owned());
+            }
+        })
+        .unwrap();
+        assert_eq!(code, 200);
+        assert_eq!(sse_lines.len(), 2);
+        assert!(sse_lines[0].contains("\"Hi\""));
+        assert_eq!(sse_lines[1], "data: [DONE]");
+
+        server.join().unwrap();
+    }
+}
