@@ -7,6 +7,7 @@ import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 
 import { buildAll, buildSafariManifest } from "./build.mjs";
+import { buildConverterArgs } from "./build_safari.mjs";
 
 import {
   DEFAULT_SETTINGS,
@@ -638,4 +639,108 @@ test("EXT-05 build.mjs produces valid Chromium unpacked dir, ZIP archive, and Sa
   } finally {
     fs.rmSync(tmpDist, { recursive: true, force: true });
   }
+});
+
+test("EXT-06 Safari Web Extension browser.* Promise API compatibility (messaging, storage, sidepanel fallback)", async () => {
+  // 1. Verify shared.js sendMessage works with Safari Promise-based browser.runtime.sendMessage (chrome absent)
+  const sharedSrc = fs.readFileSync(path.join(EXT_ROOT, "src", "shared.js"), "utf8");
+  const sentPayloads = [];
+  const safariSandbox = {
+    browser: {
+      runtime: {
+        sendMessage: async (payload) => {
+          sentPayloads.push(payload);
+          return { ok: true, echoed: payload.type };
+        },
+      },
+    },
+  };
+  safariSandbox.globalThis = safariSandbox;
+  vm.runInNewContext(sharedSrc, safariSandbox);
+  const sharedResp = await safariSandbox.__HY_SHARED__.sendMessage({ type: "HY_HEALTH" });
+  assert.deepEqual(sharedResp, { ok: true, echoed: "HY_HEALTH" });
+  assert.equal(sentPayloads.length, 1);
+
+  // 2. Verify background.js Promise listener + storage.local + windows.create fallback when sidePanel is absent
+  const store = {};
+  let messageListener = null;
+  let installedListener = null;
+  let createdWindow = null;
+  let menuCreated = null;
+  const prevBrowser = globalThis.browser;
+  const prevChrome = globalThis.chrome;
+  try {
+    delete globalThis.chrome;
+    globalThis.browser = {
+      runtime: {
+        id: "safari-uuid-ext",
+        getURL: (p) => `safari-web-extension://safari-uuid-ext/${p}`,
+        openOptionsPage: async () => {},
+        onMessage: { addListener: (fn) => { messageListener = fn; } },
+        onInstalled: { addListener: (fn) => { installedListener = fn; } },
+        onStartup: { addListener: () => {} },
+      },
+      storage: {
+        local: {
+          get: async (key) => ({ [key]: store[key] }),
+          set: async (obj) => { Object.assign(store, obj); },
+        },
+      },
+      contextMenus: {
+        removeAll: () => Promise.resolve(),
+        create: (cfg) => { menuCreated = cfg; },
+        onClicked: { addListener: () => {} },
+      },
+      windows: {
+        create: async (cfg) => { createdWindow = cfg; },
+      },
+      action: {
+        setBadgeText: async () => {},
+        setBadgeBackgroundColor: async () => {},
+      },
+      // sidePanel intentionally undefined (Safari does not implement chrome.sidePanel)
+    };
+
+    // Re-import background.js with cache-busting query so attachBrowserRuntime() binds to mock Safari `browser`
+    await import(`../src/background.js?safari_test=${Date.now()}`);
+    assert.equal(typeof messageListener, "function");
+    assert.equal(typeof installedListener, "function");
+
+    // Listener must return a Promise directly in Safari `browser.*` mode
+    const safariSender = {
+      id: "safari-uuid-ext",
+      url: "safari-web-extension://safari-uuid-ext/src/popup/popup.html",
+    };
+    const maybePromise = messageListener(
+      { type: "HY_OPEN_SIDEPANEL", query: "serendipity" },
+      safariSender,
+      () => { throw new Error("Safari Promise mode should resolve returned Promise, not callback"); }
+    );
+    assert.ok(maybePromise && typeof maybePromise.then === "function");
+    const panelRes = await maybePromise;
+    assert.equal(panelRes.ok, true);
+    assert.equal(store.hy_sidepanel_pending_query, "serendipity");
+    assert.equal(createdWindow?.url, "safari-web-extension://safari-uuid-ext/src/sidepanel/sidepanel.html");
+
+    // Context menu setup handles Promise-returning removeAll() without callback
+    installedListener();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(menuCreated?.id, "hy-lookup-selection");
+  } finally {
+    if (prevBrowser === undefined) delete globalThis.browser;
+    else globalThis.browser = prevBrowser;
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
+  }
+
+  // 3. Verify Safari converter CLI arguments builder
+  const args = buildConverterArgs({
+    safariWebExtDir: "/tmp/safari-webext",
+    outDir: "/tmp/safari-xcode",
+    macosOnly: false,
+  });
+  assert.ok(args.includes("safari-web-extension-converter"));
+  assert.ok(args.includes("--bundle-identifier"));
+  assert.ok(args.includes("dev.hy.dictionary.safari"));
+  assert.equal(args[args.length - 1], "/tmp/safari-webext");
 });
