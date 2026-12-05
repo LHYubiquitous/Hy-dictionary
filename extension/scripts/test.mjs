@@ -1,8 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
 import { fileURLToPath } from "node:url";
+
+import { buildAll, buildSafariManifest } from "./build.mjs";
+import { buildConverterArgs } from "./build_safari.mjs";
 
 import {
   DEFAULT_SETTINGS,
@@ -10,6 +15,7 @@ import {
   hybridAskAi,
   hybridLookup,
   hybridTranslate,
+  hybridTranslateBatch,
   openInDesktop,
   parseAiMarkdownSections,
   sanitizeBridgeUrl,
@@ -43,7 +49,9 @@ test("manifest.json is valid MV3 and all referenced assets/scripts exist", () =>
     manifest.action?.default_popup,
     manifest.background?.service_worker,
     manifest.options_ui?.page,
+    manifest.side_panel?.default_path,
     ...(manifest.content_scripts || []).flatMap((cs) => [...(cs.js || []), ...(cs.css || [])]),
+    ...(manifest.web_accessible_resources || []).flatMap((war) => war.resources || []),
   ].filter(Boolean);
 
   for (const rel of referenced) {
@@ -384,4 +392,462 @@ test("background controller isolates secrets from webpage content scripts and ro
   const lookup = await ctrl.handleMessage({ type: "HY_LOOKUP", query: "run" }, webSender);
   assert.equal(lookup.ok, true);
   assert.equal(lookup.result.mode, "bridge");
+});
+
+function loadSharedModule() {
+  const src = fs.readFileSync(path.join(EXT_ROOT, "src", "shared.js"), "utf8");
+  const sandbox = { globalThis: {} };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(src, sandbox);
+  return sandbox.__HY_SHARED__;
+}
+
+function makeMockDocument() {
+  class MockNode {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase();
+      this.className = "";
+      this.textContent = "";
+      this.children = [];
+      this.listeners = new Map();
+      this.attributes = new Map();
+      this.classList = {
+        _set: () => new Set(this.className.split(/\s+/).filter(Boolean)),
+        add: (...cls) => {
+          const s = this.classList._set();
+          for (const c of cls) s.add(c);
+          this.className = [...s].join(" ");
+        },
+        remove: (...cls) => {
+          const s = this.classList._set();
+          for (const c of cls) s.delete(c);
+          this.className = [...s].join(" ");
+        },
+        toggle: (c, force) => {
+          const s = this.classList._set();
+          const has = s.has(c);
+          const next = force === undefined ? !has : Boolean(force);
+          if (next) s.add(c);
+          else s.delete(c);
+          this.className = [...s].join(" ");
+          return next;
+        },
+        contains: (c) => this.classList._set().has(c),
+      };
+    }
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    }
+    replaceChildren(...nodes) {
+      this.children = [...nodes];
+    }
+    addEventListener(ev, fn) {
+      this.listeners.set(ev, fn);
+    }
+    setAttribute(k, v) {
+      this.attributes.set(k, String(v));
+    }
+    click() {
+      const fn = this.listeners.get("click");
+      if (fn) fn({ stopPropagation() {}, preventDefault() {} });
+    }
+  }
+  return {
+    createElement(tag) {
+      return new MockNode(tag);
+    },
+  };
+}
+
+function collectNodes(root, predicate, out = []) {
+  if (predicate(root)) out.push(root);
+  for (const child of root.children || []) {
+    collectNodes(child, predicate, out);
+  }
+  return out;
+}
+
+test("security audit: zero innerHTML in extension/src and closed Shadow DOM without direct fetch in content.js", () => {
+  const walk = (dir) => {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    let files = [];
+    for (const ent of entries) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) files = files.concat(walk(full));
+      else if (ent.name.endsWith(".js")) files.push(full);
+    }
+    return files;
+  };
+  const jsFiles = walk(path.join(EXT_ROOT, "src"));
+  assert.ok(jsFiles.length >= 3);
+  for (const file of jsFiles) {
+    const src = fs.readFileSync(file, "utf8");
+    assert.ok(!/\.innerHTML\b|\.outerHTML\b|insertAdjacentHTML|document\.write\s*\(/.test(src), `Unsafe HTML injection pattern found in ${file}`);
+  }
+  const contentSrc = fs.readFileSync(path.join(EXT_ROOT, "src", "content.js"), "utf8");
+  const contentCodeOnly = contentSrc.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+  assert.ok(contentCodeOnly.includes('attachShadow({ mode: "closed" })'), "content.js must use closed Shadow DOM");
+  assert.ok(!/\bfetch\s*\(/.test(contentCodeOnly), "content.js must never call fetch() directly");
+});
+
+test("shared helpers: selection normalization, site blocklist matching, and viewport clamping", () => {
+  const shared = loadSharedModule();
+  assert.equal(shared.normalizeSelectionText("  back   out   of  "), "back out of");
+  assert.equal(shared.normalizeSelectionText("   "), "");
+  assert.equal(shared.normalizeSelectionText("a".repeat(1501)), "");
+
+  assert.equal(shared.isHostBlocked("github.com", ["github.com"]), true);
+  assert.equal(shared.isHostBlocked("gist.github.com", ["github.com"]), true);
+  assert.equal(shared.isHostBlocked("sub.example.com", ["*.example.com"]), true);
+  assert.equal(shared.isHostBlocked("docs.internal.org", ["https://internal.org/path"]), true);
+  assert.equal(shared.isHostBlocked("notgithub.com", ["github.com"]), false);
+  assert.equal(shared.isHostBlocked("example.com", []), false);
+
+  // Clamps right edge and flips above anchor when bottom overflows
+  const pos = shared.clampPopoverPosition(
+    { left: 900, top: 680, bottom: 700 },
+    { width: 390, height: 300 },
+    { width: 1024, height: 768 },
+    10,
+    8
+  );
+  assert.equal(pos.left, 1024 - 390 - 10);
+  assert.equal(pos.top, 680 - 300 - 8);
+});
+
+test("shared DOM renderers safely display hostile dictionary strings via textContent and preserve all senses", () => {
+  const shared = loadSharedModule();
+  const doc = makeMockDocument();
+  const xss = '<img src=x onerror="alert(1)">';
+  const hit = {
+    source_id: 1,
+    source_name: "Test Dict",
+    headword: `run ${xss}`,
+    raw: `<entry><script>alert(1)</script>${xss}</entry>`,
+    redirect: "none",
+    redirected_from: null,
+    match_kind: "exact",
+    matched_via: null,
+    structured: {
+      status: "structured",
+      provenance: "dictionary-authored",
+      phonetics: [{ label: "BrE", ipa: "/rʌn/", sound: null }],
+      groups: [
+        {
+          pos: "verb",
+          senses: [
+            { definition_en: `sense 1 ${xss}`, definition_zh: "跑1", examples: [{ en: "Run fast.", zh: "快跑。" }] },
+            { definition_en: "sense 2", definition_zh: "跑2", examples: [] },
+            { definition_en: "sense 3", definition_zh: "跑3", examples: [] },
+            { definition_en: "sense 4", definition_zh: "跑4", examples: [] },
+          ],
+        },
+      ],
+      total_senses: 4,
+      synonyms: ["sprint"],
+      etymology: ["Old English rinnan"],
+      phrases: ["run out of"],
+    },
+  };
+
+  const card = shared.renderHitCard(doc, hit, { collapsed: false, senseLimit: 3 });
+  const senseItems = collectNodes(card, (n) => n.classList.contains("hy-sense-item"));
+  assert.equal(senseItems.length, 4, "Must preserve all 4 senses without silent truncation");
+  assert.equal(senseItems[3].classList.contains("hy-hidden"), true);
+
+  // Clicking "Show all 4 senses" reveals the 4th sense
+  const moreBtns = collectNodes(card, (n) => n.classList.contains("hy-more-btn"));
+  assert.equal(moreBtns.length, 1);
+  moreBtns[0].click();
+  assert.equal(senseItems[3].classList.contains("hy-hidden"), false);
+
+  // Clicking "Raw" toggles complete raw text inside <pre> via textContent
+  const rawBtns = collectNodes(card, (n) => n.tagName === "BUTTON" && n.textContent === "Raw");
+  assert.equal(rawBtns.length, 1);
+  rawBtns[0].click();
+  const pres = collectNodes(card, (n) => n.tagName === "PRE");
+  assert.equal(pres.length, 1);
+  assert.equal(pres[0].textContent, hit.raw);
+});
+
+test("EXT-04 UI pages (popup, sidepanel, options): all DOM ID bindings match their HTML and scripts pass syntax checks", () => {
+  const pages = [
+    { html: "src/popup/popup.html", js: "src/popup/popup.js" },
+    { html: "src/sidepanel/sidepanel.html", js: "src/sidepanel/sidepanel.js" },
+    { html: "src/options/options.html", js: "src/options/options.js" },
+  ];
+  for (const p of pages) {
+    const html = fs.readFileSync(path.join(EXT_ROOT, p.html), "utf8");
+    const js = fs.readFileSync(path.join(EXT_ROOT, p.js), "utf8");
+    const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+    const jsIds = [...js.matchAll(/getElementById\(["']([^"']+)["']\)/g)].map((m) => m[1]);
+    assert.ok(jsIds.length >= 5, `Expected DOM bindings in ${p.js}`);
+    const missing = [...new Set(jsIds)].filter((id) => !htmlIds.has(id));
+    assert.deepEqual(missing, [], `Missing DOM IDs in ${p.html} referenced by ${p.js}`);
+    // Verify linked stylesheets and local scripts exist
+    for (const m of html.matchAll(/(?:href|src)="([^"]+)"/g)) {
+      const target = m[1];
+      if (/^https?:\/\//.test(target)) continue;
+      const resolved = path.resolve(path.dirname(path.join(EXT_ROOT, p.html)), target);
+      assert.ok(fs.existsSync(resolved), `Broken asset link ${target} in ${p.html}`);
+    }
+  }
+});
+
+test("background controller routes HY_OPEN_OPTIONS and HY_OPEN_SIDEPANEL", async () => {
+  let optionsOpened = false;
+  let sidePanelQuery = null;
+  const ctrl = createBackgroundController({
+    loadSettings: async () => DEFAULT_SETTINGS,
+    saveSettings: async () => {},
+    onOpenOptions: async () => { optionsOpened = true; },
+    onOpenSidePanel: async (q) => { sidePanelQuery = q; },
+  });
+
+  const r1 = await ctrl.handleMessage({ type: "HY_OPEN_OPTIONS" });
+  assert.equal(r1.ok, true);
+  assert.equal(optionsOpened, true);
+
+  const r2 = await ctrl.handleMessage({ type: "HY_OPEN_SIDEPANEL", query: "back out of" });
+  assert.equal(r2.ok, true);
+  assert.equal(sidePanelQuery, "back out of");
+});
+
+test("EXT-05 build.mjs produces valid Chromium unpacked dir, ZIP archive, and Safari-compatible MV3 bundle", () => {
+  const tmpDist = fs.mkdtempSync(path.join(os.tmpdir(), "hy-ext-build-"));
+  try {
+    const res = buildAll({ distDir: tmpDist });
+    assert.ok(fs.existsSync(path.join(res.chromiumDir, "manifest.json")));
+    assert.ok(fs.existsSync(path.join(res.safariDir, "manifest.json")));
+    assert.ok(fs.existsSync(res.zipPath));
+    assert.equal(res.zipInfo.fileCount, 17);
+
+    // Verify ZIP magic bytes (local header PK\x03\x04 and EOCD PK\x05\x06)
+    const zipBuf = fs.readFileSync(res.zipPath);
+    assert.equal(zipBuf.readUInt32LE(0), 0x04034b50);
+    assert.equal(zipBuf.readUInt32LE(zipBuf.length - 22), 0x06054b50);
+    assert.equal(zipBuf.readUInt16LE(zipBuf.length - 12), 17);
+
+    // Chromium manifest keeps sidePanel; Safari manifest strips it
+    const chromeMf = JSON.parse(fs.readFileSync(path.join(res.chromiumDir, "manifest.json"), "utf8"));
+    const safariMf = JSON.parse(fs.readFileSync(path.join(res.safariDir, "manifest.json"), "utf8"));
+    assert.ok(chromeMf.permissions.includes("sidePanel"));
+    assert.equal(chromeMf.side_panel.default_path, "src/sidepanel/sidepanel.html");
+    assert.ok(!safariMf.permissions.includes("sidePanel"));
+    assert.equal("side_panel" in safariMf, false);
+    assert.deepEqual(safariMf, buildSafariManifest(chromeMf));
+  } finally {
+    fs.rmSync(tmpDist, { recursive: true, force: true });
+  }
+});
+
+test("EXT-06 Safari Web Extension browser.* Promise API compatibility (messaging, storage, sidepanel fallback)", async () => {
+  // 1. Verify shared.js sendMessage works with Safari Promise-based browser.runtime.sendMessage (chrome absent)
+  const sharedSrc = fs.readFileSync(path.join(EXT_ROOT, "src", "shared.js"), "utf8");
+  const sentPayloads = [];
+  const safariSandbox = {
+    browser: {
+      runtime: {
+        sendMessage: async (payload) => {
+          sentPayloads.push(payload);
+          return { ok: true, echoed: payload.type };
+        },
+      },
+    },
+  };
+  safariSandbox.globalThis = safariSandbox;
+  vm.runInNewContext(sharedSrc, safariSandbox);
+  const sharedResp = await safariSandbox.__HY_SHARED__.sendMessage({ type: "HY_HEALTH" });
+  assert.deepEqual(sharedResp, { ok: true, echoed: "HY_HEALTH" });
+  assert.equal(sentPayloads.length, 1);
+
+  // 2. Verify background.js Promise listener + storage.local + windows.create fallback when sidePanel is absent
+  const store = {};
+  let messageListener = null;
+  let installedListener = null;
+  let createdWindow = null;
+  let menuCreated = null;
+  const prevBrowser = globalThis.browser;
+  const prevChrome = globalThis.chrome;
+  try {
+    delete globalThis.chrome;
+    globalThis.browser = {
+      runtime: {
+        id: "safari-uuid-ext",
+        getURL: (p) => `safari-web-extension://safari-uuid-ext/${p}`,
+        openOptionsPage: async () => {},
+        onMessage: { addListener: (fn) => { messageListener = fn; } },
+        onInstalled: { addListener: (fn) => { installedListener = fn; } },
+        onStartup: { addListener: () => {} },
+      },
+      storage: {
+        local: {
+          get: async (key) => ({ [key]: store[key] }),
+          set: async (obj) => { Object.assign(store, obj); },
+        },
+      },
+      contextMenus: {
+        removeAll: () => Promise.resolve(),
+        create: (cfg) => { menuCreated = cfg; },
+        onClicked: { addListener: () => {} },
+      },
+      windows: {
+        create: async (cfg) => { createdWindow = cfg; },
+      },
+      action: {
+        setBadgeText: async () => {},
+        setBadgeBackgroundColor: async () => {},
+      },
+      // sidePanel intentionally undefined (Safari does not implement chrome.sidePanel)
+    };
+
+    // Re-import background.js with cache-busting query so attachBrowserRuntime() binds to mock Safari `browser`
+    await import(`../src/background.js?safari_test=${Date.now()}`);
+    assert.equal(typeof messageListener, "function");
+    assert.equal(typeof installedListener, "function");
+
+    // Listener must return a Promise directly in Safari `browser.*` mode
+    const safariSender = {
+      id: "safari-uuid-ext",
+      url: "safari-web-extension://safari-uuid-ext/src/popup/popup.html",
+    };
+    const maybePromise = messageListener(
+      { type: "HY_OPEN_SIDEPANEL", query: "serendipity" },
+      safariSender,
+      () => { throw new Error("Safari Promise mode should resolve returned Promise, not callback"); }
+    );
+    assert.ok(maybePromise && typeof maybePromise.then === "function");
+    const panelRes = await maybePromise;
+    assert.equal(panelRes.ok, true);
+    assert.equal(store.hy_sidepanel_pending_query, "serendipity");
+    assert.equal(createdWindow?.url, "safari-web-extension://safari-uuid-ext/src/sidepanel/sidepanel.html");
+
+    // Context menu setup handles Promise-returning removeAll() without callback
+    installedListener();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(menuCreated?.id, "hy-lookup-selection");
+  } finally {
+    if (prevBrowser === undefined) delete globalThis.browser;
+    else globalThis.browser = prevBrowser;
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
+  }
+
+  // 3. Verify Safari converter CLI arguments builder
+  const args = buildConverterArgs({
+    safariWebExtDir: "/tmp/safari-webext",
+    outDir: "/tmp/safari-xcode",
+    macosOnly: false,
+  });
+  assert.ok(args.includes("safari-web-extension-converter"));
+  assert.ok(args.includes("--bundle-identifier"));
+  assert.ok(args.includes("dev.hy.dictionary.safari"));
+  assert.equal(args[args.length - 1], "/tmp/safari-webext");
+});
+
+test("EXT-08 hybridTranslateBatch, background routing, and paragraph filter (EN <-> ZH)", async () => {
+  const shared = loadSharedModule();
+  // Paragraph filtering: prose accepted, code/URLs/numbers/same-target skipped
+  assert.equal(shared.isTranslatableParagraph("She decided to back out of the deal.", "auto"), true);
+  assert.equal(shared.isTranslatableParagraph("她决定退出这笔交易。", "auto"), true);
+  assert.equal(shared.isTranslatableParagraph("https://github.com/LHYubiquitous/Hy-dictionary", "auto"), false);
+  assert.equal(shared.isTranslatableParagraph("/usr/local/bin/node", "auto"), false);
+  assert.equal(shared.isTranslatableParagraph("2026", "auto"), false);
+  assert.equal(shared.isTranslatableParagraph("{ a: 1, b: [2, 3] }", "auto"), false);
+  assert.equal(shared.isTranslatableParagraph("这是纯中文段落。", "zh"), false);
+  assert.equal(shared.isTranslatableParagraph("Pure English paragraph.", "en"), false);
+
+  // Batch translation via bridge (both EN->ZH and ZH->EN)
+  const seen = [];
+  const bridgeBatch = await hybridTranslateBatch(
+    [
+      { id: "p1", text: "Hello world from browser." },
+      { id: "p2", text: "这是一段中文测试文本。" },
+    ],
+    { ...DEFAULT_SETTINGS, bridgeToken: "d".repeat(64) },
+    {
+      fetchImpl: async (url, init) => {
+        const body = JSON.parse(init.body);
+        seen.push(body.query);
+        const tr = /[\u4e00-\u9fff]/.test(body.query)
+          ? "This is a Chinese test paragraph."
+          : "来自浏览器的你好世界。";
+        return jsonResponse({
+          is_sentence: true,
+          tokens: [],
+          translation: {
+            source: body.query,
+            translation: tr,
+            segments: [],
+            status: "translated",
+            provider: "argos-local",
+            provenance: "translation",
+            network: "offline",
+            message: null,
+          },
+        });
+      },
+      concurrency: 2,
+    }
+  );
+  assert.equal(bridgeBatch.fatalError, null);
+  assert.equal(bridgeBatch.results.length, 2);
+  assert.equal(bridgeBatch.results[0].translation, "来自浏览器的你好世界。");
+  assert.equal(bridgeBatch.results[1].translation, "This is a Chinese test paragraph.");
+  assert.equal(seen.length, 2);
+
+  // Fatal D-003 online_disabled aborts batch immediately without spamming network
+  let calls = 0;
+  const aborted = await hybridTranslateBatch(
+    [
+      { id: "p1", text: "Paragraph one." },
+      { id: "p2", text: "Paragraph two." },
+      { id: "p3", text: "Paragraph three." },
+    ],
+    { ...DEFAULT_SETTINGS, bridgeEnabled: false, standaloneOnlineEnabled: false },
+    {
+      fetchImpl: async () => {
+        calls += 1;
+        throw new Error("must not call network when disabled");
+      },
+      concurrency: 1,
+    }
+  );
+  assert.equal(calls, 0);
+  assert.equal(aborted.fatalError?.status, "online_disabled");
+  assert.equal(aborted.results.length, 1);
+
+  // Background controller exposes immersive public config & routes HY_TRANSLATE_BATCH
+  const ctrl = createBackgroundController({
+    loadSettings: async () => ({ ...DEFAULT_SETTINGS, bridgeToken: "e".repeat(64) }),
+    saveSettings: async () => {},
+    fetchImpl: async () =>
+      jsonResponse({
+        is_sentence: true,
+        tokens: [],
+        translation: {
+          source: "Hello",
+          translation: "你好",
+          segments: [],
+          status: "translated",
+          provider: "argos-local",
+          provenance: "translation",
+          network: "offline",
+          message: null,
+        },
+      }),
+  });
+  const pub = await ctrl.handleMessage({ type: "HY_GET_PUBLIC_CONFIG" }, { url: "https://example.com" });
+  assert.equal(pub.config.immersiveFabEnabled, true);
+  assert.equal(pub.config.immersiveDisplayMode, "bilingual");
+  assert.equal(pub.config.immersiveTargetLang, "auto");
+  assert.equal("bridgeToken" in pub.config, false);
+
+  const bResp = await ctrl.handleMessage(
+    { type: "HY_TRANSLATE_BATCH", items: [{ id: "1", text: "Hello world." }] },
+    { url: "https://example.com" }
+  );
+  assert.equal(bResp.ok, true);
+  assert.equal(bResp.results[0].translation, "你好");
 });

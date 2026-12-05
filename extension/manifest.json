@@ -27,10 +27,14 @@
     "page": "src/options/options.html",
     "open_in_tab": true
   },
+  "side_panel": {
+    "default_path": "src/sidepanel/sidepanel.html"
+  },
   "permissions": [
     "storage",
     "contextMenus",
-    "activeTab"
+    "activeTab",
+    "sidePanel"
   ],
   "host_permissions": [
     "http://127.0.0.1/*"
@@ -46,9 +50,22 @@
         "https://*/*"
       ],
       "js": [
+        "src/shared.js",
         "src/content.js"
       ],
-      "run_at": "document_idle"
+      "run_at": "document_end"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "src/content.css",
+        "assets/icon-32.png"
+      ],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ]
     }
   ]
 }

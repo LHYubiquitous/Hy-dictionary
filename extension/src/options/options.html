@@ -2,9 +2,217 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>Hy-dictionary Options</title>
+  <title>Hy-dictionary Extension Options</title>
+  <link rel="stylesheet" href="../ui.css">
 </head>
-<body>
-  <main id="hy-options-root">Hy-dictionary options (EXT-04)</main>
+<body class="page-options">
+  <div class="options-wrap">
+    <header class="options-header">
+      <div class="options-brand">
+        <img src="../../assets/icon-128.png" alt="Hy-dictionary">
+        <div>
+          <h1>Hy-dictionary Extension</h1>
+          <div class="options-subtitle">Hybrid mode: local desktop MDX bridge first, optional standalone fallback when desktop is closed.</div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Section 1: Desktop Loopback Bridge -->
+    <section class="card-group">
+      <div class="card-group-head">
+        <h2>1. Desktop Loopback Bridge</h2>
+        <button id="test-bridge" type="button" class="hy-btn hy-btn-primary hy-btn-sm">Test Connection</button>
+      </div>
+      <div class="hint">
+        Connects strictly to <code>http://127.0.0.1:&lt;port&gt;</code> for offline MDX/MDD dictionaries, offline Argos/Ollama translation, and desktop AI profiles without copying API keys into the browser.
+      </div>
+
+      <div class="form-row">
+        <div class="form-label">
+          <div class="form-label-title">Enable desktop bridge</div>
+          <div class="hint">Prefer local Hy-dictionary desktop app whenever it is running.</div>
+        </div>
+        <input id="bridge-enabled" type="checkbox">
+      </div>
+
+      <div class="form-row">
+        <div class="form-label">
+          <div class="form-label-title">Bridge URL</div>
+          <div class="hint">Loopback only (<code>http://127.0.0.1:18423</code>).</div>
+        </div>
+        <input id="bridge-url" type="url" class="form-control input-wide mono" placeholder="http://127.0.0.1:18423">
+      </div>
+
+      <div class="form-row">
+        <div class="form-label">
+          <div class="form-label-title">Pairing token</div>
+          <div class="hint">Copy from Desktop App → Settings → Browser Extension.</div>
+        </div>
+        <div class="input-inline">
+          <input id="bridge-token" type="password" class="form-control input-wide mono" autocomplete="off" placeholder="64-char hex token">
+          <button id="bridge-token-toggle" type="button" class="hy-btn hy-btn-sm">Show</button>
+        </div>
+      </div>
+
+      <div id="bridge-test-status" class="notice-box hy-hidden" role="status"></div>
+    </section>
+
+    <!-- Section 2: Standalone Fallback -->
+    <section class="card-group">
+      <div class="card-group-head">
+        <h2>2. Standalone Fallback (When Desktop Is Closed)</h2>
+      </div>
+      <div class="hint">
+        Online translation is disabled by default (D-003). AI supplement is strictly manual-only (D-03) and runs only after clicking <strong>Ask AI</strong>.
+      </div>
+
+      <div class="form-row">
+        <div class="form-label">
+          <div class="form-label-title">Enable standalone online translation</div>
+          <div class="hint">Sends selected text to your chosen provider only when desktop bridge is offline or disabled.</div>
+        </div>
+        <input id="standalone-online" type="checkbox">
+      </div>
+
+      <div class="form-row">
+        <div class="form-label">
+          <div class="form-label-title">Standalone translation provider</div>
+        </div>
+        <select id="standalone-provider" class="form-control input-wide" aria-label="Standalone provider">
+          <option value="mymemory">MyMemory (Free, no key)</option>
+          <option value="deepl">DeepL API (Free :fx / Pro)</option>
+          <option value="openai-compat">OpenAI-compatible Endpoint (below)</option>
+        </select>
+      </div>
+
+      <div id="deepl-row" class="form-row hy-hidden">
+        <div class="form-label">
+          <div class="form-label-title">DeepL API Key</div>
+          <div class="hint">Saved locally in browser extension storage; auto-detects Free (<code>:fx</code>) vs Pro.</div>
+        </div>
+        <div class="input-inline">
+          <input id="deepl-key" type="password" class="form-control input-wide mono" autocomplete="off" placeholder="DeepL auth key">
+          <button id="deepl-key-toggle" type="button" class="hy-btn hy-btn-sm">Show</button>
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="form-label">
+          <div class="form-label-title">Standalone AI / OpenAI-compatible Base URL</div>
+          <div class="hint">Used for manual <strong>Ask AI</strong> fallback (or OpenAI-compatible translation). Supports local Ollama (<code>http://127.0.0.1:11434/v1</code>).</div>
+        </div>
+        <input id="ai-base-url" type="url" class="form-control input-wide mono" placeholder="https://api.openai.com/v1">
+      </div>
+
+      <div class="form-row">
+        <div class="form-label">
+          <div class="form-label-title">Standalone AI Model</div>
+          <div class="hint">e.g. <code>gpt-4o-mini</code>, <code>gemini-2.5-flash</code>, <code>qwen2.5:7b</code>.</div>
+        </div>
+        <input id="ai-model" type="text" class="form-control input-wide mono" placeholder="Model ID">
+      </div>
+
+      <div class="form-row">
+        <div class="form-label">
+          <div class="form-label-title">Standalone AI API Key</div>
+          <div class="hint">Optional for local endpoints (<code>127.0.0.1</code> / <code>localhost</code>).</div>
+        </div>
+        <div class="input-inline">
+          <input id="ai-api-key" type="password" class="form-control input-wide mono" autocomplete="off" placeholder="API key (optional for local)">
+          <button id="ai-key-toggle" type="button" class="hy-btn hy-btn-sm">Show</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3: Webpage Interaction & Site Blocklist -->
+    <section class="card-group">
+      <div class="card-group-head">
+        <h2>3. Webpage Selection &amp; Site Blocklist</h2>
+      </div>
+
+      <div class="form-row-col">
+        <div class="form-label-title">Selection trigger mode</div>
+        <div class="trigger-grid" role="radiogroup" aria-label="Selection trigger mode">
+          <label class="trigger-option">
+            <div class="trigger-option-head">
+              <input type="radio" name="trigger-mode" value="icon">
+              <span>Icon Click</span>
+            </div>
+            <div class="hint">Shows a small Hy icon near selected text. Zero lookups until clicked.</div>
+          </label>
+          <label class="trigger-option">
+            <div class="trigger-option-head">
+              <input type="radio" name="trigger-mode" value="shortcut">
+              <span>Shortcut Only</span>
+            </div>
+            <div class="hint">Never shows floating icon; use <code>Alt+D</code> or right-click menu.</div>
+          </label>
+          <label class="trigger-option">
+            <div class="trigger-option-head">
+              <input type="radio" name="trigger-mode" value="instant">
+              <span>Instant Card</span>
+            </div>
+            <div class="hint">Opens the lookup card automatically right after selecting text.</div>
+          </label>
+        </div>
+      </div>
+
+      <div class="form-row-col">
+        <label class="form-label-title" for="blocked-sites">Excluded sites (one domain per line)</label>
+        <div class="hint">Examples: <code>docs.google.com</code>, <code>*.internal.example.com</code>.</div>
+        <textarea id="blocked-sites" class="form-control" spellcheck="false" placeholder="example.com&#10;*.internal.corp"></textarea>
+      </div>
+    </section>
+
+    <!-- Section 4: Immersive Bilingual Page Translation (EXT-08) -->
+    <section class="card-group">
+      <div class="card-group-head">
+        <h2>4. Immersive Page Translation (Alt+T)</h2>
+      </div>
+      <div class="hint">
+        One-click EN ↔ ZH bilingual translation for visible paragraphs via floating ball, <code>Alt+T</code> shortcut, or toolbar Popup. Skips code blocks, navigation, and forms automatically.
+      </div>
+
+      <div class="form-row">
+        <div class="form-label">
+          <div class="form-label-title">Show floating translate ball</div>
+          <div class="hint">Docked on the right edge of webpages (draggable vertically; <code>Alt+T</code> works even when hidden).</div>
+        </div>
+        <input id="immersive-fab" type="checkbox">
+      </div>
+
+      <div class="form-row">
+        <div class="form-label">
+          <div class="form-label-title">Default display style</div>
+        </div>
+        <select id="immersive-display" class="form-control input-wide" aria-label="Immersive display style">
+          <option value="bilingual">Bilingual (Original + Translation)</option>
+          <option value="translated">Translation Only</option>
+        </select>
+      </div>
+
+      <div class="form-row">
+        <div class="form-label">
+          <div class="form-label-title">Target language</div>
+        </div>
+        <select id="immersive-target" class="form-control input-wide" aria-label="Immersive target language">
+          <option value="auto">Auto (EN → ZH &amp; ZH → EN)</option>
+          <option value="zh">Always Simplified Chinese (EN → ZH)</option>
+          <option value="en">Always English (ZH → EN)</option>
+        </select>
+      </div>
+    </section>
+
+    <footer class="options-footer">
+      <span id="save-status" class="hint" role="status"></span>
+      <div class="options-footer-actions">
+        <button id="reset-btn" type="button" class="hy-btn">Reset Defaults</button>
+        <button id="save-btn" type="button" class="hy-btn hy-btn-primary">Save Settings</button>
+      </div>
+    </footer>
+  </div>
+
+  <script src="../shared.js"></script>
+  <script src="options.js"></script>
 </body>
 </html>

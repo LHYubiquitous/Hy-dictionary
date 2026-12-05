@@ -31,6 +31,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
   // Interaction & site preferences
   triggerMode: "icon", // "icon" | "shortcut" | "instant"
   blockedSites: [],
+  // Immersive full-page bilingual translation (EXT-08)
+  immersiveFabEnabled: true,
+  immersiveDisplayMode: "bilingual", // "bilingual" | "translated"
+  immersiveTargetLang: "auto", // "auto" | "zh" | "en"
 });
 
 export function normalizeSettings(raw = {}) {
@@ -56,6 +60,13 @@ export function normalizeSettings(raw = {}) {
   merged.blockedSites = Array.isArray(merged.blockedSites)
     ? merged.blockedSites.map((s) => String(s).trim().toLowerCase()).filter(Boolean)
     : [];
+  merged.immersiveFabEnabled = merged.immersiveFabEnabled !== false;
+  if (!["bilingual", "translated"].includes(merged.immersiveDisplayMode)) {
+    merged.immersiveDisplayMode = "bilingual";
+  }
+  if (!["auto", "zh", "en"].includes(merged.immersiveTargetLang)) {
+    merged.immersiveTargetLang = "auto";
+  }
   return merged;
 }
 
@@ -334,7 +345,13 @@ export async function translateStandalone(query, rawSettings, opts = {}) {
     };
   }
 
-  const zhToEn = isPrimarilyChinese(trimmed);
+  const targetOverride = opts.targetLang;
+  const zhToEn =
+    targetOverride === "en"
+      ? true
+      : targetOverride === "zh"
+        ? false
+        : isPrimarilyChinese(trimmed);
   const sourceLang = zhToEn ? "zh" : "en";
   const targetLang = zhToEn ? "en" : "zh";
 
@@ -725,6 +742,88 @@ export async function hybridTranslate(query, rawSettings, opts = {}) {
     is_sentence: true,
     tokens: [],
     translation: tr,
+  };
+}
+
+/**
+ * Translates a batch of page paragraphs with bounded concurrency for EXT-08 immersive translation.
+ * Aborts remaining items immediately on fatal config/auth errors (`online_disabled`, `auth_error`,
+ * `origin_forbidden`, `not_configured`) so the user sees one clear notice instead of repeated errors.
+ */
+export async function hybridTranslateBatch(items, rawSettings, opts = {}) {
+  const settings = normalizeSettings(rawSettings);
+  const concurrency = Math.max(1, Math.min(4, Number(opts.concurrency || 3)));
+  const list = Array.isArray(items) ? items : [];
+  const results = new Array(list.length);
+  let cursor = 0;
+  let fatalError = null;
+
+  async function worker() {
+    while (true) {
+      if (fatalError) return;
+      const idx = cursor++;
+      if (idx >= list.length) return;
+      const item = list[idx];
+      const text = String(item?.text || "").trim();
+      if (!text) {
+        results[idx] = { id: item?.id, ok: false, status: "invalid_input", translation: "" };
+        continue;
+      }
+      const res = await hybridTranslate(text, settings, {
+        ...opts,
+        forceSentence: true,
+      });
+      if (res.status === "auth_error" || res.status === "origin_forbidden") {
+        fatalError = {
+          status: res.status,
+          message: res.message || "Desktop bridge authentication failed.",
+        };
+        results[idx] = {
+          id: item?.id,
+          ok: false,
+          status: res.status,
+          message: fatalError.message,
+          translation: "",
+        };
+        return;
+      }
+      const tr = res.translation;
+      if (tr?.status === "translated" && tr.translation) {
+        results[idx] = {
+          id: item?.id,
+          ok: true,
+          status: "translated",
+          translation: tr.translation,
+          provider: tr.provider,
+          network: tr.network,
+          mode: res.mode,
+        };
+      } else {
+        const st = tr?.status || "error";
+        const msg = tr?.message || `Translation failed (${st})`;
+        if (st === "online_disabled" || st === "not_configured" || st === "offline_unavailable") {
+          fatalError = { status: st, message: msg };
+        }
+        results[idx] = {
+          id: item?.id,
+          ok: false,
+          status: st,
+          message: msg,
+          translation: "",
+          provider: tr?.provider || "none",
+          network: tr?.network || "offline",
+          mode: res.mode,
+        };
+      }
+    }
+  }
+
+  const workerCount = Math.min(concurrency, list.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+  return {
+    results: results.filter(Boolean),
+    fatalError,
   };
 }
 
