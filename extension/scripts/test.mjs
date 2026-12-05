@@ -1,9 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
+
+import { buildAll, buildSafariManifest } from "./build.mjs";
 
 import {
   DEFAULT_SETTINGS,
@@ -607,4 +610,32 @@ test("background controller routes HY_OPEN_OPTIONS and HY_OPEN_SIDEPANEL", async
   const r2 = await ctrl.handleMessage({ type: "HY_OPEN_SIDEPANEL", query: "back out of" });
   assert.equal(r2.ok, true);
   assert.equal(sidePanelQuery, "back out of");
+});
+
+test("EXT-05 build.mjs produces valid Chromium unpacked dir, ZIP archive, and Safari-compatible MV3 bundle", () => {
+  const tmpDist = fs.mkdtempSync(path.join(os.tmpdir(), "hy-ext-build-"));
+  try {
+    const res = buildAll({ distDir: tmpDist });
+    assert.ok(fs.existsSync(path.join(res.chromiumDir, "manifest.json")));
+    assert.ok(fs.existsSync(path.join(res.safariDir, "manifest.json")));
+    assert.ok(fs.existsSync(res.zipPath));
+    assert.equal(res.zipInfo.fileCount, 17);
+
+    // Verify ZIP magic bytes (local header PK\x03\x04 and EOCD PK\x05\x06)
+    const zipBuf = fs.readFileSync(res.zipPath);
+    assert.equal(zipBuf.readUInt32LE(0), 0x04034b50);
+    assert.equal(zipBuf.readUInt32LE(zipBuf.length - 22), 0x06054b50);
+    assert.equal(zipBuf.readUInt16LE(zipBuf.length - 12), 17);
+
+    // Chromium manifest keeps sidePanel; Safari manifest strips it
+    const chromeMf = JSON.parse(fs.readFileSync(path.join(res.chromiumDir, "manifest.json"), "utf8"));
+    const safariMf = JSON.parse(fs.readFileSync(path.join(res.safariDir, "manifest.json"), "utf8"));
+    assert.ok(chromeMf.permissions.includes("sidePanel"));
+    assert.equal(chromeMf.side_panel.default_path, "src/sidepanel/sidepanel.html");
+    assert.ok(!safariMf.permissions.includes("sidePanel"));
+    assert.equal("side_panel" in safariMf, false);
+    assert.deepEqual(safariMf, buildSafariManifest(chromeMf));
+  } finally {
+    fs.rmSync(tmpDist, { recursive: true, force: true });
+  }
 });
