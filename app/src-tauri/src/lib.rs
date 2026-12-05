@@ -14,6 +14,9 @@ use tauri::{Emitter, Manager};
 mod ai;
 mod clipboard;
 mod history;
+mod http;
+mod mobile_bridge;
+mod mobile_import;
 mod platform;
 mod secrets;
 mod translate;
@@ -177,15 +180,44 @@ fn list_sources(state: tauri::State<AppState>) -> Result<Vec<SourceDto>, String>
 #[tauri::command]
 async fn import_dictionary(
     path: String,
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<SourceDto>, String> {
-    let index_dir = {
+    import_dictionary_files(path, None, app, state).await
+}
+
+#[tauri::command]
+async fn import_dictionary_files(
+    mdx_path: String,
+    extra_paths: Option<Vec<String>>,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<SourceDto>, String> {
+    let use_managed_copy = platform::is_mobile()
+        || mdx_path.starts_with("content://")
+        || mdx_path.starts_with("file://");
+
+    let (index_dir, app_data_dir, existing_snapshot) = {
         let inner = lock(&state)?;
-        inner.index_dir.clone()
+        let snapshot = Catalog::load(&inner.catalog_path).unwrap_or_default();
+        (inner.index_dir.clone(), inner.app_data_dir.clone(), snapshot)
     };
-    let mdx_input = PathBuf::from(path);
+    let extras = extra_paths.unwrap_or_default();
+    let app_clone = app.clone();
+
     let (source, opened, store) = tauri::async_runtime::spawn_blocking(move || {
-        let source = catalog::inspect(&mdx_input).map_err(|e| describe(&e))?;
+        let source = if use_managed_copy {
+            mobile_import::stage_and_install_managed(
+                &app_data_dir,
+                &existing_snapshot,
+                &mdx_path,
+                &extras,
+                |p| mobile_import::open_picked_file(&app_clone, p),
+            )?
+        } else {
+            let mdx_input = PathBuf::from(&mdx_path);
+            catalog::inspect(&mdx_input).map_err(|e| describe(&e))?
+        };
         let opened = open_source(&index_dir, &source.mdx);
         let store = ResourceStore::open_for_source(&source.mdx, source.mdd.as_deref());
         Ok::<_, String>((source, opened, store))
@@ -194,8 +226,51 @@ async fn import_dictionary(
     .map_err(|e| format!("import task failed: {e}"))??;
 
     let mut inner = lock(&state)?;
-    let id = inner.catalog.add(source).map_err(|e| describe(&e))?;
+    let id = match inner.catalog.add(source.clone()) {
+        Ok(id) => id,
+        Err(e) => {
+            if use_managed_copy {
+                mobile_import::cleanup_managed_source_files(&inner.app_data_dir, &source.mdx);
+            }
+            return Err(describe(&e));
+        }
+    };
     inner.open.insert(id, opened);
+    inner.resources.insert(id, store);
+    inner.catalog.save(&inner.catalog_path)?;
+    Ok(sources_dto(&inner))
+}
+
+#[tauri::command]
+async fn attach_source_companion(
+    id: u32,
+    paths: Vec<String>,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<SourceDto>, String> {
+    let mdx_path = {
+        let inner = lock(&state)?;
+        inner
+            .catalog
+            .get(id)
+            .map(|s| s.mdx.clone())
+            .ok_or_else(|| format!("unknown source id {id}"))?
+    };
+    let app_clone = app.clone();
+    let (updated, store) = tauri::async_runtime::spawn_blocking(move || {
+        let updated = mobile_import::attach_companions_to_dir(&mdx_path, &paths, |p| {
+            mobile_import::open_picked_file(&app_clone, p)
+        })?;
+        let store = ResourceStore::open_for_source(&updated.mdx, updated.mdd.as_deref());
+        Ok::<_, String>((updated, store))
+    })
+    .await
+    .map_err(|e| format!("companion attach failed: {e}"))??;
+
+    let mut inner = lock(&state)?;
+    inner
+        .catalog
+        .update_media_metadata(id, updated.mdd, updated.resource_count);
     inner.resources.insert(id, store);
     inner.catalog.save(&inner.catalog_path)?;
     Ok(sources_dto(&inner))
@@ -218,10 +293,13 @@ fn rename_source(
 #[tauri::command]
 fn remove_source(id: u32, state: tauri::State<AppState>) -> Result<Vec<SourceDto>, String> {
     let mut inner = lock(&state)?;
-    inner.catalog.remove(id);
+    let removed = inner.catalog.remove(id);
     inner.open.remove(&id);
     inner.resources.remove(&id);
     inner.catalog.save(&inner.catalog_path)?;
+    if let Some(src) = removed {
+        mobile_import::cleanup_managed_source_files(&inner.app_data_dir, &src.mdx);
+    }
     Ok(sources_dto(&inner))
 }
 
@@ -655,29 +733,43 @@ fn remove_offline_model(state: tauri::State<AppState>) -> Result<OfflineModelSta
 #[derive(Serialize)]
 struct PlatformInfo {
     os: &'static str,
+    is_mobile: bool,
+    supports_argos_local: bool,
+    supports_clipboard_watch: bool,
     secret_storage: &'static str,
 }
 
 #[tauri::command]
 fn get_platform_info() -> PlatformInfo {
+    let is_mobile = platform::is_mobile();
     PlatformInfo {
         os: platform::os_name(),
+        is_mobile,
+        supports_argos_local: !is_mobile,
+        supports_clipboard_watch: !is_mobile,
         secret_storage: secrets::storage_label(),
     }
 }
 
 /// Reads plain text from the system clipboard. Only called when user explicitly enables
-/// Clipboard Watch (PRD §9.2).
+/// Clipboard Watch on desktop (PRD §9.2) or taps the Paste button on mobile.
 #[tauri::command]
-fn read_clipboard() -> Result<String, String> {
-    clipboard::read_text()
+fn read_clipboard(app: tauri::AppHandle) -> Result<String, String> {
+    clipboard::read_text_for_app(&app)
 }
 
 /// Writes plain text to the system clipboard (reliable fallback for Copy buttons
-/// across WKWebView, WebView2, and WebKitGTK).
+/// across WKWebView, WebView2, WebKitGTK, iOS, and Android).
 #[tauri::command]
-fn write_clipboard(text: String) -> Result<(), String> {
-    clipboard::write_text(&text)
+fn write_clipboard(text: String, app: tauri::AppHandle) -> Result<(), String> {
+    clipboard::write_text_for_app(&app, &text)
+}
+
+/// Returns and clears any pending quick-lookup text delivered via Android `ACTION_PROCESS_TEXT`
+/// or `hydict://lookup?q=...` URL scheme.
+#[tauri::command]
+fn take_pending_lookup() -> Option<String> {
+    mobile_bridge::take_pending_lookup()
 }
 
 #[tauri::command]
@@ -824,8 +916,11 @@ fn serve_resource(state: &AppState, path: &str) -> Response<Vec<u8>> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(mobile_bridge::init())
         .register_uri_scheme_protocol("hyres", |ctx, req| {
             let state = ctx.app_handle().state::<AppState>();
             serve_resource(&state, req.uri().path())
@@ -838,6 +933,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             list_sources,
             import_dictionary,
+            import_dictionary_files,
+            attach_source_companion,
             rename_source,
             remove_source,
             update_source_controls,
@@ -864,6 +961,7 @@ pub fn run() {
             get_platform_info,
             read_clipboard,
             write_clipboard,
+            take_pending_lookup,
             get_history,
             record_history,
             set_history_limit,
@@ -872,8 +970,21 @@ pub fn run() {
             analyze_sentence,
             search
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("error while building tauri application");
+
+    app.run(|_app_handle, _event| {
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+        if let tauri::RunEvent::Opened { urls } = _event {
+            for url in urls {
+                if let Some(q) = mobile_bridge::parse_lookup_deep_link(url.as_str()) {
+                    mobile_bridge::set_pending_lookup(q.clone());
+                    let _ = _app_handle.emit("hy-quick-lookup", q);
+                    break;
+                }
+            }
+        }
+    });
 }
 
 #[cfg(test)]

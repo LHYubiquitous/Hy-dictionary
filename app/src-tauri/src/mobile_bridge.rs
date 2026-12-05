@@ -1,0 +1,253 @@
+//! Native mobile bridge plugin (`hy-mobile`) for Android Keystore secrets and
+//! system quick-lookup handoff (`ACTION_PROCESS_TEXT` on Android, `hydict://` URL scheme on iOS/Android).
+
+use std::sync::Mutex;
+
+#[cfg(target_os = "android")]
+use std::sync::OnceLock;
+#[cfg(target_os = "android")]
+use tauri::plugin::PluginHandle;
+
+static PENDING_LOOKUP: Mutex<Option<String>> = Mutex::new(None);
+
+#[cfg(target_os = "android")]
+static ANDROID_HANDLE: OnceLock<PluginHandle<tauri::Wry>> = OnceLock::new();
+
+#[cfg(target_os = "android")]
+#[derive(serde::Serialize)]
+struct SecretPayload<'a> {
+    service: &'a str,
+    account: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    secret: Option<&'a str>,
+}
+
+#[cfg(target_os = "android")]
+#[derive(serde::Deserialize)]
+struct SecretReadResponse {
+    value: Option<String>,
+}
+
+#[cfg(target_os = "android")]
+#[derive(serde::Deserialize)]
+struct LookupResponse {
+    query: Option<String>,
+}
+
+#[cfg(target_os = "android")]
+#[derive(serde::Deserialize)]
+struct OkResponse {
+    #[allow(dead_code)]
+    ok: Option<bool>,
+}
+
+/// Initializes the `hy-mobile` Tauri plugin.
+/// On Android, attaches to Kotlin `dev.hy.dictionary.HyMobilePlugin`.
+pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("hy-mobile")
+        .setup(|_app, _api| {
+            #[cfg(target_os = "android")]
+            {
+                let handle = _api.register_android_plugin("dev.hy.dictionary", "HyMobilePlugin")?;
+                let _ = ANDROID_HANDLE.set(handle);
+            }
+            Ok(())
+        })
+        .build()
+}
+
+/// Stores a pending lookup query received from an OS share/deep-link trigger.
+pub fn set_pending_lookup(query: String) {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = PENDING_LOOKUP.lock() {
+        *guard = Some(trimmed.to_owned());
+    }
+}
+
+/// Returns and clears any pending quick-lookup query (from `ACTION_PROCESS_TEXT` or `hydict://`).
+pub fn take_pending_lookup() -> Option<String> {
+    if let Ok(mut guard) = PENDING_LOOKUP.lock() {
+        if let Some(q) = guard.take() {
+            return Some(q);
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        if let Some(handle) = ANDROID_HANDLE.get() {
+            if let Ok(resp) = handle.run_mobile_plugin::<LookupResponse>(
+                "takePendingLookup",
+                serde_json::json!({}),
+            ) {
+                return resp
+                    .query
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty());
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "android")]
+pub fn android_save_secret(service: &str, account: &str, secret: &str) -> Result<(), String> {
+    let handle = ANDROID_HANDLE
+        .get()
+        .ok_or_else(|| "Android Keystore bridge is not initialized".to_owned())?;
+    handle
+        .run_mobile_plugin::<OkResponse>(
+            "saveSecret",
+            SecretPayload {
+                service,
+                account,
+                secret: Some(secret),
+            },
+        )
+        .map(|_| ())
+        .map_err(|e| format!("Android Keystore save failed: {e}"))
+}
+
+#[cfg(target_os = "android")]
+pub fn android_read_secret(service: &str, account: &str) -> Option<String> {
+    let handle = ANDROID_HANDLE.get()?;
+    let resp = handle
+        .run_mobile_plugin::<SecretReadResponse>(
+            "readSecret",
+            SecretPayload {
+                service,
+                account,
+                secret: None,
+            },
+        )
+        .ok()?;
+    resp.value
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+#[cfg(target_os = "android")]
+pub fn android_clear_secret(service: &str, account: &str) -> Result<(), String> {
+    let handle = ANDROID_HANDLE
+        .get()
+        .ok_or_else(|| "Android Keystore bridge is not initialized".to_owned())?;
+    handle
+        .run_mobile_plugin::<OkResponse>(
+            "clearSecret",
+            SecretPayload {
+                service,
+                account,
+                secret: None,
+            },
+        )
+        .map(|_| ())
+        .map_err(|e| format!("Android Keystore clear failed: {e}"))
+}
+
+/// Decodes percent-encoded UTF-8 query values (e.g. `back%20out%20of` or `back+out+of`).
+pub fn percent_decode_query(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let hex = |b: u8| -> Option<u8> {
+                    match b {
+                        b'0'..=b'9' => Some(b - b'0'),
+                        b'a'..=b'f' => Some(b - b'a' + 10),
+                        b'A'..=b'F' => Some(b - b'A' + 10),
+                        _ => None,
+                    }
+                };
+                if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                    out.push((hi << 4) | lo);
+                    i += 3;
+                } else {
+                    out.push(b'%');
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Extracts a lookup query from `hydict://lookup?q=...` or `hydict://search?text=...`.
+pub fn parse_lookup_deep_link(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !lower.starts_with("hydict://") {
+        return None;
+    }
+    let after_scheme = &trimmed["hydict://".len()..];
+    let (host_path, query_str) = match after_scheme.split_once('?') {
+        Some((hp, qs)) => (hp, Some(qs)),
+        None => (after_scheme, None),
+    };
+    let action = host_path.trim_matches('/').to_ascii_lowercase();
+    if let Some(qs) = query_str {
+        for pair in qs.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                if matches!(k.to_ascii_lowercase().as_str(), "q" | "query" | "text") {
+                    let decoded = percent_decode_query(v).trim().to_owned();
+                    if !decoded.is_empty() {
+                        return Some(decoded);
+                    }
+                }
+            }
+        }
+    }
+    // Support `hydict://lookup/<word>` shorthand as well.
+    if let Some(rest) = action.strip_prefix("lookup/") {
+        let raw_rest = &host_path[host_path.len() - rest.len()..];
+        let decoded = percent_decode_query(raw_rest).trim().to_owned();
+        if !decoded.is_empty() {
+            return Some(decoded);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_hydict_deep_links() {
+        assert_eq!(
+            parse_lookup_deep_link("hydict://lookup?q=back%20out%20of"),
+            Some("back out of".to_owned())
+        );
+        assert_eq!(
+            parse_lookup_deep_link("hydict://lookup?q=hello+world&mode=auto"),
+            Some("hello world".to_owned())
+        );
+        assert_eq!(
+            parse_lookup_deep_link("hydict://search?text=%E4%BD%A0%E5%A5%BD"),
+            Some("你好".to_owned())
+        );
+        assert_eq!(
+            parse_lookup_deep_link("hydict://lookup/serendipity"),
+            Some("serendipity".to_owned())
+        );
+        assert_eq!(parse_lookup_deep_link("https://example.com/?q=test"), None);
+        assert_eq!(parse_lookup_deep_link("hydict://lookup?q=%20%20"), None);
+    }
+
+    #[test]
+    fn pending_lookup_roundtrips_once() {
+        set_pending_lookup("  ephemeral  ".to_owned());
+        assert_eq!(take_pending_lookup(), Some("ephemeral".to_owned()));
+        assert_eq!(take_pending_lookup(), None);
+    }
+}

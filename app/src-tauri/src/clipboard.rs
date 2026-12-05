@@ -3,14 +3,50 @@
 //! - macOS: `pbpaste` / `pbcopy` (UTF-8 locale)
 //! - Windows: Native Win32 `CF_UNICODETEXT` via `user32.dll` + `kernel32.dll` (zero subprocess overhead)
 //! - Linux: Wayland (`wl-paste` / `wl-copy`) with X11 (`xclip` / `xsel`) fallback
+//! - iOS / Android: `tauri-plugin-clipboard-manager` (explicit user-triggered Paste / Copy only)
 
-/// Reads plain text from the system clipboard.
-/// Returns `Ok("")` when the clipboard is empty or contains non-text content.
+/// Reads plain text from the system clipboard using the platform-native backend.
+pub fn read_text_for_app(app: &tauri::AppHandle) -> Result<String, String> {
+    #[cfg(mobile)]
+    {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        app.clipboard()
+            .read_text()
+            .map_err(|e| format!("Clipboard read failed: {e}"))
+    }
+    #[cfg(desktop)]
+    {
+        let _ = app;
+        read_impl()
+    }
+}
+
+/// Writes plain text to the system clipboard using the platform-native backend.
+pub fn write_text_for_app(app: &tauri::AppHandle, text: &str) -> Result<(), String> {
+    #[cfg(mobile)]
+    {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        app.clipboard()
+            .write_text(text.to_owned())
+            .map_err(|e| format!("Clipboard write failed: {e}"))
+    }
+    #[cfg(desktop)]
+    {
+        let _ = app;
+        write_impl(text)
+    }
+}
+
+/// Reads plain text from the system clipboard (desktop helper).
+#[cfg(desktop)]
+#[allow(dead_code)]
 pub fn read_text() -> Result<String, String> {
     read_impl()
 }
 
-/// Writes plain text to the system clipboard.
+/// Writes plain text to the system clipboard (desktop helper).
+#[cfg(desktop)]
+#[allow(dead_code)]
 pub fn write_text(text: &str) -> Result<(), String> {
     write_impl(text)
 }
@@ -247,12 +283,12 @@ fn write_impl(text: &str) -> Result<(), String> {
     Err("No clipboard utility found (install wl-clipboard on Wayland, or xclip/xsel on X11).".to_owned())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(all(desktop, not(any(target_os = "macos", target_os = "windows", target_os = "linux"))))]
 fn read_impl() -> Result<String, String> {
     Ok(String::new())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(all(desktop, not(any(target_os = "macos", target_os = "windows", target_os = "linux"))))]
 fn write_impl(_text: &str) -> Result<(), String> {
     Err("Clipboard write is not implemented on this platform".to_owned())
 }

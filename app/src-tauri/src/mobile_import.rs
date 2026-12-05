@@ -1,0 +1,388 @@
+//! Sandboxed mobile dictionary import (`app_data_dir/dictionaries/<slug>/`).
+//!
+//! On iOS (Files security-scoped URLs) and Android (Storage Access Framework `content://` URIs),
+//! user-selected files only carry temporary access permissions and sibling `.mdd` files are not
+//! automatically readable by path. Copying imported `.mdx` and optional companion `.mdd`/`.css`
+//! files into the app's private data directory guarantees offline lookups and persistent `.aaidx`
+//! indexes survive restarts.
+
+use hy_core::catalog::{self, Catalog, ImportError, Source};
+use std::io::{BufReader, BufWriter, Read};
+use std::path::{Path, PathBuf};
+
+const ALLOWED_COMPANION_EXTS: &[&str] = &[
+    "mdd", "css", "png", "jpg", "jpeg", "gif", "webp", "bmp", "ttf", "otf", "woff", "woff2",
+    "mp3", "m4a", "wav", "ogg",
+];
+
+/// Extracts a safe single-segment filename from a local path, `file://` URL, or Android
+/// `content://` URI (percent-decoding `%2F`, `%3A`, `%20`, etc.). Rejects traversal segments.
+pub fn sanitize_import_filename(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Strip query / fragment if URL
+    let no_query = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+    let decoded = crate::mobile_bridge::percent_decode_query(no_query);
+    // Android SAF URIs often look like `content://.../document/primary:Download/Oxford.mdx`
+    let last_segment = decoded
+        .rsplit(['/', '\\', ':'])
+        .next()
+        .map(str::trim)
+        .unwrap_or("");
+    if last_segment.is_empty()
+        || last_segment == "."
+        || last_segment == ".."
+        || last_segment.contains('\0')
+    {
+        return None;
+    }
+    let clean: String = last_segment
+        .chars()
+        .filter(|&c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .collect();
+    let clean = clean.trim().trim_matches('.').to_owned();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+/// Generates a filesystem-safe directory slug from a dictionary stem.
+fn make_dir_slug(stem: &str) -> String {
+    let mut slug = String::new();
+    for ch in stem.chars() {
+        if ch.is_alphanumeric() || matches!(ch, '-' | '_') {
+            slug.push(ch);
+        } else if ch.is_whitespace() || ch == '.' {
+            if !slug.ends_with('-') && !slug.is_empty() {
+                slug.push('-');
+            }
+        }
+        if slug.len() >= 48 {
+            break;
+        }
+    }
+    let slug = slug.trim_matches('-').to_owned();
+    if slug.is_empty() {
+        "dictionary".to_owned()
+    } else {
+        slug
+    }
+}
+
+fn extension_lower(name: &str) -> Option<String> {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+}
+
+fn stream_copy_to_file<R: Read>(reader: R, dest: &Path) -> Result<u64, String> {
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create dir: {e}"))?;
+    }
+    let mut buf_r = BufReader::with_capacity(128 * 1024, reader);
+    let out = std::fs::File::create(dest).map_err(|e| format!("Failed to create {}: {e}", dest.display()))?;
+    let mut buf_w = BufWriter::with_capacity(128 * 1024, out);
+    std::io::copy(&mut buf_r, &mut buf_w).map_err(|e| format!("Failed to copy dictionary data: {e}"))
+}
+
+/// Opens a picked file (local path, `file://` URL, or Android `content://` URI) read-only via
+/// `tauri-plugin-fs` so iOS security-scoped bookmarks and Android ContentResolver URIs both work.
+pub fn open_picked_file(app: &tauri::AppHandle, raw_uri_or_path: &str) -> Result<std::fs::File, String> {
+    use tauri_plugin_fs::{FilePath, FsExt, OpenOptions};
+
+    let fp = if raw_uri_or_path.starts_with("content://") || raw_uri_or_path.starts_with("file://") {
+        let url = tauri::Url::parse(raw_uri_or_path)
+            .map_err(|e| format!("Invalid file URI `{raw_uri_or_path}`: {e}"))?;
+        FilePath::Url(url)
+    } else {
+        FilePath::Path(PathBuf::from(raw_uri_or_path))
+    };
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    app.fs()
+        .open(fp, opts)
+        .map_err(|e| format!("Cannot open selected file: {e}"))
+}
+
+/// Copies an `.mdx` and optional companion `.mdd`/`.css`/asset files into a validated,
+/// persistent directory inside `app_data_dir/dictionaries/<slug>/`.
+///
+/// The `open_fn` abstraction allows both live Tauri `FsExt` imports and unit tests with local files.
+pub fn stage_and_install_managed<F>(
+    app_data_dir: &Path,
+    existing_catalog: &Catalog,
+    mdx_uri_or_path: &str,
+    extra_uris_or_paths: &[String],
+    mut open_fn: F,
+) -> Result<Source, String>
+where
+    F: FnMut(&str) -> Result<std::fs::File, String>,
+{
+    let raw_name = sanitize_import_filename(mdx_uri_or_path)
+        .ok_or_else(|| "Selected file has an invalid filename.".to_owned())?;
+    if extension_lower(&raw_name).as_deref() != Some("mdx") {
+        return Err(ImportError::NotMdx.to_string());
+    }
+    let stem = Path::new(&raw_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("dictionary")
+        .to_owned();
+
+    let dicts_root = app_data_dir.join("dictionaries");
+    std::fs::create_dir_all(&dicts_root)
+        .map_err(|e| format!("Failed to prepare dictionaries directory: {e}"))?;
+
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let staging_dir = dicts_root.join(format!(".staging-{nonce}"));
+    std::fs::create_dir_all(&staging_dir)
+        .map_err(|e| format!("Failed to create staging directory: {e}"))?;
+
+    let cleanup = |dir: &Path| {
+        let _ = std::fs::remove_dir_all(dir);
+    };
+
+    let staged_mdx = staging_dir.join(&raw_name);
+    let mdx_file = match open_fn(mdx_uri_or_path) {
+        Ok(f) => f,
+        Err(e) => {
+            cleanup(&staging_dir);
+            return Err(e);
+        }
+    };
+    let mdx_bytes = match stream_copy_to_file(mdx_file, &staged_mdx) {
+        Ok(n) => n,
+        Err(e) => {
+            cleanup(&staging_dir);
+            return Err(e);
+        }
+    };
+
+    // Copy any user-selected companion files (.mdd, .css, images, fonts).
+    for extra in extra_uris_or_paths {
+        let Some(fname) = sanitize_import_filename(extra) else {
+            continue;
+        };
+        let Some(ext) = extension_lower(&fname) else {
+            continue;
+        };
+        if !ALLOWED_COMPANION_EXTS.contains(&ext.as_str()) {
+            continue;
+        }
+        // If user picked an .mdd with a slightly different stem, align its stem with the .mdx
+        // so `hy_core::catalog::inspect` pairs it automatically!
+        let target_name = if ext == "mdd" {
+            format!("{stem}.mdd")
+        } else {
+            fname
+        };
+        if let Ok(f) = open_fn(extra) {
+            if let Err(e) = stream_copy_to_file(f, &staging_dir.join(&target_name)) {
+                cleanup(&staging_dir);
+                return Err(e);
+            }
+        }
+    }
+
+    // Validate MDX (and paired MDD if copied) before committing into the managed folder.
+    let inspected = match catalog::inspect(&staged_mdx) {
+        Ok(src) => src,
+        Err(e) => {
+            cleanup(&staging_dir);
+            return Err(e.to_string());
+        }
+    };
+
+    // Detect duplicate imports in managed storage (same dictionary name + entry count + file size).
+    let already_exists = existing_catalog.sources().iter().any(|s| {
+        s.name.eq_ignore_ascii_case(&inspected.name)
+            && s.entry_count == inspected.entry_count
+            && std::fs::metadata(&s.mdx).is_ok_and(|m| m.len() == mdx_bytes)
+    });
+    if already_exists {
+        cleanup(&staging_dir);
+        return Err(ImportError::AlreadyImported.to_string());
+    }
+
+    // Pick a unique final directory name under `app_data_dir/dictionaries/`.
+    let base_slug = make_dir_slug(&stem);
+    let mut final_dir = dicts_root.join(&base_slug);
+    let mut suffix = 2u32;
+    while final_dir.exists() {
+        final_dir = dicts_root.join(format!("{base_slug}-{suffix}"));
+        suffix += 1;
+    }
+
+    if let Err(e) = std::fs::rename(&staging_dir, &final_dir) {
+        cleanup(&staging_dir);
+        return Err(format!("Failed to finalize dictionary storage: {e}"));
+    }
+
+    let final_mdx = final_dir.join(&raw_name);
+    catalog::inspect(&final_mdx).map_err(|e| {
+        cleanup(&final_dir);
+        e.to_string()
+    })
+}
+
+/// Copies companion `.mdd` or `.css`/font files into an existing source's directory
+/// (primarily for mobile where users may pick `.mdd` in a second step) and re-inspects it.
+pub fn attach_companions_to_dir<F>(
+    source_mdx: &Path,
+    extra_uris_or_paths: &[String],
+    mut open_fn: F,
+) -> Result<Source, String>
+where
+    F: FnMut(&str) -> Result<std::fs::File, String>,
+{
+    let dir = source_mdx
+        .parent()
+        .ok_or_else(|| "Source has no parent directory".to_owned())?;
+    let stem = source_mdx
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("dictionary");
+
+    let mut copied_any = false;
+    let mut copied_mdd: Option<PathBuf> = None;
+    for extra in extra_uris_or_paths {
+        let Some(fname) = sanitize_import_filename(extra) else {
+            continue;
+        };
+        let Some(ext) = extension_lower(&fname) else {
+            continue;
+        };
+        if !ALLOWED_COMPANION_EXTS.contains(&ext.as_str()) {
+            continue;
+        }
+        let dest_name = if ext == "mdd" {
+            format!("{stem}.mdd")
+        } else {
+            fname
+        };
+        let dest = dir.join(&dest_name);
+        let file = open_fn(extra)?;
+        stream_copy_to_file(file, &dest)?;
+        if ext == "mdd" {
+            copied_mdd = Some(dest);
+        }
+        copied_any = true;
+    }
+
+    if !copied_any {
+        return Err("No supported companion files selected (.mdd, .css, images, or fonts).".to_owned());
+    }
+
+    match catalog::inspect(source_mdx) {
+        Ok(src) => Ok(src),
+        Err(e) => {
+            // Roll back a corrupt newly-copied .mdd so the working .mdx stays intact.
+            if let Some(bad_mdd) = copied_mdd {
+                let _ = std::fs::remove_file(bad_mdd);
+            }
+            Err(e.to_string())
+        }
+    }
+}
+
+/// Removes private managed dictionary files when a source lives inside `app_data_dir/dictionaries/`.
+/// Never deletes user-owned files outside the app sandbox (e.g. desktop path references).
+pub fn cleanup_managed_source_files(app_data_dir: &Path, mdx_path: &Path) {
+    let managed_root = app_data_dir.join("dictionaries");
+    let Ok(canon_root) = std::fs::canonicalize(&managed_root) else {
+        return;
+    };
+    let Some(parent) = mdx_path.parent() else {
+        return;
+    };
+    let Ok(canon_parent) = std::fs::canonicalize(parent) else {
+        return;
+    };
+    if canon_parent.starts_with(&canon_root) && canon_parent != canon_root {
+        let _ = std::fs::remove_dir_all(&canon_parent);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_safe_filenames_from_android_and_ios_uris() {
+        assert_eq!(
+            sanitize_import_filename(
+                "content://com.android.externalstorage.documents/document/primary%3ADownload%2FMy%20Dict.mdx"
+            ),
+            Some("My Dict.mdx".to_owned())
+        );
+        assert_eq!(
+            sanitize_import_filename("file:///private/var/mobile/Containers/Oxford9.mdd"),
+            Some("Oxford9.mdd".to_owned())
+        );
+        assert_eq!(sanitize_import_filename("../.."), None);
+        assert_eq!(sanitize_import_filename("   "), None);
+    }
+
+    #[test]
+    fn rejects_non_mdx_and_cleans_up_corrupt_staging() {
+        let root = std::env::temp_dir().join(format!("hy-mob-imp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let src_dir = root.join("picked");
+        let app_dir = root.join("appdata");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        let bad_mdx = src_dir.join("broken.mdx");
+        std::fs::write(&bad_mdx, b"not a valid mdx").unwrap();
+
+        let catalog = Catalog::default();
+        let err = stage_and_install_managed(
+            &app_dir,
+            &catalog,
+            bad_mdx.to_str().unwrap(),
+            &[],
+            |p| std::fs::File::open(p).map_err(|e| e.to_string()),
+        )
+        .unwrap_err();
+        assert!(err.contains("damaged or unsupported"), "got: {err}");
+
+        // Staging folder must be cleaned up after failure.
+        let remaining: Vec<_> = std::fs::read_dir(app_dir.join("dictionaries"))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert!(remaining.is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cleanup_deletes_managed_dir_but_never_user_desktop_files() {
+        let root = std::env::temp_dir().join(format!("hy-mob-clean-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app_dir = root.join("appdata");
+        let managed_dir = app_dir.join("dictionaries").join("oxford");
+        let external_dir = root.join("desktop_docs");
+        std::fs::create_dir_all(&managed_dir).unwrap();
+        std::fs::create_dir_all(&external_dir).unwrap();
+
+        let managed_mdx = managed_dir.join("oxford.mdx");
+        let external_mdx = external_dir.join("oxford.mdx");
+        std::fs::write(&managed_mdx, b"stub").unwrap();
+        std::fs::write(&external_mdx, b"stub").unwrap();
+
+        cleanup_managed_source_files(&app_dir, &managed_mdx);
+        assert!(!managed_dir.exists(), "managed copy must be removed");
+
+        cleanup_managed_source_files(&app_dir, &external_mdx);
+        assert!(external_mdx.exists(), "external user file must never be deleted");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

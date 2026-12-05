@@ -1,8 +1,10 @@
 //! Cross-platform OS credential storage.
 //!
 //! - macOS: Keychain (`security` CLI)
+//! - iOS: Native `Security.framework` Keychain (`SecItemAdd`/`SecItemCopyMatching`/`SecItemDelete`)
 //! - Windows: Windows Credential Manager (`advapi32.dll` `CredWriteW`/`CredReadW`/`CredDeleteW`)
 //! - Linux: FreeDesktop Secret Service (`secret-tool`, password piped via stdin)
+//! - Android: Hardware-backed `AndroidKeyStore` (AES-256-GCM) via `HyMobilePlugin`
 //!
 //! Secrets are never written to plaintext JSON files or passed to frontend views.
 
@@ -12,6 +14,10 @@ pub const fn storage_label() -> &'static str {
     {
         "macOS Keychain"
     }
+    #[cfg(target_os = "ios")]
+    {
+        "iOS Keychain"
+    }
     #[cfg(target_os = "windows")]
     {
         "Windows Credential Manager"
@@ -20,7 +26,17 @@ pub const fn storage_label() -> &'static str {
     {
         "System Keyring (Secret Service)"
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    #[cfg(target_os = "android")]
+    {
+        "Android Keystore"
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "android"
+    )))]
     {
         "OS Credential Storage"
     }
@@ -296,17 +312,274 @@ fn clear_impl(service: &str, account: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(target_os = "ios")]
+mod ios_keychain {
+    use std::ffi::c_void;
+
+    type CFTypeRef = *const c_void;
+    type CFAllocatorRef = *const c_void;
+    type CFStringRef = *const c_void;
+    type CFDataRef = *const c_void;
+    type CFDictionaryRef = *const c_void;
+    type CFBooleanRef = *const c_void;
+
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+    const ERR_SEC_SUCCESS: i32 = 0;
+    const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFBooleanTrue: CFBooleanRef;
+        static kCFTypeDictionaryKeyCallBacks: c_void;
+        static kCFTypeDictionaryValueCallBacks: c_void;
+
+        fn CFStringCreateWithBytes(
+            alloc: CFAllocatorRef,
+            bytes: *const u8,
+            num_bytes: isize,
+            encoding: u32,
+            is_external_representation: u8,
+        ) -> CFStringRef;
+        fn CFDataCreate(alloc: CFAllocatorRef, bytes: *const u8, length: isize) -> CFDataRef;
+        fn CFDataGetLength(the_data: CFDataRef) -> isize;
+        fn CFDataGetBytePtr(the_data: CFDataRef) -> *const u8;
+        fn CFDictionaryCreate(
+            allocator: CFAllocatorRef,
+            keys: *const CFTypeRef,
+            values: *const CFTypeRef,
+            num_values: isize,
+            key_callbacks: *const c_void,
+            value_callbacks: *const c_void,
+        ) -> CFDictionaryRef;
+        fn CFRelease(cf: CFTypeRef);
+    }
+
+    #[link(name = "Security", kind = "framework")]
+    unsafe extern "C" {
+        static kSecClass: CFStringRef;
+        static kSecClassGenericPassword: CFStringRef;
+        static kSecAttrService: CFStringRef;
+        static kSecAttrAccount: CFStringRef;
+        static kSecValueData: CFStringRef;
+        static kSecAttrAccessible: CFStringRef;
+        static kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly: CFStringRef;
+        static kSecReturnData: CFStringRef;
+        static kSecMatchLimit: CFStringRef;
+        static kSecMatchLimitOne: CFStringRef;
+
+        fn SecItemAdd(attributes: CFDictionaryRef, result: *mut CFTypeRef) -> i32;
+        fn SecItemCopyMatching(query: CFDictionaryRef, result: *mut CFTypeRef) -> i32;
+        fn SecItemDelete(query: CFDictionaryRef) -> i32;
+    }
+
+    struct CfGuard(CFTypeRef);
+
+    impl CfGuard {
+        fn new(ptr: CFTypeRef) -> Option<Self> {
+            (!ptr.is_null()).then_some(Self(ptr))
+        }
+        fn as_ptr(&self) -> CFTypeRef {
+            self.0
+        }
+    }
+
+    impl Drop for CfGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CFRelease(self.0) };
+            }
+        }
+    }
+
+    fn cf_string(s: &str) -> Option<CfGuard> {
+        let ptr = unsafe {
+            CFStringCreateWithBytes(
+                std::ptr::null(),
+                s.as_ptr(),
+                s.len() as isize,
+                K_CF_STRING_ENCODING_UTF8,
+                0,
+            )
+        };
+        CfGuard::new(ptr)
+    }
+
+    fn cf_data(bytes: &[u8]) -> Option<CfGuard> {
+        let ptr = unsafe { CFDataCreate(std::ptr::null(), bytes.as_ptr(), bytes.len() as isize) };
+        CfGuard::new(ptr)
+    }
+
+    fn cf_dict(keys: &[CFTypeRef], values: &[CFTypeRef]) -> Option<CfGuard> {
+        debug_assert_eq!(keys.len(), values.len());
+        let ptr = unsafe {
+            CFDictionaryCreate(
+                std::ptr::null(),
+                keys.as_ptr(),
+                values.as_ptr(),
+                keys.len() as isize,
+                &kCFTypeDictionaryKeyCallBacks as *const c_void,
+                &kCFTypeDictionaryValueCallBacks as *const c_void,
+            )
+        };
+        CfGuard::new(ptr)
+    }
+
+    pub fn save(service: &str, account: &str, secret: &str) -> Result<(), String> {
+        let _ = clear(service, account);
+        let cf_svc = cf_string(service).ok_or_else(|| "iOS Keychain: failed to allocate service string".to_owned())?;
+        let cf_acc = cf_string(account).ok_or_else(|| "iOS Keychain: failed to allocate account string".to_owned())?;
+        let cf_val = cf_data(secret.as_bytes()).ok_or_else(|| "iOS Keychain: failed to allocate secret data".to_owned())?;
+
+        let keys = unsafe {
+            [
+                kSecClass,
+                kSecAttrService,
+                kSecAttrAccount,
+                kSecValueData,
+                kSecAttrAccessible,
+            ]
+        };
+        let vals = unsafe {
+            [
+                kSecClassGenericPassword,
+                cf_svc.as_ptr(),
+                cf_acc.as_ptr(),
+                cf_val.as_ptr(),
+                kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            ]
+        };
+        let dict = cf_dict(&keys, &vals)
+            .ok_or_else(|| "iOS Keychain: failed to allocate query dictionary".to_owned())?;
+
+        let status = unsafe { SecItemAdd(dict.as_ptr(), std::ptr::null_mut()) };
+        if status == ERR_SEC_SUCCESS {
+            Ok(())
+        } else {
+            Err(format!("Failed to save API key to iOS Keychain (OSStatus {status})"))
+        }
+    }
+
+    pub fn read(service: &str, account: &str) -> Option<String> {
+        let cf_svc = cf_string(service)?;
+        let cf_acc = cf_string(account)?;
+        let keys = unsafe {
+            [
+                kSecClass,
+                kSecAttrService,
+                kSecAttrAccount,
+                kSecReturnData,
+                kSecMatchLimit,
+            ]
+        };
+        let vals = unsafe {
+            [
+                kSecClassGenericPassword,
+                cf_svc.as_ptr(),
+                cf_acc.as_ptr(),
+                kCFBooleanTrue,
+                kSecMatchLimitOne,
+            ]
+        };
+        let query = cf_dict(&keys, &vals)?;
+
+        let mut result: CFTypeRef = std::ptr::null();
+        let status = unsafe { SecItemCopyMatching(query.as_ptr(), &mut result) };
+        if status != ERR_SEC_SUCCESS || result.is_null() {
+            return None;
+        }
+        let guard = CfGuard::new(result)?;
+        let len = unsafe { CFDataGetLength(guard.as_ptr()) };
+        let ptr = unsafe { CFDataGetBytePtr(guard.as_ptr()) };
+        if len <= 0 || ptr.is_null() {
+            return None;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
+        std::str::from_utf8(bytes)
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn clear(service: &str, account: &str) -> Result<(), String> {
+        let Some(cf_svc) = cf_string(service) else {
+            return Ok(());
+        };
+        let Some(cf_acc) = cf_string(account) else {
+            return Ok(());
+        };
+        let keys = unsafe { [kSecClass, kSecAttrService, kSecAttrAccount] };
+        let vals = unsafe { [kSecClassGenericPassword, cf_svc.as_ptr(), cf_acc.as_ptr()] };
+        let Some(query) = cf_dict(&keys, &vals) else {
+            return Ok(());
+        };
+        let status = unsafe { SecItemDelete(query.as_ptr()) };
+        if status == ERR_SEC_SUCCESS || status == ERR_SEC_ITEM_NOT_FOUND {
+            Ok(())
+        } else {
+            Err(format!("Failed to clear API key from iOS Keychain (OSStatus {status})"))
+        }
+    }
+}
+
+#[cfg(target_os = "ios")]
+fn save_impl(service: &str, account: &str, secret: &str) -> Result<(), String> {
+    ios_keychain::save(service, account, secret)
+}
+
+#[cfg(target_os = "ios")]
+fn read_impl(service: &str, account: &str) -> Option<String> {
+    ios_keychain::read(service, account)
+}
+
+#[cfg(target_os = "ios")]
+fn clear_impl(service: &str, account: &str) -> Result<(), String> {
+    ios_keychain::clear(service, account)
+}
+
+#[cfg(target_os = "android")]
+fn save_impl(service: &str, account: &str, secret: &str) -> Result<(), String> {
+    crate::mobile_bridge::android_save_secret(service, account, secret)
+}
+
+#[cfg(target_os = "android")]
+fn read_impl(service: &str, account: &str) -> Option<String> {
+    crate::mobile_bridge::android_read_secret(service, account)
+}
+
+#[cfg(target_os = "android")]
+fn clear_impl(service: &str, account: &str) -> Result<(), String> {
+    crate::mobile_bridge::android_clear_secret(service, account)
+}
+
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "android"
+)))]
 fn save_impl(_service: &str, _account: &str, _secret: &str) -> Result<(), String> {
     Err("OS credential storage is not implemented on this platform".to_owned())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "android"
+)))]
 fn read_impl(_service: &str, _account: &str) -> Option<String> {
     None
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "android"
+)))]
 fn clear_impl(_service: &str, _account: &str) -> Result<(), String> {
     Ok(())
 }

@@ -239,10 +239,27 @@ impl Catalog {
         Ok(self.next_id)
     }
 
-    pub fn remove(&mut self, id: u32) -> bool {
-        let before = self.sources.len();
-        self.sources.retain(|s| s.id != id);
-        self.sources.len() != before
+    pub fn remove(&mut self, id: u32) -> Option<Source> {
+        let pos = self.sources.iter().position(|s| s.id == id)?;
+        Some(self.sources.remove(pos))
+    }
+
+    pub fn get(&self, id: u32) -> Option<&Source> {
+        self.sources.iter().find(|s| s.id == id)
+    }
+
+    pub fn update_media_metadata(
+        &mut self,
+        id: u32,
+        mdd: Option<PathBuf>,
+        resource_count: Option<u64>,
+    ) -> bool {
+        let Some(src) = self.sources.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        src.mdd = mdd;
+        src.resource_count = resource_count;
+        true
     }
 
     /// Returns sources sorted by `(priority, id)`.
@@ -361,7 +378,7 @@ mod tests {
         assert_eq!(again.sources().len(), 1);
         assert_eq!(again.sources()[0].id, id);
         let mut again = again;
-        assert!(again.remove(id) && !again.remove(id));
+        assert!(again.remove(id).is_some() && again.remove(id).is_none());
         std::fs::write(&file, "{ broken").unwrap();
         assert!(Catalog::load(&file).is_err());
         std::fs::remove_dir_all(d).unwrap();
