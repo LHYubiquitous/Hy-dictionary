@@ -1,0 +1,387 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  DEFAULT_SETTINGS,
+  checkBridgeHealth,
+  hybridAskAi,
+  hybridLookup,
+  hybridTranslate,
+  openInDesktop,
+  parseAiMarkdownSections,
+  sanitizeBridgeUrl,
+  testBridgeConnection,
+} from "../src/api.js";
+import {
+  createBackgroundController,
+  isPrivilegedExtensionSender,
+} from "../src/background.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const EXT_ROOT = path.resolve(__dirname, "..");
+
+function jsonResponse(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+test("manifest.json is valid MV3 and all referenced assets/scripts exist", () => {
+  const manifestPath = path.join(EXT_ROOT, "manifest.json");
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  assert.equal(manifest.manifest_version, 3);
+  assert.equal(manifest.name, "Hy-dictionary");
+  assert.equal(manifest.background.type, "module");
+
+  const referenced = [
+    ...Object.values(manifest.icons || {}),
+    ...Object.values(manifest.action?.default_icon || {}),
+    manifest.action?.default_popup,
+    manifest.background?.service_worker,
+    manifest.options_ui?.page,
+    ...(manifest.content_scripts || []).flatMap((cs) => [...(cs.js || []), ...(cs.css || [])]),
+  ].filter(Boolean);
+
+  for (const rel of referenced) {
+    const abs = path.join(EXT_ROOT, rel);
+    assert.ok(fs.existsSync(abs), `Missing file referenced in manifest.json: ${rel}`);
+  }
+});
+
+test("sanitizeBridgeUrl strictly permits http://127.0.0.1:<1024..65535> only", () => {
+  assert.equal(sanitizeBridgeUrl("http://127.0.0.1:18423"), "http://127.0.0.1:18423");
+  assert.equal(sanitizeBridgeUrl("http://127.0.0.1:18423/"), "http://127.0.0.1:18423");
+  assert.equal(sanitizeBridgeUrl("http://0.0.0.0:18423"), null);
+  assert.equal(sanitizeBridgeUrl("https://evil.com:18423"), null);
+  assert.equal(sanitizeBridgeUrl("http://localhost:18423"), null);
+  assert.equal(sanitizeBridgeUrl("http://127.0.0.1:80"), null);
+  assert.equal(sanitizeBridgeUrl("https://127.0.0.1:18423"), null);
+  assert.equal(sanitizeBridgeUrl("http://user:pass@127.0.0.1:18423"), null);
+});
+
+test("checkBridgeHealth detects online bridge, disabled bridge, and offline bridge", async () => {
+  const onlineFetch = async (url, init) => {
+    assert.equal(url, "http://127.0.0.1:18423/v1/health");
+    assert.equal(init.method, "GET");
+    return jsonResponse({ ok: true, version: "0.1.0", sources: 3 });
+  };
+  const h1 = await checkBridgeHealth(DEFAULT_SETTINGS, { fetchImpl: onlineFetch });
+  assert.deepEqual(h1, {
+    online: true,
+    reason: "ok",
+    url: "http://127.0.0.1:18423",
+    version: "0.1.0",
+    sources: 3,
+  });
+
+  const hDisabled = await checkBridgeHealth(
+    { ...DEFAULT_SETTINGS, bridgeEnabled: false },
+    { fetchImpl: () => { throw new Error("must not call fetch when disabled"); } }
+  );
+  assert.equal(hDisabled.online, false);
+  assert.equal(hDisabled.reason, "disabled");
+
+  const offlineFetch = async () => {
+    throw new TypeError("fetch failed: ECONNREFUSED");
+  };
+  const hOffline = await checkBridgeHealth(DEFAULT_SETTINGS, { fetchImpl: offlineFetch });
+  assert.equal(hOffline.online, false);
+  assert.equal(hOffline.reason, "unreachable");
+});
+
+test("hybridLookup routes word & multi-word queries through desktop bridge with Bearer token", async () => {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, headers: init.headers, body: init.body ? JSON.parse(init.body) : null });
+    if (url.endsWith("/v1/search")) {
+      return jsonResponse({
+        hits: [
+          {
+            source_id: 1,
+            source_name: "Synthetic Dict",
+            headword: "back out",
+            raw: "<entry>back out</entry>",
+            structured: { status: "structured", senses: [] },
+            redirect: "none",
+            redirected_from: null,
+            match_kind: "phrase_fallback",
+            matched_via: "back out",
+          },
+        ],
+        hidden_hits: 0,
+        source_errors: [],
+      });
+    }
+    if (url.endsWith("/v1/translate")) {
+      return jsonResponse({
+        is_sentence: true,
+        tokens: [],
+        translation: {
+          source: "back out of",
+          translation: "退出",
+          segments: [],
+          status: "translated",
+          provider: "argos-local",
+          provenance: "translation",
+          network: "offline",
+          message: null,
+        },
+      });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  const settings = { ...DEFAULT_SETTINGS, bridgeToken: "a".repeat(64) };
+  const res = await hybridLookup("back out of", settings, { fetchImpl });
+
+  assert.equal(res.mode, "bridge");
+  assert.equal(res.status, "ok");
+  assert.equal(res.bridgeOnline, true);
+  assert.equal(res.hits.length, 1);
+  assert.equal(res.hits[0].match_kind, "phrase_fallback");
+  // Multi-word without exact/inflection hit also fetched whole-phrase translation via bridge
+  assert.equal(res.translation.translation, "退出");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].headers.Authorization, `Bearer ${"a".repeat(64)}`);
+  // Never invokes /v1/ai automatically (D-03)
+  assert.ok(calls.every((c) => !c.url.endsWith("/v1/ai")));
+});
+
+test("hybridLookup surfaces 401 auth errors instead of silently faking offline", async () => {
+  const fetchImpl = async () => jsonResponse({ error: "missing or invalid bearer token" }, 401);
+  const res = await hybridLookup("run", { ...DEFAULT_SETTINGS, bridgeToken: "bad" }, { fetchImpl });
+  assert.equal(res.mode, "bridge");
+  assert.equal(res.status, "auth_error");
+  assert.equal(res.bridgeOnline, true);
+});
+
+test("hybridLookup falls back cleanly when desktop is closed (opt-in guard + MyMemory + DeepL)", async () => {
+  // 1. Default standaloneOnlineEnabled=false must NOT hit external network (D-003)
+  const callsDisabled = [];
+  const offlineOnlyFetch = async (url) => {
+    callsDisabled.push(url);
+    if (url.startsWith("http://127.0.0.1:")) {
+      throw new TypeError("ECONNREFUSED");
+    }
+    throw new Error(`Unexpected external network call: ${url}`);
+  };
+  const rOff = await hybridLookup("hello world", DEFAULT_SETTINGS, { fetchImpl: offlineOnlyFetch });
+  assert.equal(rOff.mode, "standalone");
+  assert.equal(rOff.bridgeOnline, false);
+  assert.equal(rOff.status, "online_disabled");
+  assert.equal(rOff.hits.length, 0);
+  assert.equal(rOff.translation.network, "offline");
+  assert.equal(callsDisabled.length, 1);
+
+  // 2. When standaloneOnlineEnabled=true + MyMemory, translates online cleanly
+  const myMemoryFetch = async (url) => {
+    if (url.startsWith("http://127.0.0.1:")) throw new TypeError("ECONNREFUSED");
+    assert.ok(url.startsWith("https://api.mymemory.translated.net/get?"));
+    return jsonResponse({ responseData: { translatedText: "你好世界" } });
+  };
+  const rMm = await hybridLookup(
+    "hello world",
+    { ...DEFAULT_SETTINGS, standaloneOnlineEnabled: true, standaloneProvider: "mymemory" },
+    { fetchImpl: myMemoryFetch }
+  );
+  assert.equal(rMm.mode, "standalone");
+  assert.equal(rMm.status, "ok");
+  assert.equal(rMm.translation.provider, "mymemory");
+  assert.equal(rMm.translation.network, "online");
+  assert.equal(rMm.translation.provenance, "translation");
+  assert.equal(rMm.translation.translation, "你好世界");
+
+  // 3. DeepL Free (:fx) auto-routes to api-free.deepl.com
+  const deeplFetch = async (url, init) => {
+    if (url.startsWith("http://127.0.0.1:")) throw new TypeError("ECONNREFUSED");
+    assert.equal(url, "https://api-free.deepl.com/v2/translate");
+    assert.equal(init.headers.Authorization, "DeepL-Auth-Key test-key:fx");
+    return jsonResponse({ translations: [{ text: "她决定退出这笔交易。" }] });
+  };
+  const rDl = await hybridTranslate(
+    "She decided to back out of the deal.",
+    {
+      ...DEFAULT_SETTINGS,
+      standaloneOnlineEnabled: true,
+      standaloneProvider: "deepl",
+      standaloneDeeplKey: "test-key:fx",
+    },
+    { fetchImpl: deeplFetch }
+  );
+  assert.equal(rDl.mode, "standalone");
+  assert.equal(rDl.translation.status, "translated");
+  assert.equal(rDl.translation.provider, "deepl");
+  assert.equal(rDl.translation.translation, "她决定退出这笔交易。");
+});
+
+test("hybridAskAi enforces D-03 explicitUserAction and supports bridge + standalone fallback", async () => {
+  // 1. Automatic call without explicitUserAction is blocked before any network call
+  const blocked = await hybridAskAi(
+    { query: "run", tasks: ["term"], explicitUserAction: false },
+    DEFAULT_SETTINGS,
+    { fetchImpl: () => { throw new Error("must not fetch"); } }
+  );
+  assert.equal(blocked.status, "blocked_auto_ai");
+  assert.equal(blocked.provenance, "ai-supplement");
+
+  // 2. Explicit click routes through desktop bridge when online
+  const bridgeAi = await hybridAskAi(
+    { query: "run", tasks: ["term"], explicitUserAction: true },
+    { ...DEFAULT_SETTINGS, bridgeToken: "b".repeat(64) },
+    {
+      fetchImpl: async (url, init) => {
+        assert.equal(url, "http://127.0.0.1:18423/v1/ai");
+        assert.equal(init.headers.Authorization, `Bearer ${"b".repeat(64)}`);
+        return jsonResponse({
+          status: "ok",
+          provenance: "ai-supplement",
+          profile_name: "Desktop Gemini",
+          model: "gemini-2.5-flash",
+          tasks: ["term"],
+          output: { sections: [{ task: "term", title: "Term", summary: "跑", items: [], notes: "" }] },
+          message: null,
+          cached: false,
+        });
+      },
+    }
+  );
+  assert.equal(bridgeAi.mode, "bridge");
+  assert.equal(bridgeAi.status, "ok");
+  assert.equal(bridgeAi.profile_name, "Desktop Gemini");
+
+  // 3. Explicit click falls back to standalone OpenAI-compatible when desktop is closed
+  const standaloneAi = await hybridAskAi(
+    { query: "back out of", tasks: ["term"], explicitUserAction: true },
+    {
+      ...DEFAULT_SETTINGS,
+      standaloneAiBaseUrl: "http://127.0.0.1:11434/v1",
+      standaloneAiModel: "qwen2.5:7b",
+    },
+    {
+      fetchImpl: async (url) => {
+        if (url.startsWith("http://127.0.0.1:18423/")) throw new TypeError("ECONNREFUSED");
+        assert.equal(url, "http://127.0.0.1:11434/v1/chat/completions");
+        return jsonResponse({
+          choices: [
+            {
+              message: {
+                content: "<think>internal</think>\n## Term\nWithdraw from an agreement.\n- 退出协议\n- 食言",
+              },
+            },
+          ],
+        });
+      },
+    }
+  );
+  assert.equal(standaloneAi.mode, "standalone");
+  assert.equal(standaloneAi.status, "ok");
+  assert.equal(standaloneAi.provenance, "ai-supplement");
+  assert.equal(standaloneAi.output.sections.length, 1);
+  assert.equal(standaloneAi.output.sections[0].title, "Term");
+  assert.equal(standaloneAi.output.sections[0].summary, "Withdraw from an agreement.");
+  assert.deepEqual(standaloneAi.output.sections[0].items, ["退出协议", "食言"]);
+});
+
+test("parseAiMarkdownSections strips think blocks and parses headings/bullets", () => {
+  const sections = parseAiMarkdownSections(
+    "<think>reasoning</think>\n## Synonyms\nCommon alternatives.\n- **withdraw**\n- pull out",
+    "synonyms"
+  );
+  assert.equal(sections.length, 1);
+  assert.equal(sections[0].title, "Synonyms");
+  assert.equal(sections[0].summary, "Common alternatives.");
+  assert.deepEqual(sections[0].items, ["withdraw", "pull out"]);
+});
+
+test("openInDesktop and testBridgeConnection verify bridge contract", async () => {
+  const settings = { ...DEFAULT_SETTINGS, bridgeToken: "c".repeat(64) };
+  const fetchImpl = async (url, init) => {
+    if (url.endsWith("/v1/health")) {
+      return jsonResponse({ ok: true, version: "0.1.0", sources: 5 });
+    }
+    if (url.endsWith("/v1/search")) {
+      assert.equal(init.headers.Authorization, `Bearer ${"c".repeat(64)}`);
+      return jsonResponse({ hits: [], hidden_hits: 0, source_errors: [] });
+    }
+    if (url.endsWith("/v1/open")) {
+      assert.deepEqual(JSON.parse(init.body), { query: "ephemeral" });
+      return jsonResponse({ ok: true });
+    }
+    throw new Error(`Unexpected ${url}`);
+  };
+
+  const conn = await testBridgeConnection(settings, { fetchImpl });
+  assert.equal(conn.ok, true);
+  assert.equal(conn.sources, 5);
+
+  const opened = await openInDesktop("ephemeral", settings, { fetchImpl });
+  assert.equal(opened.ok, true);
+});
+
+test("background controller isolates secrets from webpage content scripts and routes messages", async () => {
+  let stored = {
+    ...DEFAULT_SETTINGS,
+    bridgeToken: "f".repeat(64),
+    standaloneDeeplKey: "secret-deepl-key:fx",
+    standaloneAiApiKey: "sk-secret",
+  };
+  let nowMs = 1000;
+  let healthFetches = 0;
+
+  const ctrl = createBackgroundController({
+    loadSettings: async () => stored,
+    saveSettings: async (next) => { stored = next; },
+    extRuntimeId: "ext-id-1",
+    now: () => nowMs,
+    fetchImpl: async (url) => {
+      if (url.endsWith("/v1/health")) {
+        healthFetches += 1;
+        return jsonResponse({ ok: true, version: "0.1.0", sources: 2 });
+      }
+      if (url.endsWith("/v1/search")) {
+        return jsonResponse({ hits: [], hidden_hits: 0, source_errors: [] });
+      }
+      throw new TypeError("ECONNREFUSED");
+    },
+  });
+
+  const webSender = { id: "ext-id-1", url: "https://example.com/article", tab: { id: 42 } };
+  const optionsSender = { id: "ext-id-1", url: "chrome-extension://ext-id-1/src/options/options.html" };
+  const safariSender = { id: "ext-id-1", url: "safari-web-extension://UUID-1234/src/options/options.html" };
+
+  assert.equal(isPrivilegedExtensionSender(webSender, "ext-id-1"), false);
+  assert.equal(isPrivilegedExtensionSender(optionsSender, "ext-id-1"), true);
+  assert.equal(isPrivilegedExtensionSender(safariSender, "ext-id-1"), true);
+
+  // Content script CANNOT read tokens/API keys
+  const denied = await ctrl.handleMessage({ type: "HY_GET_SETTINGS" }, webSender);
+  assert.equal(denied.ok, false);
+
+  // Content script CAN read sanitized public config (no tokens/keys)
+  const pub = await ctrl.handleMessage({ type: "HY_GET_PUBLIC_CONFIG" }, webSender);
+  assert.equal(pub.ok, true);
+  assert.equal("bridgeToken" in pub.config, false);
+  assert.equal("standaloneAiApiKey" in pub.config, false);
+
+  // Options page CAN read full settings
+  const allowed = await ctrl.handleMessage({ type: "HY_GET_SETTINGS" }, optionsSender);
+  assert.equal(allowed.ok, true);
+  assert.equal(allowed.settings.bridgeToken, "f".repeat(64));
+
+  // Health cache hits within TTL and refreshes after TTL or force=true
+  await ctrl.handleMessage({ type: "HY_HEALTH" }, webSender);
+  await ctrl.handleMessage({ type: "HY_HEALTH" }, webSender);
+  assert.equal(healthFetches, 1);
+  nowMs += 6000;
+  await ctrl.handleMessage({ type: "HY_HEALTH" }, webSender);
+  assert.equal(healthFetches, 2);
+
+  // Content script lookup runs inside background service worker cleanly
+  const lookup = await ctrl.handleMessage({ type: "HY_LOOKUP", query: "run" }, webSender);
+  assert.equal(lookup.ok, true);
+  assert.equal(lookup.result.mode, "bridge");
+});

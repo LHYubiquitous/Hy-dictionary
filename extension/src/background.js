@@ -1,0 +1,279 @@
+/**
+ * Hy-dictionary MV3 Service Worker (Chromium + Safari Web Extension compatible).
+ *
+ * All network requests (`127.0.0.1` loopback bridge or opt-in standalone APIs)
+ * are executed strictly here — never directly from webpage content scripts.
+ * Pairing tokens and standalone API keys are never returned to page content scripts.
+ */
+
+import {
+  DEFAULT_SETTINGS,
+  checkBridgeHealth,
+  hybridAskAi,
+  hybridLookup,
+  hybridTranslate,
+  normalizeSettings,
+  openInDesktop,
+  testBridgeConnection,
+} from "./api.js";
+
+const SETTINGS_STORAGE_KEY = "hy_extension_settings";
+const CONTEXT_MENU_ID = "hy-lookup-selection";
+const HEALTH_CACHE_TTL_MS = 5000;
+
+export function getExtensionApi() {
+  return globalThis.browser ?? globalThis.chrome ?? null;
+}
+
+export function isPrivilegedExtensionSender(sender, extRuntimeId = null) {
+  if (!sender) return false;
+  // Messages from popup, sidepanel, or options page do not carry a web `sender.tab`
+  // or carry an extension-scheme URL matching this extension's ID.
+  const url = String(sender.url || "");
+  const isExtScheme =
+    url.startsWith("chrome-extension://") ||
+    url.startsWith("safari-web-extension://") ||
+    url.startsWith("moz-extension://");
+  if (!isExtScheme) return false;
+  if (extRuntimeId && sender.id && sender.id !== extRuntimeId) return false;
+  return true;
+}
+
+export function pickPublicConfig(settings) {
+  const s = normalizeSettings(settings);
+  return {
+    bridgeEnabled: s.bridgeEnabled,
+    standaloneOnlineEnabled: s.standaloneOnlineEnabled,
+    triggerMode: s.triggerMode,
+    blockedSites: s.blockedSites,
+  };
+}
+
+export function createBackgroundController({
+  loadSettings,
+  saveSettings,
+  fetchImpl = globalThis.fetch,
+  extRuntimeId = null,
+  onHealthUpdate = null,
+  now = () => Date.now(),
+}) {
+  let cachedHealth = null;
+  let cachedHealthAt = 0;
+
+  async function getSettings() {
+    const raw = await loadSettings();
+    return normalizeSettings(raw);
+  }
+
+  async function getHealth(force = false) {
+    const t = now();
+    if (!force && cachedHealth && t - cachedHealthAt < HEALTH_CACHE_TTL_MS) {
+      return cachedHealth;
+    }
+    const settings = await getSettings();
+    const health = await checkBridgeHealth(settings, { fetchImpl });
+    cachedHealth = health;
+    cachedHealthAt = t;
+    if (onHealthUpdate) {
+      try {
+        await onHealthUpdate(health);
+      } catch {
+        // Ignore badge/UI errors in headless or restricted contexts.
+      }
+    }
+    return health;
+  }
+
+  async function handleMessage(message, sender = null) {
+    if (!message || typeof message.type !== "string") {
+      return { ok: false, error: "Invalid message payload" };
+    }
+    const privileged = isPrivilegedExtensionSender(sender, extRuntimeId);
+
+    switch (message.type) {
+      case "HY_HEALTH": {
+        const health = await getHealth(Boolean(message.force));
+        return { ok: true, health };
+      }
+
+      case "HY_GET_PUBLIC_CONFIG": {
+        const settings = await getSettings();
+        return { ok: true, config: pickPublicConfig(settings) };
+      }
+
+      case "HY_GET_SETTINGS": {
+        if (!privileged) {
+          return { ok: false, error: "Forbidden: settings access requires extension context" };
+        }
+        const settings = await getSettings();
+        return { ok: true, settings };
+      }
+
+      case "HY_SAVE_SETTINGS": {
+        if (!privileged) {
+          return { ok: false, error: "Forbidden: saving settings requires extension context" };
+        }
+        const next = normalizeSettings(message.settings);
+        await saveSettings(next);
+        cachedHealth = null;
+        cachedHealthAt = 0;
+        const health = await getHealth(true);
+        return { ok: true, settings: next, health };
+      }
+
+      case "HY_TEST_BRIDGE": {
+        if (!privileged) {
+          return { ok: false, error: "Forbidden: bridge test requires extension context" };
+        }
+        const current = await getSettings();
+        const candidate = normalizeSettings({
+          ...current,
+          ...(message.override || {}),
+        });
+        const result = await testBridgeConnection(candidate, { fetchImpl });
+        return result;
+      }
+
+      case "HY_LOOKUP": {
+        const settings = await getSettings();
+        const result = await hybridLookup(message.query, settings, {
+          fetchImpl,
+          mode: message.mode || "auto",
+          includeTranslation: message.includeTranslation !== false,
+        });
+        return { ok: true, result };
+      }
+
+      case "HY_TRANSLATE": {
+        const settings = await getSettings();
+        const result = await hybridTranslate(message.query, settings, {
+          fetchImpl,
+          forceSentence: message.forceSentence !== false,
+        });
+        return { ok: true, result };
+      }
+
+      case "HY_ASK_AI": {
+        const settings = await getSettings();
+        const result = await hybridAskAi(
+          {
+            query: message.query,
+            tasks: message.tasks,
+            context: message.context,
+            profileId: message.profileId ?? null,
+            explicitUserAction: message.explicitUserAction === true,
+          },
+          settings,
+          { fetchImpl }
+        );
+        return { ok: true, result };
+      }
+
+      case "HY_OPEN_DESKTOP": {
+        const settings = await getSettings();
+        return await openInDesktop(message.query, settings, { fetchImpl });
+      }
+
+      default:
+        return { ok: false, error: `Unknown message type: ${message.type}` };
+    }
+  }
+
+  return {
+    handleMessage,
+    getHealth,
+    invalidateHealthCache() {
+      cachedHealth = null;
+      cachedHealthAt = 0;
+    },
+  };
+}
+
+function attachBrowserRuntime() {
+  const ext = getExtensionApi();
+  if (!ext?.runtime?.onMessage) return;
+
+  async function loadSettings() {
+    const res = await ext.storage.local.get(SETTINGS_STORAGE_KEY);
+    return normalizeSettings(res?.[SETTINGS_STORAGE_KEY] || DEFAULT_SETTINGS);
+  }
+
+  async function saveSettings(next) {
+    await ext.storage.local.set({ [SETTINGS_STORAGE_KEY]: normalizeSettings(next) });
+  }
+
+  async function updateActionBadge(health) {
+    if (!ext.action?.setBadgeText) return;
+    if (health?.online) {
+      await ext.action.setBadgeText({ text: "" });
+    } else {
+      await ext.action.setBadgeBackgroundColor?.({ color: "#6b7280" });
+      await ext.action.setBadgeText({ text: "·" });
+    }
+  }
+
+  const controller = createBackgroundController({
+    loadSettings,
+    saveSettings,
+    extRuntimeId: ext.runtime.id || null,
+    onHealthUpdate: updateActionBadge,
+  });
+
+  const isPromiseBrowser = Boolean(globalThis.browser?.runtime?.onMessage);
+  ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    const promise = controller
+      .handleMessage(message, sender)
+      .catch((err) => ({ ok: false, error: err?.message || String(err) }));
+    if (isPromiseBrowser) {
+      return promise;
+    }
+    promise.then((res) => sendResponse(res));
+    return true;
+  });
+
+  const setupContextMenu = async () => {
+    if (!ext.contextMenus?.create) return;
+    try {
+      if (ext.contextMenus.removeAll) {
+        await new Promise((resolve) => {
+          let settled = false;
+          const done = () => {
+            if (!settled) {
+              settled = true;
+              resolve();
+            }
+          };
+          const maybePromise = ext.contextMenus.removeAll(done);
+          if (maybePromise && typeof maybePromise.then === "function") {
+            maybePromise.then(done, done);
+          }
+        });
+      }
+      ext.contextMenus.create({
+        id: CONTEXT_MENU_ID,
+        title: 'Look up "%s" in Hy-dictionary',
+        contexts: ["selection"],
+      });
+    } catch {
+      // Context menus may be restricted on some mobile Safari contexts.
+    }
+  };
+
+  ext.runtime.onInstalled?.addListener(() => {
+    setupContextMenu();
+    controller.getHealth(true).catch(() => {});
+  });
+
+  ext.runtime.onStartup?.addListener(() => {
+    controller.getHealth(true).catch(() => {});
+  });
+
+  ext.contextMenus?.onClicked?.addListener((info, tab) => {
+    if (info.menuItemId !== CONTEXT_MENU_ID) return;
+    const text = String(info.selectionText || "").trim();
+    if (!text || !tab?.id) return;
+    ext.tabs?.sendMessage?.(tab.id, { type: "HY_SHOW_LOOKUP", query: text }).catch?.(() => {});
+  });
+}
+
+attachBrowserRuntime();
