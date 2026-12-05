@@ -46,9 +46,22 @@
         "https://*/*"
       ],
       "js": [
+        "src/shared.js",
         "src/content.js"
       ],
       "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "src/content.css",
+        "assets/icon-32.png"
+      ],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ]
     }
   ]
 }

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -44,6 +45,7 @@ test("manifest.json is valid MV3 and all referenced assets/scripts exist", () =>
     manifest.background?.service_worker,
     manifest.options_ui?.page,
     ...(manifest.content_scripts || []).flatMap((cs) => [...(cs.js || []), ...(cs.css || [])]),
+    ...(manifest.web_accessible_resources || []).flatMap((war) => war.resources || []),
   ].filter(Boolean);
 
   for (const rel of referenced) {
@@ -384,4 +386,181 @@ test("background controller isolates secrets from webpage content scripts and ro
   const lookup = await ctrl.handleMessage({ type: "HY_LOOKUP", query: "run" }, webSender);
   assert.equal(lookup.ok, true);
   assert.equal(lookup.result.mode, "bridge");
+});
+
+function loadSharedModule() {
+  const src = fs.readFileSync(path.join(EXT_ROOT, "src", "shared.js"), "utf8");
+  const sandbox = { globalThis: {} };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(src, sandbox);
+  return sandbox.__HY_SHARED__;
+}
+
+function makeMockDocument() {
+  class MockNode {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase();
+      this.className = "";
+      this.textContent = "";
+      this.children = [];
+      this.listeners = new Map();
+      this.attributes = new Map();
+      this.classList = {
+        _set: () => new Set(this.className.split(/\s+/).filter(Boolean)),
+        add: (...cls) => {
+          const s = this.classList._set();
+          for (const c of cls) s.add(c);
+          this.className = [...s].join(" ");
+        },
+        remove: (...cls) => {
+          const s = this.classList._set();
+          for (const c of cls) s.delete(c);
+          this.className = [...s].join(" ");
+        },
+        toggle: (c, force) => {
+          const s = this.classList._set();
+          const has = s.has(c);
+          const next = force === undefined ? !has : Boolean(force);
+          if (next) s.add(c);
+          else s.delete(c);
+          this.className = [...s].join(" ");
+          return next;
+        },
+        contains: (c) => this.classList._set().has(c),
+      };
+    }
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    }
+    replaceChildren(...nodes) {
+      this.children = [...nodes];
+    }
+    addEventListener(ev, fn) {
+      this.listeners.set(ev, fn);
+    }
+    setAttribute(k, v) {
+      this.attributes.set(k, String(v));
+    }
+    click() {
+      const fn = this.listeners.get("click");
+      if (fn) fn({ stopPropagation() {}, preventDefault() {} });
+    }
+  }
+  return {
+    createElement(tag) {
+      return new MockNode(tag);
+    },
+  };
+}
+
+function collectNodes(root, predicate, out = []) {
+  if (predicate(root)) out.push(root);
+  for (const child of root.children || []) {
+    collectNodes(child, predicate, out);
+  }
+  return out;
+}
+
+test("security audit: zero innerHTML in extension/src and closed Shadow DOM without direct fetch in content.js", () => {
+  const walk = (dir) => {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    let files = [];
+    for (const ent of entries) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) files = files.concat(walk(full));
+      else if (ent.name.endsWith(".js")) files.push(full);
+    }
+    return files;
+  };
+  const jsFiles = walk(path.join(EXT_ROOT, "src"));
+  assert.ok(jsFiles.length >= 3);
+  for (const file of jsFiles) {
+    const src = fs.readFileSync(file, "utf8");
+    assert.ok(!/\.innerHTML\b|\.outerHTML\b|insertAdjacentHTML|document\.write\s*\(/.test(src), `Unsafe HTML injection pattern found in ${file}`);
+  }
+  const contentSrc = fs.readFileSync(path.join(EXT_ROOT, "src", "content.js"), "utf8");
+  const contentCodeOnly = contentSrc.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+  assert.ok(contentCodeOnly.includes('attachShadow({ mode: "closed" })'), "content.js must use closed Shadow DOM");
+  assert.ok(!/\bfetch\s*\(/.test(contentCodeOnly), "content.js must never call fetch() directly");
+});
+
+test("shared helpers: selection normalization, site blocklist matching, and viewport clamping", () => {
+  const shared = loadSharedModule();
+  assert.equal(shared.normalizeSelectionText("  back   out   of  "), "back out of");
+  assert.equal(shared.normalizeSelectionText("   "), "");
+  assert.equal(shared.normalizeSelectionText("a".repeat(1501)), "");
+
+  assert.equal(shared.isHostBlocked("github.com", ["github.com"]), true);
+  assert.equal(shared.isHostBlocked("gist.github.com", ["github.com"]), true);
+  assert.equal(shared.isHostBlocked("sub.example.com", ["*.example.com"]), true);
+  assert.equal(shared.isHostBlocked("docs.internal.org", ["https://internal.org/path"]), true);
+  assert.equal(shared.isHostBlocked("notgithub.com", ["github.com"]), false);
+  assert.equal(shared.isHostBlocked("example.com", []), false);
+
+  // Clamps right edge and flips above anchor when bottom overflows
+  const pos = shared.clampPopoverPosition(
+    { left: 900, top: 680, bottom: 700 },
+    { width: 390, height: 300 },
+    { width: 1024, height: 768 },
+    10,
+    8
+  );
+  assert.equal(pos.left, 1024 - 390 - 10);
+  assert.equal(pos.top, 680 - 300 - 8);
+});
+
+test("shared DOM renderers safely display hostile dictionary strings via textContent and preserve all senses", () => {
+  const shared = loadSharedModule();
+  const doc = makeMockDocument();
+  const xss = '<img src=x onerror="alert(1)">';
+  const hit = {
+    source_id: 1,
+    source_name: "Test Dict",
+    headword: `run ${xss}`,
+    raw: `<entry><script>alert(1)</script>${xss}</entry>`,
+    redirect: "none",
+    redirected_from: null,
+    match_kind: "exact",
+    matched_via: null,
+    structured: {
+      status: "structured",
+      provenance: "dictionary-authored",
+      phonetics: [{ label: "BrE", ipa: "/rʌn/", sound: null }],
+      groups: [
+        {
+          pos: "verb",
+          senses: [
+            { definition_en: `sense 1 ${xss}`, definition_zh: "跑1", examples: [{ en: "Run fast.", zh: "快跑。" }] },
+            { definition_en: "sense 2", definition_zh: "跑2", examples: [] },
+            { definition_en: "sense 3", definition_zh: "跑3", examples: [] },
+            { definition_en: "sense 4", definition_zh: "跑4", examples: [] },
+          ],
+        },
+      ],
+      total_senses: 4,
+      synonyms: ["sprint"],
+      etymology: ["Old English rinnan"],
+      phrases: ["run out of"],
+    },
+  };
+
+  const card = shared.renderHitCard(doc, hit, { collapsed: false, senseLimit: 3 });
+  const senseItems = collectNodes(card, (n) => n.classList.contains("hy-sense-item"));
+  assert.equal(senseItems.length, 4, "Must preserve all 4 senses without silent truncation");
+  assert.equal(senseItems[3].classList.contains("hy-hidden"), true);
+
+  // Clicking "Show all 4 senses" reveals the 4th sense
+  const moreBtns = collectNodes(card, (n) => n.classList.contains("hy-more-btn"));
+  assert.equal(moreBtns.length, 1);
+  moreBtns[0].click();
+  assert.equal(senseItems[3].classList.contains("hy-hidden"), false);
+
+  // Clicking "Raw" toggles complete raw text inside <pre> via textContent
+  const rawBtns = collectNodes(card, (n) => n.tagName === "BUTTON" && n.textContent === "Raw");
+  assert.equal(rawBtns.length, 1);
+  rawBtns[0].click();
+  const pres = collectNodes(card, (n) => n.tagName === "PRE");
+  assert.equal(pres.length, 1);
+  assert.equal(pres[0].textContent, hit.raw);
 });

@@ -55,6 +55,7 @@ export function createBackgroundController({
   fetchImpl = globalThis.fetch,
   extRuntimeId = null,
   onHealthUpdate = null,
+  onOpenOptions = null,
   now = () => Date.now(),
 }) {
   let cachedHealth = null;
@@ -174,6 +175,14 @@ export function createBackgroundController({
         return await openInDesktop(message.query, settings, { fetchImpl });
       }
 
+      case "HY_OPEN_OPTIONS": {
+        if (onOpenOptions) {
+          await onOpenOptions();
+          return { ok: true };
+        }
+        return { ok: false, error: "Options page unavailable" };
+      }
+
       default:
         return { ok: false, error: `Unknown message type: ${message.type}` };
     }
@@ -217,6 +226,11 @@ function attachBrowserRuntime() {
     saveSettings,
     extRuntimeId: ext.runtime.id || null,
     onHealthUpdate: updateActionBadge,
+    onOpenOptions: async () => {
+      if (ext.runtime?.openOptionsPage) {
+        await ext.runtime.openOptionsPage();
+      }
+    },
   });
 
   const isPromiseBrowser = Boolean(globalThis.browser?.runtime?.onMessage);
