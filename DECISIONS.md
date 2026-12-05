@@ -16,9 +16,9 @@ Separate provider abstraction; no online transfer without user enabling it. Argo
 
 Use only for local interoperability tests. Ignore binary and all derivatives in Git; record sanitized outcomes. No repository or CI upload.
 
-## D-006 — macOS-first development (user instruction, 2026-12-02; expanded to Windows & Linux on 2026-12-04)
+## D-006 — Cross-platform desktop expansion (updated 2026-12-05)
 
-The user originally prioritized macOS development (2026-12-02) and requested Windows and Linux adaptation on 2026-12-04. Cross-platform OS adapters (Windows Credential Manager, Win32 clipboard, `http://hyres.localhost` WebView2 protocol, Linux Secret Service / Wayland+X11 clipboard, per-OS Tauri bundle configs, and a 3-OS GitHub Actions test+build workflow) are implemented in the shared source tree. GitHub Actions run `47362644267` (2026-12-04, commit `5d178f2`) passed unit/regression tests and produced release installers on all three OSes (Windows `.exe`/`.msi`, Linux `.deb`/`.rpm`/`.AppImage`, macOS `.dmg`). Interactive desktop runtime smoke tests on physical/VM Windows and Linux hosts remain open before marking full runtime parity complete.
+The user originally prioritized macOS development (2026-12-02) and expanded to Windows and Linux on 2026-12-04. Cross-platform OS adapters (Windows Credential Manager, Win32 clipboard, WinINet system proxy detection, `http://hyres.localhost` WebView2 protocol, Linux Secret Service / Wayland+X11 clipboard, per-OS Tauri bundle configs, and a 3-OS GitHub Actions test+build workflow) are implemented in the shared source tree. GitHub Actions run `47495725662` (2026-12-05, commit `461bf2f`) passed all unit/regression tests and produced release installers on Windows (`.exe`/`.msi`), Linux (`.deb`/`.rpm`/`.AppImage`), and macOS (`.dmg`); the Windows installer passed real-machine verification by the user on 2026-12-05. Interactive physical Linux desktop smoke testing remains open.
 
 ## D-005 — Git history (resolved for Phase 0 baseline)
 
