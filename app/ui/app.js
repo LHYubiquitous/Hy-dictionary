@@ -3,7 +3,9 @@ const q = document.getElementById('q');
 const status = document.getElementById('status');
 const results = document.getElementById('results');
 const sourcesEl = document.getElementById('sources');
+const sourcesMobileList = document.getElementById('sources-mobile-list');
 const sourcesSummary = document.getElementById('sources-summary');
+const sourcesHint = document.getElementById('sources-hint');
 const sentenceBox = document.getElementById('sentence-box');
 const queryMode = document.getElementById('query-mode');
 const historyToggleBtn = document.getElementById('history-toggle');
@@ -26,7 +28,13 @@ const trAiProfileSelect = document.getElementById('tr-ai-profile');
 const trDeeplKeyInput = document.getElementById('tr-deepl-key');
 const trDeeplHint = document.getElementById('tr-deepl-hint');
 
-let platformInfo = { os: 'unknown', secret_storage: 'OS credential storage' };
+let platformInfo = {
+  os: 'unknown',
+  is_mobile: false,
+  supports_argos_local: true,
+  supports_clipboard_watch: true,
+  secret_storage: 'OS credential storage',
+};
 
 async function copyText(text) {
   try {
@@ -183,13 +191,46 @@ let lastClipText = null;
 let clipEnabled = localStorage.getItem('hy_clipboard_watch') === '1';
 
 function syncClipboardBtn() {
+  if (!platformInfo.supports_clipboard_watch) {
+    clipboardToggleBtn.classList.remove('active');
+    clipboardToggleBtn.setAttribute('aria-pressed', 'false');
+    clipboardToggleBtn.setAttribute('aria-label', 'Paste & Look Up');
+    clipboardToggleBtn.title = 'Paste & Look Up';
+    return;
+  }
   clipboardToggleBtn.classList.toggle('active', clipEnabled);
   clipboardToggleBtn.setAttribute('aria-pressed', clipEnabled ? 'true' : 'false');
+  clipboardToggleBtn.setAttribute('aria-label', 'Clipboard Watch');
   clipboardToggleBtn.title = clipEnabled ? 'Clipboard Watch: ON' : 'Clipboard Watch: OFF';
 }
 
+async function pasteAndLookupOnce() {
+  try {
+    let txt = '';
+    try {
+      txt = (await invoke('read_clipboard') || '').trim();
+    } catch (_) {
+      if (navigator.clipboard?.readText) {
+        txt = (await navigator.clipboard.readText() || '').trim();
+      }
+    }
+    if (!txt) {
+      status.textContent = 'Clipboard is empty.';
+      return;
+    }
+    if (txt.length > MAX_CLIPBOARD_CHARS) {
+      txt = txt.slice(0, MAX_CLIPBOARD_CHARS);
+    }
+    q.value = txt;
+    autoGrowInput();
+    runSearch();
+  } catch (e) {
+    status.textContent = `Paste failed: ${e}`;
+  }
+}
+
 async function pollClipboardOnce() {
-  if (!clipEnabled || clipBusy) return;
+  if (!platformInfo.supports_clipboard_watch || !clipEnabled || clipBusy) return;
   clipBusy = true;
   try {
     const txt = (await invoke('read_clipboard') || '').trim();
@@ -205,7 +246,7 @@ async function pollClipboardOnce() {
 }
 
 async function startClipboardWatch(triggerExistingIfEmpty = false) {
-  if (clipTimer) return;
+  if (!platformInfo.supports_clipboard_watch || clipTimer) return;
   try {
     const current = (await invoke('read_clipboard') || '').trim();
     if (triggerExistingIfEmpty && current && current.length <= MAX_CLIPBOARD_CHARS && !q.value.trim()) {
@@ -224,11 +265,32 @@ async function startClipboardWatch(triggerExistingIfEmpty = false) {
 function stopClipboardWatch() {
   if (clipTimer) { clearInterval(clipTimer); clipTimer = null; }
 }
-window.addEventListener('focus', () => { if (clipEnabled) pollClipboardOnce(); });
+async function checkPendingQuickLookup() {
+  try {
+    const pending = (await invoke('take_pending_lookup') || '').trim();
+    if (!pending) return;
+    settingsModal.classList.add('hidden');
+    historyPopover.classList.add('hidden');
+    q.value = pending;
+    autoGrowInput();
+    runSearch();
+  } catch (_) {}
+}
+window.addEventListener('focus', () => {
+  if (platformInfo.supports_clipboard_watch && clipEnabled) pollClipboardOnce();
+  checkPendingQuickLookup();
+});
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && clipEnabled) pollClipboardOnce();
+  if (!document.hidden) {
+    if (platformInfo.supports_clipboard_watch && clipEnabled) pollClipboardOnce();
+    checkPendingQuickLookup();
+  }
 });
 clipboardToggleBtn.addEventListener('click', () => {
+  if (!platformInfo.supports_clipboard_watch) {
+    pasteAndLookupOnce();
+    return;
+  }
   clipEnabled = !clipEnabled;
   localStorage.setItem('hy_clipboard_watch', clipEnabled ? '1' : '0');
   syncClipboardBtn();
@@ -236,7 +298,7 @@ clipboardToggleBtn.addEventListener('click', () => {
   else stopClipboardWatch();
 });
 syncClipboardBtn();
-if (clipEnabled) startClipboardWatch(false);
+if (clipEnabled && platformInfo.supports_clipboard_watch) startClipboardWatch(false);
 
 // Settings modal + sidebar tabs
 const settingsPaneTitle = document.getElementById('settings-pane-title');
@@ -418,7 +480,8 @@ document.getElementById('history-max-save').addEventListener('click', async () =
 
 function syncTrRows() {
   const off = trOfflineEngine.value;
-  document.getElementById('offline-pkg-row')?.classList.toggle('hidden', off !== 'argos-local');
+  const showArgos = platformInfo.supports_argos_local && off === 'argos-local';
+  document.getElementById('offline-pkg-row')?.classList.toggle('hidden', !showArgos);
   trOfflineEndpointRow.classList.toggle('hidden', off === 'argos-local');
   document.getElementById('tr-offline-model-row')?.classList.toggle('hidden', off !== 'ollama-local');
   const prov = trProvider.value;
@@ -642,10 +705,15 @@ async function showSelectionPreview(text, rect) {
   loading.textContent = 'Loading preview…';
   popBody.append(loading);
 
-  const top = Math.min(window.innerHeight - 250, Math.max(60, rect.bottom + 8));
-  const left = Math.min(window.innerWidth - 416, Math.max(16, rect.left));
-  popover.style.top = `${top}px`;
-  popover.style.left = `${left}px`;
+  if (window.innerWidth > 720 && rect) {
+    const top = Math.min(window.innerHeight - 250, Math.max(60, rect.bottom + 8));
+    const left = Math.min(window.innerWidth - 416, Math.max(16, rect.left));
+    popover.style.top = `${top}px`;
+    popover.style.left = `${left}px`;
+  } else {
+    popover.style.top = '';
+    popover.style.left = '';
+  }
   popover.classList.remove('hidden');
 
   try {
@@ -702,6 +770,26 @@ document.addEventListener('mouseup', (ev) => {
   if (text.length >= 2 && text.length <= 120) {
     showSelectionPreview(text, range.getBoundingClientRect());
   }
+});
+
+// Touch-friendly selection preview via debounced selectionchange (shows bottom sheet on mobile)
+let touchSelTimer = null;
+document.addEventListener('selectionchange', () => {
+  if (!platformInfo.is_mobile && window.innerWidth > 720) return;
+  if (touchSelTimer) clearTimeout(touchSelTimer);
+  touchSelTimer = setTimeout(() => {
+    if (!settingsModal.classList.contains('hidden')) return;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return;
+    const range = sel.getRangeAt(0);
+    const node = range.commonAncestorContainer;
+    const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    if (!el || popover.contains(el) || !el.closest?.('.sentence-tokens, .structured-body')) return;
+    const text = sel.toString().replace(/\s+/g, ' ').trim();
+    if (text.length >= 2 && text.length <= 120) {
+      showSelectionPreview(text, range.getBoundingClientRect());
+    }
+  }, 320);
 });
 
 // Reusable Smooth Pointer Drag-to-Reorder with FLIP animation
@@ -818,6 +906,7 @@ function renderSources(list) {
   sourcesSummary.textContent = `Dictionaries (${list.length})`;
   sourcesCountBadge.textContent = String(list.length);
   sourcesEl.replaceChildren();
+  sourcesMobileList.replaceChildren();
   if (list.length === 0) {
     const tr = document.createElement('tr');
     const td = document.createElement('td');
@@ -826,9 +915,39 @@ function renderSources(list) {
     td.textContent = 'No dictionaries imported yet. Click "+ Import .mdx…" above.';
     tr.append(td);
     sourcesEl.append(tr);
+
+    const emptyCard = document.createElement('div');
+    emptyCard.className = 'settings-hint';
+    emptyCard.style.padding = '12px 4px';
+    emptyCard.textContent = 'No dictionaries imported yet. Tap "+ Import .mdx…" above.';
+    sourcesMobileList.append(emptyCard);
+
     status.textContent = 'No dictionary imported. Open ⚙ Settings to import an .mdx file.';
     return;
   }
+
+  const moveSource = async (fromIdx, delta) => {
+    const toIdx = fromIdx + delta;
+    if (toIdx < 0 || toIdx >= list.length) return;
+    const ids = list.map((item) => item.id);
+    const [moved] = ids.splice(fromIdx, 1);
+    ids.splice(toIdx, 0, moved);
+    try {
+      renderSources(await invoke('reorder_sources', { ids }));
+    } catch (e) { status.textContent = `Reorder error: ${e}`; }
+  };
+
+  const attachCompanions = async (sourceId) => {
+    try {
+      const picked = await window.__TAURI__.dialog.open({ multiple: true });
+      if (!picked) return;
+      const paths = Array.isArray(picked) ? picked : [picked];
+      if (!paths.length) return;
+      status.textContent = 'Attaching companion files…';
+      renderSources(await invoke('attach_source_companion', { id: sourceId, paths }));
+      status.textContent = 'Companion files attached ✓';
+    } catch (e) { status.textContent = `Attach failed: ${e}`; }
+  };
 
   list.forEach((s, idx) => {
     const tr = document.createElement('tr');
@@ -928,6 +1047,114 @@ function renderSources(list) {
 
     tr.append(tdOrder, tdName, tdRet, tdDisp, tdTop, tdAct);
     sourcesEl.append(tr);
+
+    // Touch-friendly mobile card with ↑ / ↓ reorder and companion .mdd/.css attach
+    const card = document.createElement('div');
+    card.className = 'dict-m-card';
+
+    const topRow = document.createElement('div');
+    topRow.className = 'dict-m-top';
+    const ord = document.createElement('span');
+    ord.className = 'dict-m-order';
+    ord.textContent = `#${idx + 1}`;
+    const mAlias = document.createElement('input');
+    mAlias.type = 'text';
+    mAlias.className = 'alias-input';
+    mAlias.value = s.alias || '';
+    mAlias.placeholder = s.name;
+    mAlias.addEventListener('change', async () => {
+      try {
+        renderSources(await invoke('rename_source', { id: s.id, alias: mAlias.value.trim() || null }));
+      } catch (e) { status.textContent = `Rename error: ${e}`; }
+    });
+    const reorderWrap = document.createElement('div');
+    reorderWrap.className = 'dict-m-reorder';
+    const upBtn = document.createElement('button');
+    upBtn.type = 'button';
+    upBtn.className = 'dict-m-btn';
+    upBtn.ariaLabel = 'Move up';
+    upBtn.textContent = '↑';
+    upBtn.disabled = idx === 0;
+    upBtn.addEventListener('click', () => moveSource(idx, -1));
+    const downBtn = document.createElement('button');
+    downBtn.type = 'button';
+    downBtn.className = 'dict-m-btn';
+    downBtn.ariaLabel = 'Move down';
+    downBtn.textContent = '↓';
+    downBtn.disabled = idx === list.length - 1;
+    downBtn.addEventListener('click', () => moveSource(idx, 1));
+    reorderWrap.append(upBtn, downBtn);
+    topRow.append(ord, mAlias, reorderWrap);
+
+    const mMeta = document.createElement('div');
+    mMeta.className = 'dict-submeta';
+    const mddTag = s.has_mdd
+      ? ` · MDD (${(s.resource_count || 0).toLocaleString()} res)`
+      : ' · No MDD';
+    mMeta.textContent = s.error
+      ? `Error: ${s.error}`
+      : `${s.entry_count.toLocaleString()} entries${mddTag}`;
+
+    const ctrlRow = document.createElement('div');
+    ctrlRow.className = 'dict-m-controls';
+    const mRetLbl = document.createElement('label');
+    mRetLbl.className = 'dict-m-toggle';
+    const mRet = document.createElement('input');
+    mRet.type = 'checkbox';
+    mRet.checked = s.retrieve_enabled;
+    mRetLbl.append(mRet, document.createTextNode('Search'));
+
+    const mDispLbl = document.createElement('label');
+    mDispLbl.className = 'dict-m-toggle';
+    const mDisp = document.createElement('input');
+    mDisp.type = 'checkbox';
+    mDisp.checked = s.display_enabled;
+    mDispLbl.append(mDisp, document.createTextNode('Display'));
+
+    const mTopLbl = document.createElement('label');
+    mTopLbl.className = 'dict-m-toggle';
+    const mTop = document.createElement('input');
+    mTop.type = 'number';
+    mTop.className = 'num-input';
+    mTop.min = '1';
+    mTop.placeholder = 'all';
+    mTop.value = s.top_n == null ? '' : String(s.top_n);
+    mTopLbl.append(document.createTextNode('Top N'), mTop);
+
+    const saveMobileControls = async () => {
+      const parsedTop = mTop.value.trim() === '' ? null : Math.max(1, parseInt(mTop.value, 10) || 1);
+      try {
+        renderSources(await invoke('update_source_controls', {
+          id: s.id,
+          retrieveEnabled: mRet.checked,
+          displayEnabled: mDisp.checked,
+          priority: s.priority,
+          topN: parsedTop,
+        }));
+      } catch (e) { status.textContent = `Error: ${e}`; }
+    };
+    mRet.addEventListener('change', saveMobileControls);
+    mDisp.addEventListener('change', saveMobileControls);
+    mTop.addEventListener('change', saveMobileControls);
+    ctrlRow.append(mRetLbl, mDispLbl, mTopLbl);
+
+    const actRow = document.createElement('div');
+    actRow.className = 'dict-m-actions';
+    const attachBtn = document.createElement('button');
+    attachBtn.type = 'button';
+    attachBtn.textContent = '+ MDD / CSS';
+    attachBtn.addEventListener('click', () => attachCompanions(s.id));
+    const mRm = document.createElement('button');
+    mRm.type = 'button';
+    mRm.textContent = 'Remove';
+    mRm.addEventListener('click', async () => {
+      try { renderSources(await invoke('remove_source', { id: s.id })); }
+      catch (e) { status.textContent = `Error: ${e}`; }
+    });
+    actRow.append(attachBtn, mRm);
+
+    card.append(topRow, mMeta, ctrlRow, actRow);
+    sourcesMobileList.append(card);
   });
 }
 
@@ -1475,6 +1702,21 @@ document.getElementById('clear').addEventListener('click', () => {
 
 document.getElementById('import').addEventListener('click', async () => {
   try {
+    if (platformInfo.is_mobile) {
+      const picked = await window.__TAURI__.dialog.open({ multiple: true });
+      if (!picked) return;
+      const list = Array.isArray(picked) ? picked : [picked];
+      const mdxPath = list.find((p) => /\.mdx(?:[?#]|$)/i.test(decodeURIComponent(String(p))));
+      if (!mdxPath) {
+        status.textContent = 'Please select an .mdx file (you may also select its paired .mdd/.css together).';
+        return;
+      }
+      const extraPaths = list.filter((p) => p !== mdxPath);
+      status.textContent = 'Copying dictionary into app storage…';
+      renderSources(await invoke('import_dictionary_files', { mdxPath, extraPaths }));
+      status.textContent = 'Imported ✓';
+      return;
+    }
     const path = await window.__TAURI__.dialog.open({
       multiple: false,
       filters: [{ name: 'MDict dictionary', extensions: ['mdx'] }],
@@ -1933,13 +2175,51 @@ offlinePkgRemove.addEventListener('click', async () => {
   }
 });
 
-invoke('get_platform_info').then((info) => {
+if (window.__TAURI__?.event?.listen) {
+  window.__TAURI__.event.listen('hy-quick-lookup', ({ payload }) => {
+    const text = String(payload || '').trim();
+    if (!text) return;
+    settingsModal.classList.add('hidden');
+    historyPopover.classList.add('hidden');
+    q.value = text;
+    autoGrowInput();
+    runSearch();
+  });
+}
+
+function applyPlatformInfo(info) {
   if (!info) return;
-  platformInfo = info;
-  if (trDeeplHint && info.secret_storage) {
-    trDeeplHint.textContent = `Stored in ${info.secret_storage}; auto-detects Free (:fx) vs Pro.`;
+  platformInfo = {
+    os: info.os || 'unknown',
+    is_mobile: Boolean(info.is_mobile),
+    supports_argos_local: info.supports_argos_local !== false,
+    supports_clipboard_watch: info.supports_clipboard_watch !== false,
+    secret_storage: info.secret_storage || 'OS credential storage',
+  };
+  document.body.classList.toggle('is-mobile', platformInfo.is_mobile);
+  if (trDeeplHint && platformInfo.secret_storage) {
+    trDeeplHint.textContent = `Stored in ${platformInfo.secret_storage}; auto-detects Free (:fx) vs Pro.`;
   }
-}).catch(() => {});
+  if (!platformInfo.supports_clipboard_watch) {
+    stopClipboardWatch();
+    clipEnabled = false;
+  }
+  syncClipboardBtn();
+  if (sourcesHint && platformInfo.is_mobile) {
+    sourcesHint.textContent = 'Imported files are copied into app storage. Use ↑ / ↓ to reorder.';
+  }
+  if (!platformInfo.supports_argos_local) {
+    const argosOpt = trOfflineEngine.querySelector('option[value="argos-local"]');
+    if (argosOpt) argosOpt.hidden = true;
+    if (trOfflineEngine.value === 'argos-local') {
+      trOfflineEngine.value = 'ollama-local';
+    }
+    syncTrRows();
+  }
+}
+
+invoke('get_platform_info').then(applyPlatformInfo).catch(() => {});
+checkPendingQuickLookup();
 
 invoke('get_offline_model_status').then(renderOfflineModelStatus).catch(() => {});
 
@@ -1957,7 +2237,11 @@ invoke('has_deepl_key').then((has) => {
   if (has) trDeeplKeyInput.placeholder = 'DeepL key saved ✓';
 }).catch(() => {});
 invoke('get_translation_settings').then((s) => {
-  trOfflineEngine.value = s.offline_engine || 'argos-local';
+  let offEngine = s.offline_engine || (platformInfo.supports_argos_local ? 'argos-local' : 'ollama-local');
+  if (!platformInfo.supports_argos_local && offEngine === 'argos-local') {
+    offEngine = 'ollama-local';
+  }
+  trOfflineEngine.value = offEngine;
   trOfflineEndpoint.value = s.offline_endpoint || '';
   trOfflineModel.value = s.offline_model || '';
   trOnline.checked = Boolean(s.online_enabled);
@@ -1967,4 +2251,6 @@ invoke('get_translation_settings').then((s) => {
   syncTrRows();
 }).catch(() => {});
 renderTabs();
-q.focus();
+if (window.innerWidth > 720) {
+  q.focus();
+}

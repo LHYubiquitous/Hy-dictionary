@@ -4,7 +4,8 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node scripts/check_ui.mjs",
+    "test": "node scripts/check_ui.mjs && node scripts/test_mobile_overlays.mjs",
+    "mobile:overlay": "node scripts/apply_mobile_overlays.mjs",
     "build": "tauri build"
   },
   "keywords": [],

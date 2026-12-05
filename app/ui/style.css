@@ -605,4 +605,337 @@ button:hover, select:hover { background: var(--surface-hover); }
 .history-del:hover { background: var(--border); color: CanvasText; }
 .history-limit-ctrl { display: flex; align-items: center; gap: 6px; }
 
+.sources-mobile-list { display: none; }
+
+/* ==========================================================================
+   Touch-first Mobile & Narrow Viewport Adaptation (<= 720px / iOS & Android)
+   ========================================================================== */
+body.is-mobile {
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: contain;
+}
+
+.tab-bar {
+  padding-top: calc(6px + env(safe-area-inset-top, 0px));
+  padding-left: calc(16px + env(safe-area-inset-left, 0px));
+  padding-right: calc(16px + env(safe-area-inset-right, 0px));
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.tab-bar::-webkit-scrollbar { display: none; }
+
+.page-wrap {
+  padding-bottom: calc(56px + env(safe-area-inset-bottom, 0px));
+}
+
+@media (max-width: 720px) {
+  .tab-bar {
+    position: relative;
+    top: auto;
+    padding: calc(6px + env(safe-area-inset-top, 0px)) calc(10px + env(safe-area-inset-right, 0px)) 0 calc(10px + env(safe-area-inset-left, 0px));
+    gap: 6px;
+  }
+  .tab-item {
+    min-height: 38px;
+    padding: 8px 12px;
+    font-size: 13px;
+    max-width: 150px;
+    flex: none;
+  }
+  .tab-close {
+    min-width: 24px;
+    min-height: 24px;
+    font-size: 12px;
+  }
+  .tab-add {
+    min-width: 36px;
+    min-height: 36px;
+    font-size: 18px;
+  }
+
+  header {
+    position: sticky;
+    top: 0;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: max(10px, env(safe-area-inset-top, 0px)) calc(12px + env(safe-area-inset-right, 0px)) 10px calc(12px + env(safe-area-inset-left, 0px));
+  }
+  #q {
+    order: 1;
+    flex: 1 1 calc(100% - 86px);
+    min-height: 44px;
+    font-size: 16px; /* Prevents iOS WKWebView focus zoom */
+    padding: 10px 12px;
+    resize: none;
+  }
+  #go {
+    order: 2;
+    min-height: 44px;
+    min-width: 72px;
+    padding: 0 14px;
+    font-size: 14px;
+  }
+  #query-mode {
+    order: 3;
+    min-height: 44px;
+    flex: 1 1 auto;
+    font-size: 14px;
+  }
+  #clear {
+    order: 4;
+    min-height: 44px;
+    padding: 0 12px;
+    font-size: 14px;
+  }
+  #history-toggle,
+  #clipboard-toggle,
+  #settings-open {
+    order: 5;
+    width: 44px;
+    height: 44px;
+    font-size: 20px;
+    flex: none;
+  }
+
+  .page-wrap {
+    padding: 8px calc(12px + env(safe-area-inset-right, 0px)) calc(72px + env(safe-area-inset-bottom, 0px)) calc(12px + env(safe-area-inset-left, 0px));
+  }
+
+  .hit {
+    padding: 12px 14px;
+    border-radius: 12px;
+  }
+  .hit h2 { font-size: 18px; }
+  .sense-en { font-size: 15px; }
+  .sense-zh { font-size: 15.5px; }
+
+  /* Full-screen Bottom Sheet Selection Preview (avoids mobile OS text loupe overlap) */
+  .popover {
+    top: auto !important;
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    width: 100% !important;
+    max-height: 55vh;
+    border-radius: 18px 18px 0 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    padding: 10px calc(16px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) calc(16px + env(safe-area-inset-left, 0px));
+    box-shadow: 0 -12px 36px rgba(0, 0, 0, 0.35);
+  }
+  .popover::before {
+    content: "";
+    display: block;
+    width: 38px;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--border);
+    margin: 0 auto 10px;
+  }
+  .pop-body { max-height: 36vh; }
+  .pop-actions button { min-height: 36px; padding: 6px 12px; }
+
+  /* History Sheet */
+  .history-popover {
+    top: auto;
+    right: 0;
+    left: 0;
+    bottom: 0;
+    width: 100%;
+    max-height: 70vh;
+    border-radius: 18px 18px 0 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    padding: 14px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+  }
+  .history-row { min-height: 44px; padding: 8px 10px; }
+  .history-del { opacity: 1; width: 34px; height: 34px; font-size: 13px; }
+
+  /* Full-screen Single-Column Settings Sheet with Top Segmented Tabs */
+  .modal {
+    padding: 0;
+    align-items: stretch;
+  }
+  .modal-card.settings-shell {
+    width: 100%;
+    height: 100%;
+    max-height: 100dvh;
+    border: 0;
+    border-radius: 0;
+    flex-direction: column;
+    box-shadow: none;
+  }
+  .settings-nav {
+    width: 100%;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 10px;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .settings-nav::-webkit-scrollbar { display: none; }
+  .settings-brand,
+  .settings-nav-title { display: none; }
+  .settings-tab {
+    width: auto;
+    flex: none;
+    min-height: 40px;
+    padding: 0 13px;
+    gap: 6px;
+    white-space: nowrap;
+    font-size: 13.5px;
+    border-radius: 999px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+  }
+  .settings-tab.active {
+    border-color: var(--accent);
+  }
+  .modal-head {
+    padding: 12px 16px;
+  }
+  .icon-btn-sm {
+    width: 40px;
+    height: 40px;
+    font-size: 16px;
+  }
+  .modal-body {
+    padding: 14px 14px calc(24px + env(safe-area-inset-bottom, 0px));
+  }
+  .panel-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .panel-toolbar button,
+  .ai-add-bar select,
+  .ai-add-bar button {
+    min-height: 44px;
+  }
+  .ai-add-bar {
+    width: 100%;
+  }
+  .ai-add-bar select { flex: 1; }
+
+  /* Replace desktop dictionary table with touch-friendly mobile cards */
+  .desktop-dict-table { display: none; }
+  .sources-mobile-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .dict-m-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .dict-m-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .dict-m-order {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--muted);
+    min-width: 24px;
+  }
+  .dict-m-reorder {
+    display: inline-flex;
+    gap: 6px;
+    margin-left: auto;
+  }
+  .dict-m-btn {
+    min-width: 40px;
+    min-height: 40px;
+    padding: 0 10px;
+    font-size: 14px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .dict-m-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+  .dict-m-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    min-height: 40px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    font-size: 13px;
+  }
+  .dict-m-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+  }
+  .dict-m-actions button {
+    min-height: 40px;
+    flex: 1 1 auto;
+  }
+
+  /* Responsive Settings controls */
+  .view-picker { grid-template-columns: 1fr; }
+  .modules-grid { grid-template-columns: 1fr; }
+  .mod-toggle { min-height: 44px; }
+  .setting-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .setting-row select,
+  .setting-row button,
+  .tr-url-input {
+    width: 100% !important;
+    min-height: 42px;
+  }
+  .history-limit-ctrl {
+    flex-wrap: wrap;
+  }
+  .history-limit-ctrl button {
+    flex: 1 1 auto;
+  }
+  .ai-field {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+  .ai-card input[type="text"],
+  .ai-card input[type="url"],
+  .ai-card input[type="password"],
+  .ai-card select,
+  .ai-card button {
+    min-height: 40px;
+    max-width: none;
+  }
+  .ai-bar-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .ai-bar-right {
+    width: 100%;
+  }
+  .ai-bar-right select { flex: 1; min-height: 42px; }
+  .ai-bar-right button { min-height: 42px; }
+  .ai-chip { min-height: 36px; padding: 6px 12px; }
+}
+
 .hidden { display: none !important; }

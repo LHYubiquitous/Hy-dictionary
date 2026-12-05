@@ -2,6 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#7E1322">
 <title>Hy-dictionary</title>
 <link rel="icon" type="image/png" href="assets/logo-32.png">
 <link rel="stylesheet" href="style.css">
@@ -108,11 +110,11 @@
           <div class="panel-toolbar">
             <div class="toolbar-info">
               <div id="sources-summary" class="settings-group-title">Dictionaries (0)</div>
-              <div class="settings-hint">Drag any row to reorder.</div>
+              <div id="sources-hint" class="settings-hint">Drag any row to reorder.</div>
             </div>
             <button id="import" type="button" class="btn-primary">+ Import .mdx…</button>
           </div>
-          <div class="table-wrap">
+          <div class="table-wrap desktop-dict-table">
             <table class="dict-table">
               <thead>
                 <tr>
@@ -127,6 +129,7 @@
               <tbody id="sources"></tbody>
             </table>
           </div>
+          <div id="sources-mobile-list" class="sources-mobile-list"></div>
         </section>
 
         <!-- Tab 2: Display -->
