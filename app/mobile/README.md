@@ -42,6 +42,22 @@ cd app
 npx tauri ios build --target aarch64-sim --debug --no-sign --ci
 ```
 
+Build unsigned real-device `arm64` `.ipa` (for SideStore / AltStore / Sideloadly / TrollStore):
+
+```bash
+cd app
+npx tauri ios build --target aarch64 --no-sign --archive-only --ci
+# Then zip Payload/<App>.app into Hy-dictionary-0.1.0-ios-arm64-unsigned.ipa
+```
+
+### Installing Unsigned `.ipa` on iPhone with SideStore (Free Apple ID, \$0)
+
+1. Download `hy-dictionary-ios-arm64-unsigned-ipa` from GitHub Actions (`Mobile CI`) and unzip to obtain `Hy-dictionary-0.1.0-ios-arm64-unsigned.ipa`.
+2. On iPhone, enable **Settings → Privacy & Security → Developer Mode**.
+3. Install **SideStore** once from a Mac/PC (using AltServer + StosVPN/WireGuard pairing file per [sidestore.io](https://sidestore.io)).
+4. AirDrop or save `Hy-dictionary-0.1.0-ios-arm64-unsigned.ipa` to iPhone Files, open **SideStore → My Apps → `+`**, and select the `.ipa` to sign & install with your free Apple ID.
+5. Refresh on-device over Wi-Fi within 7 days (can be automated with an iOS Shortcut).
+
 Included native integrations:
 - **iOS Keychain (`app/src-tauri/src/secrets.rs`):** Direct FFI to Apple `Security.framework` and `CoreFoundation.framework` (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, zero subprocesses, zero iCloud sync).
 - **`Info.plist`:** Registers `hydict://` URL scheme (`hydict://lookup?q=...`), `.mdx` and `.mdd` document types, `UIFileSharingEnabled` / `LSSupportsOpeningDocumentsInPlace`, and `NSAllowsLocalNetworking` for optional LAN LLM servers.

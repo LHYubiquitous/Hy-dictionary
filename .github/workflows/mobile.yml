@@ -170,3 +170,67 @@ jobs:
           name: hy-dictionary-ios-simulator-app
           path: dist-ios-sim/*.app
           if-no-files-found: error
+
+  build-ios-unsigned-ipa:
+    name: Build iOS Unsigned IPA (arm64 device, SideStore/Sideloadly)
+    needs: check
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install pinned Rust toolchain + iOS device arm64 target
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal
+          rustup target add aarch64-apple-ios --toolchain 1.97.1
+
+      - name: Install app dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: Initialize iOS project & apply Hy-dictionary overlays
+        working-directory: app
+        env:
+          RUSTUP_TOOLCHAIN: '1.97.1'
+        run: |
+          npx tauri ios init --ci
+          node scripts/apply_mobile_overlays.mjs --ios
+          npx tauri icon ../assets/brand/logo_a2/png/logo_a2_1024.png
+
+      - name: Build unsigned release iOS arm64 archive via Tauri 2 CLI
+        working-directory: app
+        env:
+          RUSTUP_TOOLCHAIN: '1.97.1'
+        run: npx tauri ios build --target aarch64 --no-sign --archive-only --ci
+
+      - name: Package Payload into unsigned .ipa & verify arm64 Mach-O
+        run: |
+          APP_BUNDLE=$(find app/src-tauri/gen/apple/build -type d -iname '*.app' | head -n 1)
+          if [ -z "$APP_BUNDLE" ]; then
+            echo "No built .app bundle found under app/src-tauri/gen/apple/build"
+            find app/src-tauri/gen/apple/build -maxdepth 4
+            exit 1
+          fi
+          echo "Packaging app bundle: $APP_BUNDLE"
+          mkdir -p dist-ios-ipa/Payload
+          cp -R "$APP_BUNDLE" dist-ios-ipa/Payload/
+          APP_NAME=$(basename "$APP_BUNDLE")
+          BIN_NAME=$(defaults read "$(pwd)/dist-ios-ipa/Payload/$APP_NAME/Info.plist" CFBundleExecutable)
+          file "dist-ios-ipa/Payload/$APP_NAME/$BIN_NAME"
+          lipo -info "dist-ios-ipa/Payload/$APP_NAME/$BIN_NAME"
+          (cd dist-ios-ipa && zip -qry Hy-dictionary-0.1.0-ios-arm64-unsigned.ipa Payload)
+          rm -rf dist-ios-ipa/Payload
+          ls -lh dist-ios-ipa
+
+      - name: Upload unsigned iOS arm64 .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: hy-dictionary-ios-arm64-unsigned-ipa
+          path: dist-ios-ipa/*.ipa
+          if-no-files-found: error
