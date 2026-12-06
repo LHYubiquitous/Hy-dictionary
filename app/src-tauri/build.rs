@@ -40,6 +40,12 @@ fn compile_apple_vision_ocr() {
 
         let mut cmd = Command::new("xcrun");
         cmd.args(["--sdk", sdk_name, "clang", "-fobjc-arc", "-O2", "-isysroot", &sdk_path]);
+        // Clang modules embed LC_LINKER_OPTION autolink entries (-framework Vision, ImageIO, ...)
+        // in the object file. Cargo's `rustc-link-lib=framework=...` does not propagate through the
+        // static lib into the final Xcode link step, so autolink is what resolves Vision symbols on iOS.
+        let module_cache = out_dir.join("clang-module-cache");
+        cmd.arg("-fmodules").arg("-fautolink");
+        cmd.arg(format!("-fmodules-cache-path={}", module_cache.display()));
         if is_sim {
             cmd.arg("-mios-simulator-version-min=15.0");
         } else {
