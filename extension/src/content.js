@@ -49,6 +49,7 @@
     blockedSites: [],
     shortcuts: DEFAULT_SHORTCUTS,
     immersiveFabState: "visible", // "visible" | "minimized" | "hidden"
+    immersiveFabAutoShrink: false,
     immersiveFabEnabled: true,
     immersiveDisplayMode: "bilingual",
     immersiveTargetLang: "auto",
@@ -262,7 +263,7 @@
         dragged = false;
         return;
       }
-      if (publicConfig.immersiveFabState === "minimized") {
+      if (!publicConfig.immersiveFabAutoShrink && publicConfig.immersiveFabState === "minimized") {
         saveUiPrefs({ immersiveFabState: "visible" });
         return;
       }
@@ -396,11 +397,22 @@
 
     // Minimize vs Double-confirm Hide
     const actSeg = el(document, "div", "hy-seg");
-    const minBtn = el(document, "button", "hy-btn", "Shrink 收起至侧边");
+    const isShrunk =
+      Boolean(publicConfig.immersiveFabAutoShrink) || publicConfig.immersiveFabState === "minimized";
+    const minBtn = el(
+      document,
+      "button",
+      "hy-btn",
+      isShrunk ? "Expand 取消收缩" : "Shrink 收起至侧边"
+    );
     minBtn.type = "button";
     minBtn.addEventListener("click", () => {
       hideFabPanel();
-      saveUiPrefs({ immersiveFabState: "minimized" });
+      if (isShrunk) {
+        saveUiPrefs({ immersiveFabAutoShrink: false, immersiveFabState: "visible" });
+      } else {
+        saveUiPrefs({ immersiveFabAutoShrink: true, immersiveFabState: "visible" });
+      }
     });
     const hideBtn = el(document, "button", "hy-btn", "Close 隐藏");
     hideBtn.type = "button";
@@ -490,7 +502,8 @@
 
   function syncFabUi() {
     if (!fabBtn) return;
-    const isMin = publicConfig.immersiveFabState === "minimized";
+    const isMin =
+      Boolean(publicConfig.immersiveFabAutoShrink) || publicConfig.immersiveFabState === "minimized";
     fabBtn.classList.toggle("hy-fab-active", pageTrActive);
     fabBtn.classList.toggle("hy-fab-busy", pageTrActive && pageTrInflight > 0);
     fabBtn.classList.toggle("hy-fab-minimized", isMin);

@@ -52,6 +52,7 @@ export function pickPublicConfig(settings) {
     blockedSites: s.blockedSites,
     shortcuts: s.shortcuts,
     immersiveFabState: s.immersiveFabState,
+    immersiveFabAutoShrink: s.immersiveFabAutoShrink,
     immersiveFabEnabled: s.immersiveFabEnabled,
     immersiveDisplayMode: s.immersiveDisplayMode,
     immersiveTargetLang: s.immersiveTargetLang,
@@ -143,6 +144,9 @@ export function createBackgroundController({
         if (["visible", "minimized", "hidden"].includes(patch.immersiveFabState)) {
           next.immersiveFabState = patch.immersiveFabState;
           next.immersiveFabEnabled = patch.immersiveFabState !== "hidden";
+        }
+        if (typeof patch.immersiveFabAutoShrink === "boolean") {
+          next.immersiveFabAutoShrink = patch.immersiveFabAutoShrink;
         }
         if (["bilingual", "translated"].includes(patch.immersiveDisplayMode)) {
           next.immersiveDisplayMode = patch.immersiveDisplayMode;

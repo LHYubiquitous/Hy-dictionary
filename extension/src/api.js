@@ -53,6 +53,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
 
   // Immersive full-page & single-paragraph translation
   immersiveFabState: "visible", // "visible" | "minimized" | "hidden"
+  immersiveFabAutoShrink: false,
   immersiveFabEnabled: true,
   immersiveDisplayMode: "bilingual", // "bilingual" | "translated"
   immersiveTargetLang: "auto", // "auto" | "zh" | "en"
@@ -226,6 +227,10 @@ export function normalizeSettings(raw = {}) {
     },
 
     immersiveFabState: fabState,
+    immersiveFabAutoShrink:
+      src.immersiveFabAutoShrink === undefined
+        ? fabState === "minimized"
+        : Boolean(src.immersiveFabAutoShrink),
     immersiveFabEnabled: fabState !== "hidden",
     immersiveDisplayMode: ["bilingual", "translated"].includes(src.immersiveDisplayMode)
       ? src.immersiveDisplayMode
