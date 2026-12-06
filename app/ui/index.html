@@ -261,6 +261,10 @@
               </div>
               <input id="tr-offline-model" class="tr-url-input" type="text" placeholder="qwen2.5:7b">
             </div>
+            <div class="group-footer">
+              <span id="tr-offline-msg" class="settings-hint"></span>
+              <button id="tr-offline-save" type="button" class="btn-primary">Save Offline</button>
+            </div>
           </div>
 
           <div class="settings-group">
@@ -273,41 +277,30 @@
               <input id="tr-online" type="checkbox">
             </div>
             <div class="setting-row">
-              <div class="setting-label">Provider</div>
-              <select id="tr-provider" aria-label="Online provider">
+              <div class="setting-label">
+                <div>Active Provider</div>
+                <div id="tr-msg" class="settings-hint">Default provider used for sentence translation.</div>
+              </div>
+              <select id="tr-active-profile" aria-label="Active online translation provider"></select>
+            </div>
+          </div>
+
+          <div class="panel-toolbar" style="margin-top: 2px;">
+            <div class="toolbar-info">
+              <div class="settings-group-title">Online Providers</div>
+              <div id="tr-profiles-hint" class="settings-hint">Click a card to expand; drag to reorder.</div>
+            </div>
+            <div class="ai-add-bar">
+              <select id="tr-preset-select" aria-label="Translation provider preset">
                 <option value="mymemory">MyMemory (Free)</option>
                 <option value="deepl">DeepL API (Free / Pro)</option>
                 <option value="ai-profile">AI Profile (Reuse)</option>
-                <option value="custom">Custom HTTP Provider</option>
+                <option value="custom">Custom HTTP</option>
               </select>
-            </div>
-            <div id="tr-deepl-row" class="setting-row hidden">
-              <div class="setting-label">
-                <div>DeepL API Key</div>
-                <div id="tr-deepl-hint" class="settings-hint">Stored in OS credential storage; auto-detects Free (:fx) vs Pro.</div>
-              </div>
-              <div class="history-limit-ctrl">
-                <input id="tr-deepl-key" class="tr-url-input" style="width:185px;" type="password" autocomplete="off" placeholder="Enter DeepL key">
-                <button id="tr-deepl-save" type="button">Save Key</button>
-                <button id="tr-deepl-clear" type="button">Clear</button>
-              </div>
-            </div>
-            <div id="tr-ai-profile-row" class="setting-row hidden">
-              <div class="setting-label">
-                <div>AI Profile</div>
-                <div class="settings-hint">Reuses key &amp; model from AI Providers (EN ↔ ZH).</div>
-              </div>
-              <select id="tr-ai-profile" aria-label="AI profile for translation"></select>
-            </div>
-            <div id="tr-endpoint-row" class="setting-row hidden">
-              <div class="setting-label">Endpoint URL</div>
-              <input id="tr-endpoint" class="tr-url-input" type="url" placeholder="https://example.com/translate">
-            </div>
-            <div class="group-footer">
-              <span id="tr-msg" class="settings-hint"></span>
-              <button id="tr-save" type="button" class="btn-primary">Save</button>
+              <button id="tr-add-profile" type="button" class="btn-primary">+ Add Provider</button>
             </div>
           </div>
+          <div id="tr-profiles-list" class="ai-profiles-list"></div>
         </section>
 
         <!-- Tab 4: AI Providers -->

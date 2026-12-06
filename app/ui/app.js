@@ -24,12 +24,12 @@ const trOnlineHint = document.getElementById('tr-online-hint');
 const trOfflineEngine = document.getElementById('tr-offline-engine');
 const trOfflineEndpoint = document.getElementById('tr-offline-endpoint');
 const trOfflineModel = document.getElementById('tr-offline-model');
+const trOfflineMsg = document.getElementById('tr-offline-msg');
 const trOnline = document.getElementById('tr-online');
-const trProvider = document.getElementById('tr-provider');
-const trEndpoint = document.getElementById('tr-endpoint');
-const trAiProfileSelect = document.getElementById('tr-ai-profile');
-const trDeeplKeyInput = document.getElementById('tr-deepl-key');
-const trDeeplHint = document.getElementById('tr-deepl-hint');
+const trActiveSelect = document.getElementById('tr-active-profile');
+const trProfilesList = document.getElementById('tr-profiles-list');
+const trPresetSelect = document.getElementById('tr-preset-select');
+const trProfilesHint = document.getElementById('tr-profiles-hint');
 
 let platformInfo = {
   os: 'unknown',
@@ -74,8 +74,17 @@ let defaultView = localStorage.getItem('hy_default_view') || 'structured';
 let fontScalePct = Math.min(140, Math.max(85, parseInt(localStorage.getItem('hy_font_scale') || '100', 10) || 100));
 let modules = { phonetics: true, pos: true, definitions: true, examples: true, etymology: true, phrases: true };
 let aiConfig = { active_profile_id: 'gemini', profiles: [] };
+let trConfig = {
+  offline_engine: 'argos-local',
+  offline_endpoint: '',
+  offline_model: '',
+  online_enabled: false,
+  active_online_profile_id: 'mymemory',
+  online_profiles: [],
+};
 let historyState = { max_items: 100, items: [] };
 const expandedAiIds = new Set();
+const expandedTrIds = new Set();
 
 // In-app Tabs state (each tab owns its independent AI Supplement state)
 function createTab(id, title = 'New', query = '') {
@@ -306,7 +315,6 @@ if (clipEnabled && platformInfo.supports_clipboard_watch) startClipboardWatch(fa
 const settingsPaneTitle = document.getElementById('settings-pane-title');
 const sourcesCountBadge = document.getElementById('sources-count');
 const trOfflineEndpointRow = document.getElementById('tr-offline-endpoint-row');
-const trEndpointRow = document.getElementById('tr-endpoint-row');
 const trMsg = document.getElementById('tr-msg');
 const SETTINGS_TITLES = {
   dictionaries: 'Dictionaries',
@@ -589,13 +597,8 @@ function syncTrRows() {
   document.getElementById('offline-pkg-row')?.classList.toggle('hidden', !showArgos);
   trOfflineEndpointRow.classList.toggle('hidden', off === 'argos-local');
   document.getElementById('tr-offline-model-row')?.classList.toggle('hidden', off !== 'ollama-local');
-  const prov = trProvider.value;
-  document.getElementById('tr-deepl-row')?.classList.toggle('hidden', prov !== 'deepl');
-  document.getElementById('tr-ai-profile-row')?.classList.toggle('hidden', prov !== 'ai-profile');
-  trEndpointRow.classList.toggle('hidden', prov !== 'custom');
 }
 trOfflineEngine.addEventListener('change', syncTrRows);
-trProvider.addEventListener('change', syncTrRows);
 syncTrRows();
 
 // 3-Card Visual Default View Picker
@@ -943,6 +946,10 @@ function attachSmoothListDrag(container, itemEl, triggerEl, itemSelector, { onSw
   triggerEl.addEventListener('pointerdown', (ev) => {
     if (ev.button !== 0) return;
     if (ev.target.closest('input, button, select, textarea, label')) return;
+    if (platformInfo.is_mobile || ev.pointerType === 'touch') {
+      // On touchscreens, use ↑/↓ buttons for reorder so vertical scrolling stays native.
+      return;
+    }
 
     const startY = ev.clientY;
     let dragging = false;
@@ -1478,8 +1485,13 @@ function renderSentencePanel(analysis) {
   const hasSegments = Boolean(tr && tr.translation && Array.isArray(tr.segments) && tr.segments.length > 0);
   const useBilingual = hasSegments && trLayout === 'bilingual';
 
-  // Top action strip (layout switch + Copy)
-  if (tr && tr.translation) {
+  // Top action strip (layout switch + quick online provider switcher + Copy)
+  const canSwitchProvider = Boolean(
+    trConfig.online_enabled
+    && Array.isArray(trConfig.online_profiles)
+    && trConfig.online_profiles.length > 0
+  );
+  if ((tr && tr.translation) || (tr && canSwitchProvider)) {
     const bar = document.createElement('div');
     bar.className = 'tr-top-bar';
 
@@ -1505,19 +1517,67 @@ function renderSentencePanel(analysis) {
       bar.append(document.createElement('span'));
     }
 
-    const copyBtn = document.createElement('button');
-    copyBtn.type = 'button';
-    copyBtn.className = 'btn-sm';
-    copyBtn.textContent = 'Copy';
-    copyBtn.addEventListener('click', () => {
-      copyText(tr.translation).then((ok) => {
-        if (ok) {
-          copyBtn.textContent = 'Copied';
-          setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1200);
+    const actions = document.createElement('div');
+    actions.className = 'tr-top-actions';
+
+    if (canSwitchProvider) {
+      const provSel = document.createElement('select');
+      provSel.className = 'tr-provider-switch';
+      provSel.setAttribute('aria-label', 'Switch translation provider');
+      for (const p of trConfig.online_profiles) {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = p.name;
+        provSel.append(opt);
+      }
+      const curPid = (tr?.provider_id && trConfig.online_profiles.some((p) => p.id === tr.provider_id))
+        ? tr.provider_id
+        : trConfig.active_online_profile_id;
+      if (curPid) provSel.value = curPid;
+      provSel.addEventListener('change', async () => {
+        const nextId = provSel.value;
+        const targetText = (tr?.source || activeTab().query || q.value || '').trim();
+        provSel.disabled = true;
+        status.textContent = 'Translating…';
+        try {
+          applyTrConfig(await invoke('set_active_tr_profile', { id: nextId }));
+          if (targetText) {
+            const updated = await invoke('analyze_sentence', {
+              query: targetText,
+              forceSentence: true,
+              providerId: nextId,
+            });
+            if (updated?.is_sentence) {
+              activeTab().sentence = updated;
+              renderSentencePanel(updated);
+            }
+          }
+          status.textContent = '';
+        } catch (e) {
+          status.textContent = `Translation switch failed: ${e}`;
+          provSel.disabled = false;
         }
-      }).catch(() => {});
-    });
-    bar.append(copyBtn);
+      });
+      actions.append(provSel);
+    }
+
+    if (tr && tr.translation) {
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'btn-sm';
+      copyBtn.textContent = 'Copy';
+      copyBtn.addEventListener('click', () => {
+        copyText(tr.translation).then((ok) => {
+          if (ok) {
+            copyBtn.textContent = 'Copied';
+            setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1200);
+          }
+        }).catch(() => {});
+      });
+      actions.append(copyBtn);
+    }
+
+    bar.append(actions);
     sentenceBox.append(bar);
   }
 
@@ -1882,7 +1942,334 @@ document.querySelectorAll('#modules-bar input[type="checkbox"]').forEach((cb) =>
   });
 });
 
-document.getElementById('tr-save').addEventListener('click', async () => {
+// Multi-provider Online Translation Manager (mirrors AI Providers card pattern)
+const TR_PRESETS = {
+  mymemory: { name: 'MyMemory (Free)', kind: 'mymemory', endpoint: '' },
+  deepl: { name: 'DeepL API', kind: 'deepl', endpoint: '' },
+  'ai-profile': { name: 'AI Profile (Reuse)', kind: 'ai-profile', endpoint: '' },
+  custom: { name: 'Custom HTTP', kind: 'custom', endpoint: '' },
+};
+
+const TR_KIND_LABELS = {
+  mymemory: 'MyMemory',
+  deepl: 'DeepL',
+  'ai-profile': 'AI Profile',
+  custom: 'Custom HTTP',
+};
+
+function syncActiveTrDropdown() {
+  if (!trActiveSelect) return;
+  trActiveSelect.replaceChildren();
+  for (const p of (trConfig.online_profiles || [])) {
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = p.name;
+    trActiveSelect.append(opt);
+  }
+  if (trConfig.active_online_profile_id) {
+    trActiveSelect.value = trConfig.active_online_profile_id;
+  }
+}
+
+function trProfileBadgeText(p) {
+  if (p.kind === 'deepl') return p.has_api_key ? 'DeepL · Key ✓' : 'DeepL · No key';
+  if (p.kind === 'ai-profile') {
+    if (!p.ai_profile_id) return 'AI · Active';
+    const hit = (aiConfig.profiles || []).find((a) => a.id === p.ai_profile_id);
+    return hit ? `AI · ${hit.name}` : 'AI Profile';
+  }
+  if (p.kind === 'custom') return p.endpoint ? 'Custom · URL ✓' : 'Custom · No URL';
+  return TR_KIND_LABELS[p.kind] || p.kind;
+}
+
+function applyTrConfig(cfg, expandAndFocusId = null) {
+  if (!cfg) return;
+  trConfig = cfg;
+  if (platformInfo.supports_argos_local && cfg.offline_engine) {
+    trOfflineEngine.value = cfg.offline_engine;
+  }
+  trOfflineEndpoint.value = cfg.offline_endpoint || '';
+  trOfflineModel.value = cfg.offline_model || '';
+  trOnline.checked = Boolean(cfg.online_enabled);
+  syncTrRows();
+  syncActiveTrDropdown();
+  renderTrProfileCards(expandAndFocusId);
+}
+
+function renderTrProfileCards(expandAndFocusId = null) {
+  if (!trProfilesList) return;
+  syncActiveTrDropdown();
+  trProfilesList.replaceChildren();
+  if (expandAndFocusId) expandedTrIds.add(expandAndFocusId);
+
+  const list = trConfig.online_profiles || [];
+  const moveTrProfile = async (fromIdx, delta) => {
+    const toIdx = fromIdx + delta;
+    if (toIdx < 0 || toIdx >= list.length) return;
+    const ids = list.map((item) => item.id);
+    const [moved] = ids.splice(fromIdx, 1);
+    ids.splice(toIdx, 0, moved);
+    try {
+      applyTrConfig(await invoke('reorder_tr_profiles', { ids }));
+    } catch (e) { status.textContent = `Reorder error: ${e}`; }
+  };
+
+  list.forEach((p, idx) => {
+    const isExpanded = expandedTrIds.has(p.id);
+    const isActive = p.id === trConfig.active_online_profile_id;
+    const card = document.createElement('div');
+    card.className = `ai-card${isExpanded ? '' : ' collapsed'}${isActive ? ' tr-card-active' : ''}`;
+    card.dataset.pid = p.id;
+    card.dataset.dragId = p.id;
+
+    const summary = document.createElement('div');
+    summary.className = 'ai-card-summary';
+    const grip = document.createElement('span');
+    grip.className = 'drag-handle';
+    grip.textContent = '⋮⋮';
+    const chev = document.createElement('span');
+    chev.className = 'ai-chev';
+    chev.textContent = '▸';
+    const titleEl = document.createElement('span');
+    titleEl.className = 'ai-summary-title';
+    titleEl.textContent = p.name;
+    const pill = document.createElement('span');
+    pill.className = 'ai-summary-model';
+    pill.textContent = trProfileBadgeText(p);
+
+    const activeSlot = document.createElement(isActive ? 'span' : 'button');
+    if (isActive) {
+      activeSlot.className = 'tr-active-pill';
+      activeSlot.textContent = 'Active ✓';
+    } else {
+      activeSlot.type = 'button';
+      activeSlot.className = 'btn-sm';
+      activeSlot.textContent = 'Use';
+      activeSlot.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        try {
+          applyTrConfig(await invoke('set_active_tr_profile', { id: p.id }));
+        } catch (e) { trMsg.textContent = String(e); }
+      });
+    }
+
+    const reorderBtns = document.createElement('span');
+    reorderBtns.className = 'card-reorder-btns';
+    const upBtn = document.createElement('button');
+    upBtn.type = 'button';
+    upBtn.className = 'btn-sm';
+    upBtn.textContent = '↑';
+    upBtn.ariaLabel = 'Move provider up';
+    upBtn.disabled = idx === 0;
+    upBtn.addEventListener('click', (ev) => { ev.stopPropagation(); moveTrProfile(idx, -1); });
+    const downBtn = document.createElement('button');
+    downBtn.type = 'button';
+    downBtn.className = 'btn-sm';
+    downBtn.textContent = '↓';
+    downBtn.ariaLabel = 'Move provider down';
+    downBtn.disabled = idx === list.length - 1;
+    downBtn.addEventListener('click', (ev) => { ev.stopPropagation(); moveTrProfile(idx, 1); });
+    reorderBtns.append(upBtn, downBtn);
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn-sm';
+    delBtn.textContent = 'Delete';
+    delBtn.disabled = list.length <= 1;
+    delBtn.addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      try {
+        expandedTrIds.delete(p.id);
+        applyTrConfig(await invoke('delete_tr_profile', { id: p.id }));
+      } catch (e) { trMsg.textContent = String(e); }
+    });
+    summary.append(grip, chev, titleEl, pill, activeSlot, reorderBtns, delBtn);
+
+    const toggleExpand = () => {
+      const nowCollapsed = card.classList.toggle('collapsed');
+      if (nowCollapsed) expandedTrIds.delete(p.id);
+      else expandedTrIds.add(p.id);
+    };
+    summary.addEventListener('click', (ev) => {
+      if (!platformInfo.is_mobile) return;
+      if (ev.target.closest('button, select, input')) return;
+      toggleExpand();
+    });
+    attachSmoothListDrag(trProfilesList, card, summary, '.ai-card', {
+      onClick: toggleExpand,
+      onCommit: async (ids) => {
+        try {
+          applyTrConfig(await invoke('reorder_tr_profiles', { ids }));
+        } catch (e) { status.textContent = `Reorder error: ${e}`; }
+      },
+    });
+
+    const body = document.createElement('div');
+    body.className = 'ai-card-body';
+
+    const makeField = (labelText, ...ctrls) => {
+      const row = document.createElement('div');
+      row.className = 'ai-field';
+      const lbl = document.createElement('div');
+      lbl.className = 'ai-field-label';
+      lbl.textContent = labelText;
+      const ctrl = document.createElement('div');
+      ctrl.className = 'ai-field-ctrl';
+      ctrl.append(...ctrls);
+      row.append(lbl, ctrl);
+      return row;
+    };
+
+    const nameIn = document.createElement('input');
+    nameIn.type = 'text';
+    nameIn.value = p.name;
+    nameIn.placeholder = 'Provider Name';
+    nameIn.addEventListener('input', () => { titleEl.textContent = nameIn.value.trim() || p.id; });
+    const fName = makeField('Name', nameIn);
+
+    const kindSel = document.createElement('select');
+    for (const [k, label] of [
+      ['mymemory', 'MyMemory (Free)'],
+      ['deepl', 'DeepL API (Free / Pro)'],
+      ['ai-profile', 'AI Profile (Reuse)'],
+      ['custom', 'Custom HTTP'],
+    ]) {
+      const opt = document.createElement('option');
+      opt.value = k;
+      opt.textContent = label;
+      kindSel.append(opt);
+    }
+    kindSel.value = p.kind || 'mymemory';
+    const fKind = makeField('Type', kindSel);
+
+    const epIn = document.createElement('input');
+    epIn.type = 'url';
+    epIn.value = p.endpoint || '';
+    epIn.placeholder = 'https://example.com/translate';
+    const fEp = makeField('Endpoint', epIn);
+
+    const aiSel = document.createElement('select');
+    const autoOpt = document.createElement('option');
+    autoOpt.value = '';
+    autoOpt.textContent = 'Use active AI profile';
+    aiSel.append(autoOpt);
+    for (const ap of (aiConfig.profiles || [])) {
+      const opt = document.createElement('option');
+      opt.value = ap.id;
+      opt.textContent = ap.model ? `${ap.name} · ${ap.model}` : ap.name;
+      aiSel.append(opt);
+    }
+    aiSel.value = p.ai_profile_id || '';
+    const fAi = makeField('AI Profile', aiSel);
+
+    const keyIn = document.createElement('input');
+    keyIn.type = 'password';
+    keyIn.autocomplete = 'off';
+    const updateKeyPlaceholder = (hasKey, kind) => {
+      if (hasKey) keyIn.placeholder = 'Key saved ✓ (enter new to replace)';
+      else if (kind === 'deepl') keyIn.placeholder = 'Enter DeepL key (:fx auto-detects Free)';
+      else keyIn.placeholder = 'Optional API key';
+    };
+    updateKeyPlaceholder(p.has_api_key, kindSel.value);
+    const keySave = document.createElement('button');
+    keySave.type = 'button';
+    keySave.textContent = 'Save Key';
+    const keyClear = document.createElement('button');
+    keyClear.type = 'button';
+    keyClear.textContent = 'Clear';
+    const fKey = makeField('API Key', keyIn, keySave, keyClear);
+
+    const keyHint = document.createElement('div');
+    keyHint.className = 'settings-hint';
+    keyHint.textContent = `Stored in ${platformInfo.secret_storage || 'OS credential storage'}; DeepL auto-detects Free (:fx) vs Pro.`;
+
+    const syncCardFields = () => {
+      const k = kindSel.value;
+      fEp.classList.toggle('hidden', k !== 'custom');
+      fAi.classList.toggle('hidden', k !== 'ai-profile');
+      const needsKey = k === 'deepl' || k === 'custom';
+      fKey.classList.toggle('hidden', !needsKey);
+      keyHint.classList.toggle('hidden', k !== 'deepl');
+      updateKeyPlaceholder(p.has_api_key, k);
+    };
+    kindSel.addEventListener('change', syncCardFields);
+    syncCardFields();
+
+    const footRow = document.createElement('div');
+    footRow.className = 'ai-card-foot';
+    const msg = document.createElement('span');
+    msg.className = 'settings-hint';
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'btn-primary';
+    saveBtn.textContent = 'Save';
+    footRow.append(msg, saveBtn);
+
+    const persistTrProfile = async () => {
+      const updated = {
+        id: p.id,
+        name: nameIn.value.trim() || p.id,
+        kind: kindSel.value,
+        endpoint: epIn.value.trim(),
+        ai_profile_id: aiSel.value || '',
+      };
+      const next = await invoke('save_tr_profile', { profile: updated });
+      trConfig = next;
+      titleEl.textContent = updated.name;
+      const savedView = (next.online_profiles || []).find((x) => x.id === p.id);
+      if (savedView) {
+        p.has_api_key = savedView.has_api_key;
+        pill.textContent = trProfileBadgeText(savedView);
+      }
+      syncActiveTrDropdown();
+      return next;
+    };
+
+    keySave.addEventListener('click', async () => {
+      const k = keyIn.value.trim();
+      if (!k) { msg.textContent = 'Enter a key first.'; return; }
+      try {
+        const next = await invoke('save_tr_profile_key', { profileId: p.id, apiKey: k });
+        trConfig = next;
+        p.has_api_key = true;
+        keyIn.value = '';
+        updateKeyPlaceholder(true, kindSel.value);
+        pill.textContent = trProfileBadgeText({ ...p, kind: kindSel.value, has_api_key: true });
+        msg.textContent = `Key saved in ${platformInfo.secret_storage} ✓`;
+      } catch (e) { msg.textContent = String(e); }
+    });
+
+    keyClear.addEventListener('click', async () => {
+      try {
+        const next = await invoke('clear_tr_profile_key', { profileId: p.id });
+        trConfig = next;
+        p.has_api_key = false;
+        keyIn.value = '';
+        updateKeyPlaceholder(false, kindSel.value);
+        pill.textContent = trProfileBadgeText({ ...p, kind: kindSel.value, has_api_key: false });
+        msg.textContent = 'Key cleared.';
+      } catch (e) { msg.textContent = String(e); }
+    });
+
+    saveBtn.addEventListener('click', async () => {
+      try {
+        await persistTrProfile();
+        msg.textContent = 'Saved ✓';
+        setTimeout(() => { msg.textContent = ''; }, 1600);
+      } catch (e) { msg.textContent = String(e); }
+    });
+
+    body.append(fName, fKind, fEp, fAi, fKey, keyHint, footRow);
+    card.append(summary, body);
+    trProfilesList.append(card);
+    if (expandAndFocusId === p.id) {
+      card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      if (!platformInfo.is_mobile) nameIn.focus();
+    }
+  });
+}
+
+async function saveGeneralTranslationSettings(msgEl) {
   try {
     const saved = await invoke('set_translation_settings', {
       settings: {
@@ -1890,42 +2277,48 @@ document.getElementById('tr-save').addEventListener('click', async () => {
         offline_endpoint: trOfflineEndpoint.value.trim(),
         offline_model: trOfflineModel.value.trim(),
         online_enabled: trOnline.checked,
-        online_provider: trProvider.value,
-        online_endpoint: trEndpoint.value.trim(),
-        online_ai_profile_id: trAiProfileSelect.value || '',
+        active_online_profile_id: trConfig.active_online_profile_id || '',
+        online_profiles: [],
       },
     });
-    trOfflineEngine.value = saved.offline_engine || 'argos-local';
-    trOfflineEndpoint.value = saved.offline_endpoint || '';
-    trOfflineModel.value = saved.offline_model || '';
-    trOnline.checked = saved.online_enabled;
-    trProvider.value = saved.online_provider || 'mymemory';
-    trEndpoint.value = saved.online_endpoint;
-    trAiProfileSelect.value = saved.online_ai_profile_id || '';
-    syncTrRows();
-    trMsg.textContent = 'Saved ✓';
-    setTimeout(() => { trMsg.textContent = ''; }, 1800);
+    applyTrConfig(saved);
+    if (msgEl) {
+      msgEl.textContent = 'Saved ✓';
+      setTimeout(() => {
+        if (msgEl === trMsg) msgEl.textContent = 'Default provider used for sentence translation.';
+        else msgEl.textContent = '';
+      }, 1500);
+    }
+  } catch (e) {
+    if (msgEl) msgEl.textContent = `Error: ${e}`;
+  }
+}
+
+document.getElementById('tr-offline-save').addEventListener('click', () => saveGeneralTranslationSettings(trOfflineMsg));
+trOnline.addEventListener('change', () => saveGeneralTranslationSettings(trMsg));
+trActiveSelect.addEventListener('change', async () => {
+  try {
+    applyTrConfig(await invoke('set_active_tr_profile', { id: trActiveSelect.value }));
+    trMsg.textContent = 'Active provider updated ✓';
+    setTimeout(() => { trMsg.textContent = 'Default provider used for sentence translation.'; }, 1500);
   } catch (e) { trMsg.textContent = `Error: ${e}`; }
 });
 
-document.getElementById('tr-deepl-save').addEventListener('click', async () => {
-  const k = trDeeplKeyInput.value.trim();
-  if (!k) { trMsg.textContent = 'Enter a DeepL API key first.'; return; }
+document.getElementById('tr-add-profile').addEventListener('click', async () => {
+  const presetKey = trPresetSelect.value;
+  const preset = TR_PRESETS[presetKey] || TR_PRESETS.mymemory;
+  const id = `${presetKey}_${Date.now()}`;
+  const count = (trConfig.online_profiles || []).filter((p) => p.kind === preset.kind).length;
+  const newProfile = {
+    id,
+    name: count > 0 ? `${preset.name} #${count + 1}` : preset.name,
+    kind: preset.kind,
+    endpoint: preset.endpoint,
+    ai_profile_id: '',
+  };
   try {
-    await invoke('save_deepl_key', { apiKey: k });
-    trDeeplKeyInput.value = '';
-    trDeeplKeyInput.placeholder = 'DeepL key saved ✓';
-    trMsg.textContent = `DeepL key saved in ${platformInfo.secret_storage} ✓`;
-  } catch (e) { trMsg.textContent = String(e); }
-});
-
-document.getElementById('tr-deepl-clear').addEventListener('click', async () => {
-  try {
-    await invoke('clear_deepl_key');
-    trDeeplKeyInput.value = '';
-    trDeeplKeyInput.placeholder = 'Enter DeepL key';
-    trMsg.textContent = 'DeepL key cleared.';
-  } catch (e) { trMsg.textContent = String(e); }
+    applyTrConfig(await invoke('save_tr_profile', { profile: newProfile }), id);
+  } catch (e) { trMsg.textContent = `Add failed: ${e}`; }
 });
 
 // Clean Card-Based AI Profiles Editor (Items #12, #13, #14)
@@ -1939,41 +2332,43 @@ const PRESETS = {
 };
 
 function syncActiveProfileDropdown() {
-  const prevTrAi = trAiProfileSelect.value;
   aiActiveSelect.replaceChildren();
-  trAiProfileSelect.replaceChildren();
-  const autoOpt = document.createElement('option');
-  autoOpt.value = '';
-  autoOpt.textContent = 'Use active AI profile';
-  trAiProfileSelect.append(autoOpt);
   for (const p of aiConfig.profiles) {
     const label = p.model ? `${p.name} · ${p.model}` : p.name;
     const opt = document.createElement('option');
     opt.value = p.id;
     opt.textContent = label;
     aiActiveSelect.append(opt);
-    const opt2 = document.createElement('option');
-    opt2.value = p.id;
-    opt2.textContent = label;
-    trAiProfileSelect.append(opt2);
   }
   aiActiveSelect.value = aiConfig.active_profile_id;
-  if (prevTrAi) trAiProfileSelect.value = prevTrAi;
 }
 
 function renderAiProfileCards(expandAndFocusId = null) {
   syncActiveProfileDropdown();
+  if (trConfig.online_profiles?.length) renderTrProfileCards();
   aiProfilesList.replaceChildren();
   if (expandAndFocusId) expandedAiIds.add(expandAndFocusId);
 
-  for (const p of aiConfig.profiles) {
+  const moveAiProfile = async (fromIdx, delta) => {
+    const toIdx = fromIdx + delta;
+    if (toIdx < 0 || toIdx >= aiConfig.profiles.length) return;
+    const ids = aiConfig.profiles.map((item) => item.id);
+    const [moved] = ids.splice(fromIdx, 1);
+    ids.splice(toIdx, 0, moved);
+    try {
+      aiConfig = await invoke('reorder_ai_profiles', { ids });
+      renderAiProfileCards();
+    } catch (e) { status.textContent = `Reorder error: ${e}`; }
+  };
+
+  aiConfig.profiles.forEach((p, idx) => {
     const isExpanded = expandedAiIds.has(p.id);
     const card = document.createElement('div');
     card.className = `ai-card${isExpanded ? '' : ' collapsed'}`;
     card.dataset.pid = p.id;
     card.dataset.dragId = p.id;
 
-    // Collapsed/Expanded Summary Header (draggable + click to toggle)
+    // Collapsed/Expanded Summary Header (draggable on desktop + ↑/↓ on mobile + click to toggle)
     const summary = document.createElement('div');
     summary.className = 'ai-card-summary';
     const grip = document.createElement('span');
@@ -1988,6 +2383,23 @@ function renderAiProfileCards(expandAndFocusId = null) {
     const modelPill = document.createElement('span');
     modelPill.className = 'ai-summary-model';
     modelPill.textContent = p.model || 'No model';
+    const reorderBtns = document.createElement('span');
+    reorderBtns.className = 'card-reorder-btns';
+    const upBtn = document.createElement('button');
+    upBtn.type = 'button';
+    upBtn.className = 'btn-sm';
+    upBtn.textContent = '↑';
+    upBtn.ariaLabel = 'Move AI provider up';
+    upBtn.disabled = idx === 0;
+    upBtn.addEventListener('click', (ev) => { ev.stopPropagation(); moveAiProfile(idx, -1); });
+    const downBtn = document.createElement('button');
+    downBtn.type = 'button';
+    downBtn.className = 'btn-sm';
+    downBtn.textContent = '↓';
+    downBtn.ariaLabel = 'Move AI provider down';
+    downBtn.disabled = idx === aiConfig.profiles.length - 1;
+    downBtn.addEventListener('click', (ev) => { ev.stopPropagation(); moveAiProfile(idx, 1); });
+    reorderBtns.append(upBtn, downBtn);
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
     delBtn.className = 'btn-sm';
@@ -2000,14 +2412,20 @@ function renderAiProfileCards(expandAndFocusId = null) {
         renderAiProfileCards();
       } catch (e) { msg.textContent = String(e); }
     });
-    summary.append(grip, chev, titleEl, modelPill, delBtn);
+    summary.append(grip, chev, titleEl, modelPill, reorderBtns, delBtn);
 
+    const toggleExpand = () => {
+      const nowCollapsed = card.classList.toggle('collapsed');
+      if (nowCollapsed) expandedAiIds.delete(p.id);
+      else expandedAiIds.add(p.id);
+    };
+    summary.addEventListener('click', (ev) => {
+      if (!platformInfo.is_mobile) return;
+      if (ev.target.closest('button, select, input')) return;
+      toggleExpand();
+    });
     attachSmoothListDrag(aiProfilesList, card, summary, '.ai-card', {
-      onClick: () => {
-        const nowCollapsed = card.classList.toggle('collapsed');
-        if (nowCollapsed) expandedAiIds.delete(p.id);
-        else expandedAiIds.add(p.id);
-      },
+      onClick: toggleExpand,
       onCommit: async (ids) => {
         try {
           aiConfig = await invoke('reorder_ai_profiles', { ids });
@@ -2170,9 +2588,9 @@ function renderAiProfileCards(expandAndFocusId = null) {
     aiProfilesList.append(card);
     if (expandAndFocusId === p.id) {
       card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      nameIn.focus();
+      if (!platformInfo.is_mobile) nameIn.focus();
     }
-  }
+  });
 }
 
 document.getElementById('ai-add-profile').addEventListener('click', async () => {
@@ -2343,9 +2761,6 @@ function applyPlatformInfo(info) {
     secret_storage: info.secret_storage || 'OS credential storage',
   };
   document.body.classList.toggle('is-mobile', platformInfo.is_mobile);
-  if (trDeeplHint && platformInfo.secret_storage) {
-    trDeeplHint.textContent = `Stored in ${platformInfo.secret_storage}; auto-detects Free (:fx) vs Pro.`;
-  }
   if (!platformInfo.supports_clipboard_watch) {
     stopClipboardWatch();
     if (clipEnabled) pollClipboardOnce();
@@ -2354,12 +2769,15 @@ function applyPlatformInfo(info) {
   if (sourcesHint && platformInfo.is_mobile) {
     sourcesHint.textContent = 'Imported files are copied into app storage. Use ↑ / ↓ to reorder.';
   }
+  if (trProfilesHint && platformInfo.is_mobile) {
+    trProfilesHint.textContent = 'Tap a card to expand; use ↑ / ↓ to reorder.';
+  }
   if (platformInfo.is_mobile) {
     if (document.activeElement === q) q.blur();
     // Hide desktop Offline Engine / Local LLM settings on mobile; keep clean online providers.
     if (trOfflineGroup) trOfflineGroup.classList.add('hidden');
     if (trOnlineTitle) trOnlineTitle.textContent = 'Sentence Translation';
-    if (trOnlineHint) trOnlineHint.textContent = 'Opt-in online translation for sentences and multi-word phrases.';
+    if (trOnlineHint) trOnlineHint.textContent = 'Enabled by default on mobile for sentences and multi-word phrases.';
     const argosOpt = trOfflineEngine.querySelector('option[value="argos-local"]');
     if (argosOpt) argosOpt.remove();
     // Remove desktop-only localhost AI presets on mobile (Custom still supports any URL).
@@ -2369,6 +2787,7 @@ function applyPlatformInfo(info) {
     }
     syncTrRows();
   }
+  if (trConfig.online_profiles?.length) renderTrProfileCards();
 }
 
 invoke('get_platform_info').then(applyPlatformInfo).catch(() => {});
@@ -2386,21 +2805,7 @@ invoke('get_module_visibility').then((m) => {
 }).catch(() => {});
 invoke('get_ai_config').then((cfg) => { aiConfig = cfg; renderAiProfileCards(); }).catch(() => {});
 invoke('get_history').then((h) => { historyState = h; renderHistory(); }).catch(() => {});
-invoke('has_deepl_key').then((has) => {
-  if (has) trDeeplKeyInput.placeholder = 'DeepL key saved ✓';
-}).catch(() => {});
-invoke('get_translation_settings').then((s) => {
-  if (platformInfo.supports_argos_local) {
-    trOfflineEngine.value = s.offline_engine || 'argos-local';
-  }
-  trOfflineEndpoint.value = s.offline_endpoint || '';
-  trOfflineModel.value = s.offline_model || '';
-  trOnline.checked = Boolean(s.online_enabled);
-  trProvider.value = s.online_provider || 'mymemory';
-  trEndpoint.value = s.online_endpoint || '';
-  trAiProfileSelect.value = s.online_ai_profile_id || '';
-  syncTrRows();
-}).catch(() => {});
+invoke('get_translation_settings').then((s) => applyTrConfig(s)).catch(() => {});
 renderTabs();
 if (!platformInfo.is_mobile && window.innerWidth > 720) {
   q.focus();

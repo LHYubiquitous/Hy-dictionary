@@ -156,6 +156,12 @@ button:hover, select:hover { background: var(--surface-hover); }
 .tok-active { outline: 2px solid var(--accent); }
 
 .sentence-tr { padding-top: 8px; border-top: 1px solid var(--border); }
+.tr-top-actions {
+  display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap;
+}
+.tr-provider-switch {
+  height: 28px; padding: 2px 8px; font-size: 12px; max-width: 190px;
+}
 .tr-text {
   font-size: calc(15px * var(--content-scale, 1)); line-height: 1.6; font-weight: 500;
   white-space: pre-wrap; color: var(--zh-color);
@@ -520,6 +526,35 @@ button:hover, select:hover { background: var(--surface-hover); }
 .ai-card {
   border: 1px solid var(--border); border-radius: 10px;
   background: var(--surface); position: relative;
+}
+.ai-card.tr-card-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.tr-active-pill {
+  font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent);
+  white-space: nowrap;
+}
+.card-reorder-btns {
+  display: none;
+  align-items: center;
+  gap: 4px;
+}
+body.is-mobile .card-reorder-btns {
+  display: inline-flex;
+}
+body.is-mobile .ai-card-summary .drag-handle {
+  display: none;
+}
+body.is-mobile .ai-card-summary {
+  flex-wrap: wrap;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+body.is-mobile .tr-provider-switch {
+  height: 36px;
+  max-width: 170px;
 }
 .ai-card.dragging {
   z-index: 10; background: var(--bg);
@@ -1080,6 +1115,13 @@ body.is-mobile .sources-mobile-list {
   .ai-card button {
     min-height: 40px;
     max-width: none;
+  }
+  .ai-card-body select {
+    width: 100%;
+  }
+  .card-reorder-btns button {
+    min-width: 36px;
+    padding: 0 8px;
   }
   .ai-bar-head {
     flex-direction: column;

@@ -22,7 +22,10 @@ mod secrets;
 mod translate;
 use ai::{AiConfig, AiConfigView, AiProfile, AiSupplementResponse};
 use history::HistoryStore;
-use translate::{OfflineModelStatus, TranslationResult, TranslationSettings};
+use translate::{
+    OfflineModelStatus, OnlineTranslationProfile, TranslationResult, TranslationSettings,
+    TranslationSettingsView,
+};
 
 struct Inner {
     catalog: Catalog,
@@ -403,29 +406,149 @@ fn set_module_visibility(
     Ok(inner.catalog.modules.clone())
 }
 
+fn persist_translation_settings(inner: &mut Inner) -> Result<(), String> {
+    inner.translation.normalize();
+    let text = serde_json::to_string_pretty(&inner.translation).map_err(|e| e.to_string())?;
+    platform::atomic_write(&inner.settings_path, text.as_bytes())
+}
+
 #[tauri::command]
-fn get_translation_settings(state: tauri::State<AppState>) -> Result<TranslationSettings, String> {
+fn get_translation_settings(
+    state: tauri::State<AppState>,
+) -> Result<TranslationSettingsView, String> {
     let inner = lock(&state)?;
-    Ok(inner.translation.clone())
+    Ok(inner.translation.to_view())
 }
 
 #[tauri::command]
 fn set_translation_settings(
-    settings: TranslationSettings,
+    mut settings: TranslationSettings,
     state: tauri::State<AppState>,
-) -> Result<TranslationSettings, String> {
+) -> Result<TranslationSettingsView, String> {
     let mut inner = lock(&state)?;
-    let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
-    platform::atomic_write(&inner.settings_path, text.as_bytes())?;
+    if settings.online_profiles.is_empty() && !inner.translation.online_profiles.is_empty() {
+        settings.online_profiles = inner.translation.online_profiles.clone();
+        if settings.active_online_profile_id.trim().is_empty() {
+            settings.active_online_profile_id = inner.translation.active_online_profile_id.clone();
+        }
+    }
     inner.translation = settings;
+    persist_translation_settings(&mut inner)?;
     inner.tr_cache.clear();
-    Ok(inner.translation.clone())
+    Ok(inner.translation.to_view())
+}
+
+#[tauri::command]
+fn save_tr_profile(
+    profile: OnlineTranslationProfile,
+    state: tauri::State<AppState>,
+) -> Result<TranslationSettingsView, String> {
+    let mut inner = lock(&state)?;
+    if let Some(existing) = inner
+        .translation
+        .online_profiles
+        .iter_mut()
+        .find(|p| p.id == profile.id)
+    {
+        *existing = profile;
+    } else {
+        inner.translation.online_profiles.insert(0, profile);
+    }
+    persist_translation_settings(&mut inner)?;
+    inner.tr_cache.clear();
+    Ok(inner.translation.to_view())
+}
+
+#[tauri::command]
+fn reorder_tr_profiles(
+    ids: Vec<String>,
+    state: tauri::State<AppState>,
+) -> Result<TranslationSettingsView, String> {
+    let mut inner = lock(&state)?;
+    let mut ordered = Vec::with_capacity(inner.translation.online_profiles.len());
+    for id in &ids {
+        if let Some(pos) = inner
+            .translation
+            .online_profiles
+            .iter()
+            .position(|p| &p.id == id)
+        {
+            ordered.push(inner.translation.online_profiles.remove(pos));
+        }
+    }
+    ordered.extend(inner.translation.online_profiles.drain(..));
+    inner.translation.online_profiles = ordered;
+    persist_translation_settings(&mut inner)?;
+    Ok(inner.translation.to_view())
+}
+
+#[tauri::command]
+fn delete_tr_profile(
+    id: String,
+    state: tauri::State<AppState>,
+) -> Result<TranslationSettingsView, String> {
+    let mut inner = lock(&state)?;
+    if inner.translation.online_profiles.len() <= 1 {
+        return Err("At least one online translation provider must remain.".to_owned());
+    }
+    inner.translation.online_profiles.retain(|p| p.id != id);
+    let _ = translate::clear_profile_key(&id);
+    if inner.translation.active_online_profile_id == id {
+        inner.translation.active_online_profile_id =
+            inner.translation.online_profiles[0].id.clone();
+    }
+    persist_translation_settings(&mut inner)?;
+    inner.tr_cache.clear();
+    Ok(inner.translation.to_view())
+}
+
+#[tauri::command]
+fn set_active_tr_profile(
+    id: String,
+    state: tauri::State<AppState>,
+) -> Result<TranslationSettingsView, String> {
+    let mut inner = lock(&state)?;
+    if !inner
+        .translation
+        .online_profiles
+        .iter()
+        .any(|p| p.id == id)
+    {
+        return Err(format!("Unknown translation provider: {id}"));
+    }
+    inner.translation.active_online_profile_id = id;
+    persist_translation_settings(&mut inner)?;
+    Ok(inner.translation.to_view())
+}
+
+#[tauri::command]
+fn save_tr_profile_key(
+    profile_id: String,
+    api_key: String,
+    state: tauri::State<AppState>,
+) -> Result<TranslationSettingsView, String> {
+    translate::save_profile_key(&profile_id, &api_key)?;
+    let mut inner = lock(&state)?;
+    inner.tr_cache.clear();
+    Ok(inner.translation.to_view())
+}
+
+#[tauri::command]
+fn clear_tr_profile_key(
+    profile_id: String,
+    state: tauri::State<AppState>,
+) -> Result<TranslationSettingsView, String> {
+    translate::clear_profile_key(&profile_id)?;
+    let mut inner = lock(&state)?;
+    inner.tr_cache.clear();
+    Ok(inner.translation.to_view())
 }
 
 #[tauri::command]
 async fn analyze_sentence(
     query: String,
     force_sentence: Option<bool>,
+    provider_id: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<SentenceAnalysis, String> {
     let is_sent = force_sentence.unwrap_or_else(|| sentence::is_sentence_query(&query));
@@ -436,27 +559,29 @@ async fn analyze_sentence(
             translation: None,
         });
     }
-    let (tokens, translation_settings, app_data_dir, ai_profile, cached) = {
+    let clean_pid = provider_id
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let (tokens, translation_settings, app_data_dir, ai_profiles, active_ai_id, cache_key, cached) = {
         let inner = lock(&state)?;
         let tokens = sentence::tokenize_sentence(&query, |_| false);
-        let cached = inner.tr_cache.get(query.trim()).cloned();
-        let pid = if inner.translation.online_ai_profile_id.trim().is_empty() {
-            inner.ai.active_profile_id.as_str()
-        } else {
-            inner.translation.online_ai_profile_id.trim()
-        };
-        let ai_profile = inner
-            .ai
-            .profiles
-            .iter()
-            .find(|p| p.id == pid)
-            .or_else(|| inner.ai.profiles.first())
-            .cloned();
+        let eff_pid = clean_pid
+            .as_deref()
+            .unwrap_or(&inner.translation.active_online_profile_id);
+        let cache_key = format!(
+            "{}|{}|{}",
+            inner.translation.offline_engine,
+            eff_pid,
+            query.trim()
+        );
+        let cached = inner.tr_cache.get(&cache_key).cloned();
         (
             tokens,
             inner.translation.clone(),
             inner.app_data_dir.clone(),
-            ai_profile,
+            inner.ai.profiles.clone(),
+            inner.ai.active_profile_id.clone(),
+            cache_key,
             cached,
         )
     };
@@ -464,19 +589,22 @@ async fn analyze_sentence(
         hit
     } else {
         let q_clone = query.clone();
+        let pid_clone = clean_pid.clone();
         let res = tauri::async_runtime::spawn_blocking(move || {
-            translate::translate_sentence_with_ai(
+            translate::translate_sentence_with_profiles(
                 &q_clone,
                 &translation_settings,
                 &app_data_dir,
-                ai_profile.as_ref(),
+                &ai_profiles,
+                &active_ai_id,
+                pid_clone.as_deref(),
             )
         })
         .await
         .map_err(|e| format!("translation task failed: {e}"))?;
         if res.status == "translated" {
             if let Ok(mut inner) = lock(&state) {
-                inner.tr_cache.insert(query.trim().to_owned(), res.clone());
+                inner.tr_cache.insert(cache_key, res.clone());
             }
         }
         res
@@ -827,10 +955,12 @@ fn search(query: String, state: tauri::State<AppState>) -> Result<SearchResponse
 }
 
 fn load_translation_settings(path: &std::path::Path) -> TranslationSettings {
-    std::fs::read_to_string(path)
+    let mut settings: TranslationSettings = std::fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    settings.normalize();
+    settings
 }
 
 fn build_state(app_data_dir: PathBuf) -> AppState {
@@ -943,6 +1073,12 @@ pub fn run() {
             set_module_visibility,
             get_translation_settings,
             set_translation_settings,
+            save_tr_profile,
+            reorder_tr_profiles,
+            delete_tr_profile,
+            set_active_tr_profile,
+            save_tr_profile_key,
+            clear_tr_profile_key,
             get_offline_model_status,
             install_offline_model,
             remove_offline_model,
