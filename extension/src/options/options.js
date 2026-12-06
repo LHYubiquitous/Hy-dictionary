@@ -39,6 +39,7 @@
   const blockedSites = document.getElementById("blocked-sites");
 
   const immersiveFabState = document.getElementById("immersive-fab-state");
+  const immersiveFabAutoShrink = document.getElementById("immersive-fab-autoshrink");
   const immersiveDisplay = document.getElementById("immersive-display");
   const immersiveTarget = document.getElementById("immersive-target");
 
@@ -76,6 +77,7 @@
     blockedSites: [],
     shortcuts: structuredClone(DEFAULT_SHORTCUTS),
     immersiveFabState: "visible",
+    immersiveFabAutoShrink: false,
     immersiveDisplayMode: "bilingual",
     immersiveTargetLang: "auto",
     selectionTranslateDisplay: "inline",
@@ -465,7 +467,8 @@
     selectionTrDisplay.value = s.selectionTranslateDisplay || "inline";
     popoverMaxHits.value = String(s.popoverMaxHits ?? 1);
     blockedSites.value = Array.isArray(s.blockedSites) ? s.blockedSites.join("\n") : "";
-    immersiveFabState.value = s.immersiveFabState || "visible";
+    immersiveFabState.value = s.immersiveFabState === "hidden" ? "hidden" : "visible";
+    immersiveFabAutoShrink.checked = Boolean(s.immersiveFabAutoShrink);
     immersiveDisplay.value = s.immersiveDisplayMode || "bilingual";
     immersiveTarget.value = s.immersiveTargetLang || "auto";
   }
@@ -495,6 +498,7 @@
       popoverMaxHits: Number(popoverMaxHits.value ?? 1),
       blockedSites: sites,
       immersiveFabState: fabState,
+      immersiveFabAutoShrink: immersiveFabAutoShrink.checked,
       immersiveFabEnabled: fabState !== "hidden",
       immersiveDisplayMode: immersiveDisplay.value || "bilingual",
       immersiveTargetLang: immersiveTarget.value || "auto",
@@ -542,6 +546,7 @@
     selectionTrDisplay,
     popoverMaxHits,
     immersiveFabState,
+    immersiveFabAutoShrink,
     immersiveDisplay,
     immersiveTarget,
   ]) {

@@ -14,6 +14,7 @@ import {
   hybridLookup,
   hybridTranslate,
   hybridTranslateBatch,
+  hybridTranslatePhoto,
   normalizeSettings,
   openInDesktop,
   testBridgeConnection,
@@ -52,6 +53,7 @@ export function pickPublicConfig(settings) {
     blockedSites: s.blockedSites,
     shortcuts: s.shortcuts,
     immersiveFabState: s.immersiveFabState,
+    immersiveFabAutoShrink: s.immersiveFabAutoShrink,
     immersiveFabEnabled: s.immersiveFabEnabled,
     immersiveDisplayMode: s.immersiveDisplayMode,
     immersiveTargetLang: s.immersiveTargetLang,
@@ -144,6 +146,9 @@ export function createBackgroundController({
           next.immersiveFabState = patch.immersiveFabState;
           next.immersiveFabEnabled = patch.immersiveFabState !== "hidden";
         }
+        if (typeof patch.immersiveFabAutoShrink === "boolean") {
+          next.immersiveFabAutoShrink = patch.immersiveFabAutoShrink;
+        }
         if (["bilingual", "translated"].includes(patch.immersiveDisplayMode)) {
           next.immersiveDisplayMode = patch.immersiveDisplayMode;
         }
@@ -224,6 +229,22 @@ export function createBackgroundController({
             query: message.query,
             tasks: message.tasks,
             context: message.context,
+            profileId: message.profileId ?? null,
+            explicitUserAction: message.explicitUserAction === true,
+          },
+          settings,
+          { fetchImpl }
+        );
+        return { ok: true, result };
+      }
+
+      case "HY_TRANSLATE_PHOTO": {
+        const settings = await getSettings();
+        const result = await hybridTranslatePhoto(
+          {
+            imageDataUrl: message.imageDataUrl,
+            targetLang: message.targetLang || "auto",
+            engine: message.engine || "auto",
             profileId: message.profileId ?? null,
             explicitUserAction: message.explicitUserAction === true,
           },

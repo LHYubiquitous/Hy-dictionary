@@ -30,6 +30,16 @@
   const queryInput = document.getElementById("query-input");
   const searchBtn = document.getElementById("search-btn");
   const clearBtn = document.getElementById("clear-btn");
+  const photoFileInput = document.getElementById("photo-file-input");
+  const photoPickBtn = document.getElementById("photo-pick-btn");
+  const photoPanel = document.getElementById("photo-panel");
+  const photoPreview = document.getElementById("photo-preview");
+  const photoMeta = document.getElementById("photo-meta");
+  const photoClearBtn = document.getElementById("photo-clear-btn");
+  const photoTargetLang = document.getElementById("photo-target-lang");
+  const photoEngine = document.getElementById("photo-engine");
+  const photoTranslateBtn = document.getElementById("photo-translate-btn");
+  const photoResult = document.getElementById("photo-result");
   const historyStrip = document.getElementById("history-strip");
   const statusLine = document.getElementById("status-line");
   const resultsEl = document.getElementById("results");
@@ -41,6 +51,10 @@
   let currentQuery = "";
   let lookupSeq = 0;
   let aiSeq = 0;
+  let photoSeq = 0;
+  let pendingPhotoDataUrl = "";
+  let lastPhotoResponse = null;
+  let photoViewMode = "bilingual"; // "bilingual" | "source" | "translation"
   let isComposing = false;
   let recentQueries = [];
 
@@ -183,12 +197,219 @@
     }
   }
 
+  function clearPhoto() {
+    photoSeq += 1;
+    pendingPhotoDataUrl = "";
+    lastPhotoResponse = null;
+    photoPreview.removeAttribute("src");
+    photoMeta.textContent = "";
+    photoResult.replaceChildren();
+    photoResult.classList.add("hy-hidden");
+    photoPanel.classList.add("hy-hidden");
+    photoTranslateBtn.disabled = false;
+    photoTranslateBtn.textContent = "Translate 翻译图片";
+    if (photoFileInput) photoFileInput.value = "";
+  }
+
+  function formatBytes(n) {
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  async function compressImageBlob(blob) {
+    const rawDataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("Failed to read image"));
+      reader.readAsDataURL(blob);
+    });
+
+    const img = await new Promise((resolve, reject) => {
+      const im = new Image();
+      im.onload = () => resolve(im);
+      im.onerror = () => reject(new Error("Unsupported image format"));
+      im.src = rawDataUrl;
+    });
+
+    const maxEdge = 1600;
+    let w = img.naturalWidth || img.width;
+    let h = img.naturalHeight || img.height;
+    const needsResize = w > maxEdge || h > maxEdge;
+
+    // Keep small crisp PNGs/JPEGs untouched; otherwise resize/compress cleanly on canvas.
+    if (!needsResize && rawDataUrl.length <= 450 * 1024) {
+      return { dataUrl: rawDataUrl, width: w, height: h };
+    }
+
+    if (needsResize) {
+      const scale = maxEdge / Math.max(w, h);
+      w = Math.max(1, Math.round(w * scale));
+      h = Math.max(1, Math.round(h * scale));
+    }
+
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return { dataUrl: rawDataUrl, width: w, height: h };
+    ctx.drawImage(img, 0, 0, w, h);
+
+    let out = canvas.toDataURL("image/jpeg", 0.86);
+    if (out.length > 3.5 * 1024 * 1024) {
+      out = canvas.toDataURL("image/jpeg", 0.72);
+    }
+    return { dataUrl: out, width: w, height: h };
+  }
+
+  async function loadPhotoBlob(blob) {
+    if (!blob || !String(blob.type || "").startsWith("image/")) return;
+    try {
+      const { dataUrl, width, height } = await compressImageBlob(blob);
+      pendingPhotoDataUrl = dataUrl;
+      lastPhotoResponse = null;
+      photoPreview.src = dataUrl;
+      const approxBytes = Math.round((dataUrl.length * 3) / 4);
+      photoMeta.textContent = `${width}×${height} · ${formatBytes(approxBytes)}`;
+      photoResult.replaceChildren();
+      photoResult.classList.add("hy-hidden");
+      photoPanel.classList.remove("hy-hidden");
+      statusLine.textContent = "Image ready · click Translate 翻译图片";
+    } catch (err) {
+      statusLine.textContent = err?.message || "Failed to load image.";
+    }
+  }
+
+  function renderPhotoResult(res) {
+    photoResult.replaceChildren();
+    photoResult.classList.remove("hy-hidden");
+
+    if (!res || res.status !== "ok") {
+      photoResult.appendChild(
+        el(document, "div", "hy-muted-msg", res?.message || "Photo translation failed.")
+      );
+      if (res?.status === "not_configured" || res?.status === "auth_error") {
+        const optBtn = el(document, "button", "hy-btn hy-btn-xs hy-mt-6", "Options 设置");
+        optBtn.type = "button";
+        optBtn.addEventListener("click", () => sendMessage({ type: "HY_OPEN_OPTIONS" }));
+        photoResult.appendChild(optBtn);
+      }
+      return;
+    }
+
+    lastPhotoResponse = res;
+    const bar = el(document, "div", "photo-res-bar");
+
+    const modeSeg = el(document, "div", "photo-view-seg");
+    for (const opt of [
+      { id: "bilingual", label: "双语" },
+      { id: "source", label: "原文" },
+      { id: "translation", label: "译文" },
+    ]) {
+      const b = el(
+        document,
+        "button",
+        `hy-btn hy-btn-xs${photoViewMode === opt.id ? " hy-btn-primary" : ""}`,
+        opt.label
+      );
+      b.type = "button";
+      b.addEventListener("click", () => {
+        photoViewMode = opt.id;
+        renderPhotoResult(res);
+      });
+      modeSeg.appendChild(b);
+    }
+
+    const copyBtn = el(document, "button", "hy-btn hy-btn-xs", "Copy 复制");
+    copyBtn.type = "button";
+    copyBtn.addEventListener("click", async () => {
+      const segs = Array.isArray(res.segments) ? res.segments : [];
+      let text = "";
+      if (photoViewMode === "source") {
+        text = res.source_text || segs.map((s) => s.source).filter(Boolean).join("\n");
+      } else if (photoViewMode === "translation") {
+        text = res.translation_text || segs.map((s) => s.translation).filter(Boolean).join("\n");
+      } else {
+        text = segs
+          .map((s) => [s.source, s.translation].filter(Boolean).join("\n"))
+          .filter(Boolean)
+          .join("\n\n");
+      }
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        copyBtn.textContent = "Copied ✓";
+        setTimeout(() => { copyBtn.textContent = "Copy 复制"; }, 1400);
+      } catch {
+        copyBtn.textContent = "Copy failed";
+      }
+    });
+
+    bar.appendChild(modeSeg);
+    bar.appendChild(copyBtn);
+    photoResult.appendChild(bar);
+
+    const list = el(document, "div", "photo-seg-list");
+    const segs = Array.isArray(res.segments) ? res.segments : [];
+    if (segs.length === 0) {
+      list.appendChild(el(document, "div", "hy-muted-msg", "No text detected in image 未识别到文字。"));
+    } else {
+      for (const seg of segs) {
+        const item = el(document, "div", `photo-seg photo-seg-${seg.kind || "paragraph"}`);
+        if (photoViewMode !== "translation" && seg.source) {
+          item.appendChild(el(document, "div", "photo-seg-src", `${seg.prefix || ""}${seg.source}`));
+        }
+        if (photoViewMode !== "source" && seg.translation) {
+          item.appendChild(el(document, "div", "photo-seg-tr", seg.translation));
+        }
+        if (item.childNodes.length > 0) list.appendChild(item);
+      }
+    }
+    photoResult.appendChild(list);
+
+    const provParts = [res.profile_name || res.provenance || "Vision"];
+    if (res.model) provParts.push(res.model);
+    if (res.cached) provParts.push("cached");
+    photoResult.appendChild(el(document, "div", "hy-foot-meta", provParts.join(" · ")));
+  }
+
+  async function runPhotoTranslate() {
+    if (!pendingPhotoDataUrl) return;
+    const seq = ++photoSeq;
+    photoTranslateBtn.disabled = true;
+    photoTranslateBtn.textContent = "Translating…";
+    photoResult.classList.remove("hy-hidden");
+    photoResult.replaceChildren(el(document, "div", "hy-muted-msg", "Recognizing & translating image…"));
+
+    const resp = await sendMessage({
+      type: "HY_TRANSLATE_PHOTO",
+      imageDataUrl: pendingPhotoDataUrl,
+      targetLang: photoTargetLang.value || "auto",
+      engine: photoEngine.value || "auto",
+      explicitUserAction: true,
+    });
+    if (seq !== photoSeq) return;
+    photoTranslateBtn.disabled = false;
+    photoTranslateBtn.textContent = "Translate 翻译图片";
+
+    if (resp?.ok && resp.result) {
+      renderPhotoResult(resp.result);
+      statusLine.textContent =
+        resp.result.status === "ok"
+          ? `Photo translated (${resp.result.segments?.length || 0} blocks)`
+          : resp.result.message || "Photo translation failed.";
+    } else {
+      renderPhotoResult({ status: "error", message: resp?.error || "Photo translation failed." });
+    }
+  }
+
   function clearAll() {
     lookupSeq += 1;
     aiSeq += 1;
     currentQuery = "";
     queryInput.value = "";
     autoGrow();
+    clearPhoto();
     resultsEl.replaceChildren();
     aiResult.replaceChildren();
     aiResult.classList.add("hy-hidden");
@@ -254,6 +475,48 @@
 
   searchBtn.addEventListener("click", runLookup);
   clearBtn.addEventListener("click", clearAll);
+  photoPickBtn.addEventListener("click", () => photoFileInput.click());
+  photoClearBtn.addEventListener("click", clearPhoto);
+  photoTranslateBtn.addEventListener("click", runPhotoTranslate);
+  photoFileInput.addEventListener("change", () => {
+    const file = photoFileInput.files?.[0];
+    if (file) loadPhotoBlob(file);
+  });
+
+  // Paste image directly anywhere in the Side Panel (⌘V / Ctrl+V)
+  document.addEventListener("paste", (ev) => {
+    const items = ev.clipboardData?.items;
+    if (!items) return;
+    for (const item of items) {
+      if (item.kind === "file" && String(item.type || "").startsWith("image/")) {
+        const blob = item.getAsFile();
+        if (blob) {
+          ev.preventDefault();
+          loadPhotoBlob(blob);
+          return;
+        }
+      }
+    }
+  });
+
+  // Drag & drop image onto the Side Panel
+  document.body.addEventListener("dragover", (ev) => {
+    if (ev.dataTransfer?.types?.includes("Files")) {
+      ev.preventDefault();
+      document.body.classList.add("drag-over");
+    }
+  });
+  document.body.addEventListener("dragleave", (ev) => {
+    if (ev.target === document.body) document.body.classList.remove("drag-over");
+  });
+  document.body.addEventListener("drop", (ev) => {
+    document.body.classList.remove("drag-over");
+    const file = ev.dataTransfer?.files?.[0];
+    if (file && String(file.type || "").startsWith("image/")) {
+      ev.preventDefault();
+      loadPhotoBlob(file);
+    }
+  });
   queryInput.addEventListener("input", autoGrow);
   queryInput.addEventListener("compositionstart", () => { isComposing = true; });
   queryInput.addEventListener("compositionend", () => { isComposing = false; });

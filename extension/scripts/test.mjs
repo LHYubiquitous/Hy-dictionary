@@ -17,6 +17,7 @@ import {
   hybridLookup,
   hybridTranslate,
   hybridTranslateBatch,
+  hybridTranslatePhoto,
   normalizeSettings,
   openInDesktop,
   parseAiMarkdownSections,
@@ -959,4 +960,79 @@ test("OS-aware shortcuts, multi-select triggers, provider priority order, and HY
     { tab: { id: 1 }, url: "https://example.com" }
   );
   assert.equal(denied.ok, false);
+});
+
+test("Side Panel hybridTranslatePhoto: D-03 guard, desktop /v1/vision, and Standalone VLM fallback", async () => {
+  const sampleImg = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+
+  // 1. D-03: blocked without explicitUserAction
+  const blocked = await hybridTranslatePhoto(
+    { imageDataUrl: sampleImg, explicitUserAction: false },
+    DEFAULT_SETTINGS,
+    { fetchImpl: () => { throw new Error("must not fetch without explicit user action"); } }
+  );
+  assert.equal(blocked.status, "blocked");
+
+  // 2. Desktop bridge online -> POST /v1/vision with Bearer token
+  const bridgeRes = await hybridTranslatePhoto(
+    { imageDataUrl: sampleImg, targetLang: "zh", engine: "apple-vision", explicitUserAction: true },
+    { ...DEFAULT_SETTINGS, bridgeEnabled: true, bridgeToken: "b".repeat(64) },
+    {
+      fetchImpl: async (url, init) => {
+        assert.equal(url, "http://127.0.0.1:18423/v1/vision");
+        assert.equal(init.headers.Authorization, `Bearer ${"b".repeat(64)}`);
+        const body = JSON.parse(init.body);
+        assert.equal(body.image_data_url, sampleImg);
+        assert.equal(body.target_lang, "zh");
+        assert.equal(body.engine, "apple-vision");
+        return jsonResponse({
+          status: "ok",
+          provenance: "ocr-apple-vision",
+          profile_name: "Apple Vision (Offline)",
+          model: "argos",
+          detected_lang: "en",
+          segments: [{ prefix: "", source: "Hello world", translation: "你好世界", line_break: true, kind: "paragraph", bbox: null }],
+          source_text: "Hello world",
+          translation_text: "你好世界",
+          message: null,
+          cached: false,
+        });
+      },
+    }
+  );
+  assert.equal(bridgeRes.status, "ok");
+  assert.equal(bridgeRes.mode, "bridge");
+  assert.equal(bridgeRes.segments[0].translation, "你好世界");
+
+  // 3. Desktop offline -> falls back to Standalone Multimodal AI
+  const vlmSettings = {
+    ...DEFAULT_SETTINGS,
+    bridgeEnabled: true,
+    standaloneAiEnabled: true,
+    standaloneAiModels: [
+      { id: "m1", name: "Gemini Vision", baseUrl: "https://api.example.com/v1", model: "gemini-2.5-flash", apiKey: "sk-vlm" },
+    ],
+  };
+  const vlmRes = await hybridTranslatePhoto(
+    { imageDataUrl: sampleImg, targetLang: "zh", explicitUserAction: true },
+    vlmSettings,
+    {
+      fetchImpl: async (url, init) => {
+        if (url.startsWith("http://127.0.0.1:")) throw new TypeError("ECONNREFUSED");
+        assert.equal(url, "https://api.example.com/v1/chat/completions");
+        const body = JSON.parse(init.body);
+        assert.equal(body.messages[1].content[1].image_url.url, sampleImg);
+        return jsonResponse({
+          choices: [{
+            message: {
+              content: '```json\n{"detected_lang":"en","segments":[{"source":"Exit","translation":"出口","kind":"heading"}]}\n```',
+            },
+          }],
+        });
+      },
+    }
+  );
+  assert.equal(vlmRes.status, "ok");
+  assert.equal(vlmRes.mode, "standalone");
+  assert.equal(vlmRes.segments[0].translation, "出口");
 });
