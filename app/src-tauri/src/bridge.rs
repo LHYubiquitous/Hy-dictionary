@@ -24,6 +24,7 @@ pub const DEFAULT_PORT: u16 = 18423;
 pub const MIN_PORT: u16 = 1024;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 64 * 1024;
+const MAX_VISION_BODY_BYTES: usize = 7 * 1024 * 1024;
 const MAX_CONCURRENT_CONNS: usize = 16;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(65);
@@ -81,6 +82,18 @@ pub trait BridgeBackend: Send + Sync + 'static {
         profile_id: Option<String>,
     ) -> Result<serde_json::Value, String>;
     fn open_in_desktop(&self, query: &str) -> Result<(), String>;
+    fn has_native_ocr(&self) -> bool {
+        false
+    }
+    fn translate_photo(
+        &self,
+        _image_data_url: String,
+        _target_lang: String,
+        _engine: Option<String>,
+        _profile_id: Option<String>,
+    ) -> Result<serde_json::Value, String> {
+        Err("Photo translation is not supported on this bridge.".to_owned())
+    }
 }
 
 /// Validates that `token` is a 64-character lowercase hex string (32 random bytes).
@@ -506,7 +519,12 @@ fn read_http_request(stream: &mut TcpStream) -> Result<ParsedRequest, ParseError
             .map_err(|_| ParseError::BadRequest("invalid content-length"))?,
         None => 0,
     };
-    if content_len > MAX_BODY_BYTES {
+    let max_body = if path == "/v1/vision" {
+        MAX_VISION_BODY_BYTES
+    } else {
+        MAX_BODY_BYTES
+    };
+    if content_len > max_body {
         return Err(ParseError::PayloadTooLarge);
     }
 
@@ -567,6 +585,17 @@ struct AiPayload {
 #[derive(Deserialize)]
 struct OpenPayload {
     query: String,
+}
+
+#[derive(Deserialize)]
+struct VisionPayload {
+    image_data_url: String,
+    #[serde(default)]
+    target_lang: Option<String>,
+    #[serde(default)]
+    engine: Option<String>,
+    #[serde(default)]
+    profile_id: Option<String>,
 }
 
 fn handle_connection(
@@ -637,6 +666,8 @@ fn handle_connection(
                 "ok": true,
                 "version": API_VERSION,
                 "sources": sources,
+                "vision": true,
+                "has_native_ocr": backend.has_native_ocr(),
             }),
         );
         return;
@@ -809,6 +840,49 @@ fn handle_connection(
                         cors_origin,
                         &serde_json::json!({ "ok": true }),
                     );
+                }
+                Err(msg) => {
+                    let _ = write_json_response(
+                        &mut stream,
+                        500,
+                        "Internal Server Error",
+                        cors_origin,
+                        &serde_json::json!({ "error": msg }),
+                    );
+                }
+            }
+        }
+        ("POST", "/v1/vision") => {
+            let payload: VisionPayload = match serde_json::from_slice(&req.body) {
+                Ok(p) => p,
+                Err(_) => {
+                    let _ = write_json_response(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        cors_origin,
+                        &serde_json::json!({ "error": "invalid JSON body; expected { image_data_url, target_lang?, engine?, profile_id? }" }),
+                    );
+                    return;
+                }
+            };
+            let img = payload.image_data_url.trim().to_owned();
+            if img.is_empty() {
+                let _ = write_json_response(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    cors_origin,
+                    &serde_json::json!({ "error": "image_data_url is required" }),
+                );
+                return;
+            }
+            let target_lang = payload
+                .target_lang
+                .unwrap_or_else(|| "auto".to_owned());
+            match backend.translate_photo(img, target_lang, payload.engine, payload.profile_id) {
+                Ok(res) => {
+                    let _ = write_json_response(&mut stream, 200, "OK", cors_origin, &res);
                 }
                 Err(msg) => {
                     let _ = write_json_response(

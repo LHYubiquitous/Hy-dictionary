@@ -377,13 +377,16 @@ export async function checkBridgeHealth(rawSettings, opts = {}) {
         error: "Unexpected /v1/health payload",
       };
     }
-    return {
+    const out = {
       online: true,
       reason: "ok",
       url: baseUrl,
       version: data.version || null,
       sources: Number(data.sources || 0),
     };
+    if (data.vision !== undefined) out.vision = Boolean(data.vision);
+    if (data.has_native_ocr !== undefined) out.hasNativeOcr = Boolean(data.has_native_ocr);
+    return out;
   } catch (err) {
     const rawMsg = err?.message || "";
     const friendly =
@@ -1463,6 +1466,285 @@ export async function fetchStandaloneAiModels({ baseUrl, apiKey = "" } = {}, opt
   }
 
   return { ok: false, error: primaryError || "No models returned." };
+}
+
+const MAX_PHOTO_DATA_URL_BYTES = 6 * 1024 * 1024;
+
+function parseVlmPhotoOutput(rawText) {
+  const cleaned = stripThinkBlocks(String(rawText || "")).trim();
+  if (!cleaned) return { detected_lang: "", segments: [] };
+
+  // Strip optional ```json ... ``` markdown fences
+  const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenceMatch ? fenceMatch[1].trim() : cleaned;
+  const start = candidate.indexOf("{");
+  const end = candidate.lastIndexOf("}");
+  if (start >= 0 && end > start) {
+    try {
+      const parsed = JSON.parse(candidate.slice(start, end + 1));
+      if (Array.isArray(parsed?.segments) && parsed.segments.length > 0) {
+        const segments = parsed.segments
+          .map((seg) => ({
+            prefix: String(seg?.prefix || ""),
+            source: String(seg?.source || "").trim(),
+            translation: String(seg?.translation || "").trim(),
+            line_break: seg?.line_break !== false,
+            kind: String(seg?.kind || "paragraph"),
+            bbox: Array.isArray(seg?.bbox) && seg.bbox.length === 4 ? seg.bbox : null,
+          }))
+          .filter((s) => s.source || s.translation);
+        if (segments.length > 0) {
+          return {
+            detected_lang: String(parsed.detected_lang || ""),
+            segments,
+          };
+        }
+      }
+    } catch {
+      // Fall through to plain-text fallback
+    }
+  }
+
+  return {
+    detected_lang: "",
+    segments: [
+      {
+        prefix: "",
+        source: "",
+        translation: cleaned,
+        line_break: true,
+        kind: "paragraph",
+        bbox: null,
+      },
+    ],
+  };
+}
+
+export async function hybridTranslatePhoto(params, rawSettings, opts = {}) {
+  const settings = normalizeSettings(rawSettings);
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+
+  if (!params || params.explicitUserAction !== true) {
+    return {
+      mode: "blocked",
+      bridgeOnline: false,
+      status: "blocked",
+      provenance: "vision-blocked",
+      profile_name: "",
+      model: "",
+      detected_lang: "",
+      segments: [],
+      source_text: "",
+      translation_text: "",
+      message: "Photo translation requires an explicit user click (D-03).",
+      cached: false,
+    };
+  }
+
+  const imageDataUrl = String(params.imageDataUrl || "").trim();
+  if (!imageDataUrl.startsWith("data:image/")) {
+    return {
+      mode: "standalone",
+      bridgeOnline: false,
+      status: "error",
+      provenance: "vision-error",
+      profile_name: "",
+      model: "",
+      detected_lang: "",
+      segments: [],
+      source_text: "",
+      translation_text: "",
+      message: "Invalid image data URL.",
+      cached: false,
+    };
+  }
+  if (imageDataUrl.length > MAX_PHOTO_DATA_URL_BYTES) {
+    return {
+      mode: "standalone",
+      bridgeOnline: false,
+      status: "error",
+      provenance: "vision-error",
+      profile_name: "",
+      model: "",
+      detected_lang: "",
+      segments: [],
+      source_text: "",
+      translation_text: "",
+      message: "Image exceeds 6 MiB limit.",
+      cached: false,
+    };
+  }
+
+  const targetLang = ["auto", "zh", "en"].includes(params.targetLang)
+    ? params.targetLang
+    : "auto";
+  const engine = params.engine && params.engine !== "auto" ? String(params.engine) : null;
+
+  // 1. Prefer Desktop Bridge POST /v1/vision when enabled & online
+  if (settings.bridgeEnabled) {
+    const res = await bridgePost(
+      "/v1/vision",
+      {
+        image_data_url: imageDataUrl,
+        target_lang: targetLang,
+        engine,
+        profile_id: params.profileId ?? null,
+      },
+      settings,
+      { ...opts, timeoutMs: opts.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS }
+    );
+    if (res.ok && res.data) {
+      return {
+        mode: "bridge",
+        bridgeOnline: true,
+        ...res.data,
+      };
+    }
+    if (res.kind === "auth_error" || res.kind === "origin_forbidden") {
+      return {
+        mode: "bridge",
+        bridgeOnline: false,
+        status: res.kind,
+        provenance: "bridge-error",
+        profile_name: "",
+        model: "",
+        detected_lang: "",
+        segments: [],
+        source_text: "",
+        translation_text: "",
+        message: res.error,
+        cached: false,
+      };
+    }
+  }
+
+  // 2. Standalone Multimodal AI fallback
+  const aiModel = pickStandaloneAiModel(settings, params.profileId ?? null);
+  if (!aiModel || !aiModel.baseUrl || !aiModel.model) {
+    return {
+      mode: "standalone",
+      bridgeOnline: false,
+      status: "not_configured",
+      provenance: "vlm",
+      profile_name: "Standalone VLM",
+      model: "",
+      detected_lang: "",
+      segments: [],
+      source_text: "",
+      translation_text: "",
+      message: "Connect Desktop App or enable a Standalone AI vision model in Options.",
+      cached: false,
+    };
+  }
+
+  const local = isLocalEndpointUrl(aiModel.baseUrl);
+  if (!local && !aiModel.apiKey) {
+    return {
+      mode: "standalone",
+      bridgeOnline: false,
+      status: "not_configured",
+      provenance: "vlm",
+      profile_name: aiModel.name || "Standalone VLM",
+      model: aiModel.model,
+      detected_lang: "",
+      segments: [],
+      source_text: "",
+      translation_text: "",
+      message: "Standalone AI API key missing.",
+      cached: false,
+    };
+  }
+
+  const targetHint =
+    targetLang === "zh"
+      ? "Simplified Chinese (简体中文)"
+      : targetLang === "en"
+        ? "English"
+        : "auto (translate English to Simplified Chinese, or Chinese to English)";
+
+  const headers = { "Content-Type": "application/json" };
+  if (aiModel.apiKey) headers.Authorization = `Bearer ${aiModel.apiKey}`;
+
+  try {
+    const resp = await fetchWithTimeout(
+      fetchImpl,
+      `${aiModel.baseUrl}/chat/completions`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          model: aiModel.model,
+          temperature: 0.1,
+          messages: [
+            {
+              role: "system",
+              content:
+                'You are a precise OCR and bilingual (EN <-> ZH) photo translator. Extract all visible text blocks in natural reading order and translate each block into the target language. Output ONLY valid JSON with schema: {"detected_lang":"en|zh","segments":[{"source":"...","translation":"...","kind":"heading|paragraph|list|caption|code"}]}',
+            },
+            {
+              role: "user",
+              content: [
+                { type: "text", text: `Extract and translate all text in this image. Target language: ${targetHint}.` },
+                { type: "image_url", image_url: { url: imageDataUrl } },
+              ],
+            },
+          ],
+        }),
+      },
+      opts.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS
+    );
+    const data = await readJsonSafe(resp);
+    const content = data?.choices?.[0]?.message?.content || "";
+    if (!resp.ok || !content.trim()) {
+      return {
+        mode: "standalone",
+        bridgeOnline: false,
+        status: "error",
+        provenance: "vlm",
+        profile_name: aiModel.name || "Standalone VLM",
+        model: aiModel.model,
+        detected_lang: "",
+        segments: [],
+        source_text: "",
+        translation_text: "",
+        message: data?.error?.message || `Vision AI HTTP ${resp.status}`,
+        cached: false,
+      };
+    }
+
+    const parsed = parseVlmPhotoOutput(content);
+    const source_text = parsed.segments.map((s) => s.source).filter(Boolean).join("\n");
+    const translation_text = parsed.segments.map((s) => s.translation).filter(Boolean).join("\n");
+    return {
+      mode: "standalone",
+      bridgeOnline: false,
+      status: "ok",
+      provenance: "vlm",
+      profile_name: aiModel.name || "Standalone VLM",
+      model: aiModel.model,
+      detected_lang: parsed.detected_lang,
+      segments: parsed.segments,
+      source_text,
+      translation_text,
+      message: null,
+      cached: false,
+    };
+  } catch (err) {
+    return {
+      mode: "standalone",
+      bridgeOnline: false,
+      status: "error",
+      provenance: "vlm",
+      profile_name: aiModel.name || "Standalone VLM",
+      model: aiModel.model,
+      detected_lang: "",
+      segments: [],
+      source_text: "",
+      translation_text: "",
+      message: err?.message || "Standalone Vision AI request failed.",
+      cached: false,
+    };
+  }
 }
 
 export async function openInDesktop(query, rawSettings, opts = {}) {

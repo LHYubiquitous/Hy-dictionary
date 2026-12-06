@@ -14,6 +14,7 @@ import {
   hybridLookup,
   hybridTranslate,
   hybridTranslateBatch,
+  hybridTranslatePhoto,
   normalizeSettings,
   openInDesktop,
   testBridgeConnection,
@@ -228,6 +229,22 @@ export function createBackgroundController({
             query: message.query,
             tasks: message.tasks,
             context: message.context,
+            profileId: message.profileId ?? null,
+            explicitUserAction: message.explicitUserAction === true,
+          },
+          settings,
+          { fetchImpl }
+        );
+        return { ok: true, result };
+      }
+
+      case "HY_TRANSLATE_PHOTO": {
+        const settings = await getSettings();
+        const result = await hybridTranslatePhoto(
+          {
+            imageDataUrl: message.imageDataUrl,
+            targetLang: message.targetLang || "auto",
+            engine: message.engine || "auto",
             profileId: message.profileId ?? null,
             explicitUserAction: message.explicitUserAction === true,
           },

@@ -966,3 +966,124 @@ textarea.form-control {
   padding-top: 6px;
   border-top: 1px solid var(--hy-border);
 }
+
+/* Side Panel photo paste / drop translation card */
+body.page-sidepanel.drag-over {
+  outline: 2px dashed var(--hy-brand);
+  outline-offset: -4px;
+}
+
+.photo-panel {
+  border: 1px solid var(--hy-border);
+  border-radius: 10px;
+  background: var(--hy-surface);
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.photo-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.photo-preview {
+  width: 58px;
+  height: 44px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--hy-border);
+  background: var(--hy-bg);
+  flex-shrink: 0;
+}
+
+.photo-meta-col {
+  flex: 1;
+  min-width: 0;
+}
+
+.photo-meta-title {
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.photo-meta-sub {
+  font-size: 11px;
+  color: var(--hy-text-muted);
+}
+
+.photo-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.photo-controls select {
+  height: 28px;
+  padding: 2px 6px;
+  font-size: 11.5px;
+}
+
+.photo-controls .hy-btn {
+  margin-left: auto;
+  height: 28px;
+}
+
+.photo-result {
+  border-top: 1px solid var(--hy-border);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.photo-res-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.photo-view-seg {
+  display: flex;
+  gap: 4px;
+}
+
+.photo-seg-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.photo-seg {
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--hy-bg);
+  border: 1px solid var(--hy-border);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.photo-seg-heading .photo-seg-src,
+.photo-seg-heading .photo-seg-tr {
+  font-weight: 650;
+}
+
+.photo-seg-src {
+  font-size: 12.5px;
+  color: var(--hy-text);
+  white-space: pre-wrap;
+}
+
+.photo-seg-tr {
+  font-size: 13px;
+  color: var(--hy-zh);
+  white-space: pre-wrap;
+  padding-left: 7px;
+  border-left: 2px solid var(--hy-brand);
+}

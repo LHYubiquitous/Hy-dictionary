@@ -1119,6 +1119,111 @@ impl bridge::BridgeBackend for DesktopBridgeBackend {
         }
         Ok(())
     }
+
+    fn has_native_ocr(&self) -> bool {
+        vision::has_native_ocr()
+    }
+
+    fn translate_photo(
+        &self,
+        image_data_url: String,
+        target_lang: String,
+        engine: Option<String>,
+        profile_id: Option<String>,
+    ) -> Result<serde_json::Value, String> {
+        let lang = if target_lang.trim().is_empty() {
+            "auto".to_owned()
+        } else {
+            target_lang.trim().to_owned()
+        };
+        let chosen_engine = match engine.as_deref().map(str::trim) {
+            Some("apple-vision") | Some("native-ocr") => "apple-vision".to_owned(),
+            Some("vlm") => "vlm".to_owned(),
+            _ => {
+                if vision::has_native_ocr() {
+                    "apple-vision".to_owned()
+                } else {
+                    "vlm".to_owned()
+                }
+            }
+        };
+
+        if chosen_engine == "apple-vision" {
+            let (tr_settings, app_data_dir, tr_ai_profile, key, cached) = {
+                let inner = self
+                    .inner
+                    .lock()
+                    .map_err(|_| "state poisoned".to_owned())?;
+                let ai_p = active_translation_ai_profile(&inner);
+                let sig = doc_translate::engine_signature(&inner.translation, ai_p.as_ref());
+                let key = vision::cache_key("apple-vision", &sig, &lang, &image_data_url);
+                let cached = inner.photo_cache.get(&key).cloned();
+                (
+                    inner.translation.clone(),
+                    inner.app_data_dir.clone(),
+                    ai_p,
+                    key,
+                    cached,
+                )
+            };
+            if let Some(mut hit) = cached {
+                hit.cached = true;
+                return serde_json::to_value(hit).map_err(|e| e.to_string());
+            }
+            let res = vision::run_native_ocr_translate(
+                &image_data_url,
+                &tr_settings,
+                &app_data_dir,
+                tr_ai_profile.as_ref(),
+            );
+            if res.status == "ok" {
+                if let Ok(mut inner) = self.inner.lock() {
+                    if inner.photo_cache.len() >= 24 {
+                        inner.photo_cache.clear();
+                    }
+                    inner.photo_cache.insert(key, res.clone());
+                }
+            }
+            return serde_json::to_value(res).map_err(|e| e.to_string());
+        }
+
+        let (profile, key, cached) = {
+            let inner = self
+                .inner
+                .lock()
+                .map_err(|_| "state poisoned".to_owned())?;
+            let pid = profile_id
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&inner.ai.active_profile_id);
+            let profile = inner
+                .ai
+                .profiles
+                .iter()
+                .find(|p| p.id == pid)
+                .or_else(|| inner.ai.profiles.first())
+                .cloned()
+                .ok_or_else(|| "No AI profile configured in Desktop App".to_owned())?;
+            let sig = format!("{}|{}", profile.id, profile.model.trim());
+            let key = vision::cache_key("vlm", &sig, &lang, &image_data_url);
+            let cached = inner.photo_cache.get(&key).cloned();
+            (profile, key, cached)
+        };
+        if let Some(mut hit) = cached {
+            hit.cached = true;
+            return serde_json::to_value(hit).map_err(|e| e.to_string());
+        }
+        let res = vision::run_photo_translate(&image_data_url, &lang, &profile);
+        if res.status == "ok" {
+            if let Ok(mut inner) = self.inner.lock() {
+                if inner.photo_cache.len() >= 24 {
+                    inner.photo_cache.clear();
+                }
+                inner.photo_cache.insert(key, res.clone());
+            }
+        }
+        serde_json::to_value(res).map_err(|e| e.to_string())
+    }
 }
 
 #[tauri::command]
