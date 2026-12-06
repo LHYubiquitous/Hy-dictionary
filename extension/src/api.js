@@ -345,8 +345,7 @@ export async function translateStandalone(query, rawSettings, opts = {}) {
       provider: "none",
       provenance: "translation",
       network: "offline",
-      message:
-        "Desktop Hy-dictionary is offline and standalone online translation is disabled (opt-in required in Options).",
+      message: "Desktop offline · Online translation off 桌面端未连接，在线翻译未开启",
     };
   }
 

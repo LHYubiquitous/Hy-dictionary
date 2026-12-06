@@ -90,7 +90,7 @@
 
   function renderPageTranslateBtn(active) {
     if (!translatePageBtn) return;
-    translatePageBtn.textContent = active ? "Restore Original" : "Translate Page";
+    translatePageBtn.textContent = active ? "Restore 还原原文" : "Translate 整页翻译";
     translatePageBtn.classList.toggle("hy-btn-primary", !active);
   }
 
@@ -227,11 +227,9 @@
     const resp = await sendToActiveTab({ type: "HY_TOGGLE_PAGE_TRANSLATE" });
     if (resp?.ok) {
       renderPageTranslateBtn(Boolean(resp.active));
-      statusLine.textContent = resp.active
-        ? "Translating page (bilingual EN ↔ ZH)…"
-        : "Original webpage restored.";
+      statusLine.textContent = resp.active ? "Translating 翻译中…" : "Restored 已还原";
     } else {
-      statusLine.textContent = "Reload the webpage to enable page translation on this tab.";
+      statusLine.textContent = "Refresh page to translate 请刷新网页后再试";
     }
   });
 

@@ -310,7 +310,7 @@ pub fn offline_model_status(app_data_dir: &Path) -> OfflineModelStatus {
             return OfflineModelStatus {
                 state: "installed_partial",
                 path: Some(app_data_dir.display().to_string()),
-                detail: format!("Partial offline package installed; click Install to add {missing}"),
+                detail: format!("Available: {missing}"),
             };
         }
     }

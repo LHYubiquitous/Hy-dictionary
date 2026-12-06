@@ -603,6 +603,7 @@ button:hover, select:hover { background: var(--surface-hover); }
 }
 .history-row:hover .history-del { opacity: 1; }
 .history-del:hover { background: var(--border); color: CanvasText; }
-.history-limit-ctrl { display: flex; align-items: center; gap: 6px; }
+.history-limit-ctrl { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.history-limit-ctrl button { white-space: nowrap; flex-shrink: 0; }
 
 .hidden { display: none !important; }

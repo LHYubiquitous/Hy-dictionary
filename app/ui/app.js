@@ -1892,7 +1892,7 @@ function renderOfflineModelStatus(st) {
     offlinePkgRemove.classList.remove('hidden');
   } else if (st.state === 'installed_partial') {
     offlinePkgPill.textContent = 'Partial';
-    offlinePkgInstall.textContent = 'Add Missing Direction';
+    offlinePkgInstall.textContent = 'Add ZH → EN';
     offlinePkgInstall.classList.remove('hidden');
     offlinePkgRemove.classList.remove('hidden');
   } else if (st.state === 'installed_dev') {
@@ -1902,7 +1902,7 @@ function renderOfflineModelStatus(st) {
     offlinePkgRemove.classList.add('hidden');
   } else {
     offlinePkgPill.textContent = 'Not Installed';
-    offlinePkgInstall.textContent = 'Download EN ↔ ZH (~138 MB)';
+    offlinePkgInstall.textContent = 'Install EN ↔ ZH';
     offlinePkgInstall.classList.remove('hidden');
     offlinePkgRemove.classList.add('hidden');
   }

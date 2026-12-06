@@ -16,35 +16,35 @@
         <span id="bridge-dot" class="status-dot"></span>
         <span id="bridge-label">Checking…</span>
       </button>
-      <button id="open-sidepanel" type="button" class="hy-btn hy-btn-sm" title="Open Side Panel">Panel</button>
+      <button id="open-sidepanel" type="button" class="hy-btn hy-btn-sm" title="Side Panel 侧边栏">Panel</button>
       <button id="open-options" type="button" class="hy-btn hy-btn-ghost hy-btn-sm" title="Options" aria-label="Options">⚙</button>
     </div>
   </header>
 
   <section class="search-bar">
     <select id="query-mode" aria-label="Lookup mode">
-      <option value="auto">Auto</option>
-      <option value="word">Word</option>
-      <option value="sentence">Sentence</option>
+      <option value="auto">Auto 自动</option>
+      <option value="word">Word 查词</option>
+      <option value="sentence">Sentence 翻译</option>
     </select>
-    <textarea id="query-input" rows="1" autofocus autocomplete="off" spellcheck="false" placeholder="Search word or sentence…"></textarea>
+    <textarea id="query-input" rows="1" autofocus autocomplete="off" spellcheck="false" placeholder="Search 搜索…"></textarea>
     <button id="search-btn" type="button" class="hy-btn hy-btn-primary">Go</button>
   </section>
 
   <section class="quick-bar">
     <div class="quick-bar-group">
-      <button id="translate-page-btn" type="button" class="hy-btn hy-btn-primary hy-btn-xs" title="Toggle full-page EN ↔ ZH bilingual translation (Alt+T)">Translate Page</button>
+      <button id="translate-page-btn" type="button" class="hy-btn hy-btn-primary hy-btn-xs" title="Alt+T">Translate 整页翻译</button>
       <select id="quick-trigger" class="form-control" style="height: 24px; padding: 1px 6px; font-size: 11.5px;" aria-label="Selection trigger mode">
-        <option value="icon">Icon</option>
+        <option value="icon">Icon 图标</option>
         <option value="shortcut">Alt+D</option>
-        <option value="instant">Instant</option>
+        <option value="instant">Instant 即时</option>
       </select>
     </div>
     <button id="site-toggle" type="button" class="hy-btn hy-btn-xs site-toggle-btn hy-hidden"></button>
   </section>
 
   <main class="main-scroll">
-    <div id="status-line" class="status-banner">Search above, or select text on any webpage (Alt+T translates page).</div>
+    <div id="status-line" class="status-banner">Ready 就绪</div>
     <div id="desktop-bar" class="hy-hidden">
       <button id="open-desktop" type="button" class="hy-btn hy-btn-sm">Open in Desktop ↗</button>
     </div>
@@ -52,7 +52,7 @@
 
     <section id="ai-panel" class="ai-panel hy-hidden">
       <div class="ai-panel-head">
-        <span class="hy-section-title">AI Supplement (Manual)</span>
+        <span class="hy-section-title">AI Supplement AI 补充</span>
         <div class="input-inline">
           <select id="ai-task" class="form-control" style="padding: 3px 6px; font-size: 11.5px;" aria-label="AI Task">
             <option value="term">Term 术语</option>
