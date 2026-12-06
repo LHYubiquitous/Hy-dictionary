@@ -1351,14 +1351,21 @@ body.is-mobile .sources-mobile-list {
   header {
     position: sticky;
     top: 0;
+    flex-direction: row;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
-    padding: max(10px, env(safe-area-inset-top, 0px)) calc(12px + env(safe-area-inset-right, 0px)) 10px calc(12px + env(safe-area-inset-left, 0px));
+    gap: 8px 6px;
+    padding: 8px calc(12px + env(safe-area-inset-right, 0px)) 10px calc(12px + env(safe-area-inset-left, 0px));
+  }
+  .header-search-row,
+  .header-actions-row,
+  .header-actions-group {
+    display: contents;
   }
   #q {
     order: 1;
-    flex: 1 1 calc(100% - 86px);
+    flex: 1 1 calc(100% - 82px);
+    min-width: 0;
     min-height: 44px;
     font-size: 16px; /* Prevents iOS WKWebView focus zoom */
     padding: 10px 12px;
@@ -1367,30 +1374,52 @@ body.is-mobile .sources-mobile-list {
   #go {
     order: 2;
     min-height: 44px;
-    min-width: 72px;
+    min-width: 70px;
     padding: 0 14px;
     font-size: 14px;
+    flex: none;
   }
   #query-mode {
     order: 3;
-    min-height: 44px;
-    flex: 1 1 auto;
-    font-size: 14px;
+    min-height: 40px;
+    height: 40px;
+    flex: 1 1 74px;
+    max-width: 106px;
+    padding: 0 8px;
   }
   #clear {
     order: 4;
-    min-height: 44px;
-    padding: 0 12px;
-    font-size: 14px;
-  }
-  #history-toggle,
-  #clipboard-toggle,
-  #settings-open {
-    order: 5;
-    width: 44px;
-    height: 44px;
-    font-size: 20px;
+    min-height: 40px;
+    height: 40px;
+    padding: 0 10px;
+    font-size: 13.5px;
     flex: none;
+  }
+  .quick-action-btn {
+    order: 5;
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    min-height: 40px;
+    padding: 0;
+    gap: 0;
+    border-radius: 10px;
+    justify-content: center;
+    align-items: center;
+    flex: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  #photo-open {
+    margin-left: auto;
+  }
+  .quick-action-btn .quick-copy {
+    display: none !important;
+  }
+  .quick-action-btn .quick-icon {
+    font-size: 19px;
+    line-height: 1;
   }
 
   .page-wrap {
@@ -1650,6 +1679,43 @@ body.is-mobile .sources-mobile-list {
 @keyframes hySheetDown {
   from { transform: translateY(0); }
   to { transform: translateY(100%); }
+}
+
+@media (max-width: 380px) {
+  .quick-action-btn {
+    width: 37px;
+    height: 37px;
+    min-width: 37px;
+    min-height: 37px;
+  }
+  #clear {
+    padding: 0 8px;
+  }
+}
+
+.mobile-tip-toast {
+  position: fixed;
+  z-index: 80;
+  max-width: calc(100vw - 24px);
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(24, 24, 28, 0.92);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+.mobile-tip-toast.show {
+  opacity: 1;
+  transform: translateY(0);
 }
 
 .hidden { display: none !important; }

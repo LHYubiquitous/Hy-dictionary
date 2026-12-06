@@ -688,6 +688,70 @@ showQuickHintsInput.addEventListener('change', () => {
 });
 syncQuickHints();
 
+// Mobile long-press tooltip for compact icon-only quick-action buttons
+const mobileTipEl = document.createElement('div');
+mobileTipEl.className = 'mobile-tip-toast';
+mobileTipEl.setAttribute('role', 'tooltip');
+document.body.append(mobileTipEl);
+let mobileTipHideTimer = null;
+
+function hideMobileTip() {
+  if (mobileTipHideTimer) { clearTimeout(mobileTipHideTimer); mobileTipHideTimer = null; }
+  mobileTipEl.classList.remove('show');
+}
+
+function showMobileTip(btn) {
+  const label = btn.querySelector('.quick-label')?.textContent?.trim() || '';
+  const hint = btn.querySelector('.quick-hint')?.textContent?.trim() || '';
+  const text = (label && hint) ? `${label} · ${hint}` : (label || btn.title || btn.getAttribute('aria-label') || '');
+  if (!text) return;
+  mobileTipEl.textContent = text;
+  mobileTipEl.classList.add('show');
+  const rect = btn.getBoundingClientRect();
+  const tipRect = mobileTipEl.getBoundingClientRect();
+  const left = Math.min(
+    Math.max(12, rect.left + rect.width / 2 - tipRect.width / 2),
+    window.innerWidth - tipRect.width - 12
+  );
+  const top = Math.min(rect.bottom + 8, window.innerHeight - tipRect.height - 16);
+  mobileTipEl.style.left = `${left}px`;
+  mobileTipEl.style.top = `${top}px`;
+  if (mobileTipHideTimer) clearTimeout(mobileTipHideTimer);
+  mobileTipHideTimer = setTimeout(hideMobileTip, 1800);
+}
+
+document.querySelectorAll('.quick-action-btn').forEach((btn) => {
+  let pressTimer = null;
+  let longPressed = false;
+  btn.addEventListener('touchstart', (ev) => {
+    if (window.innerWidth > 720 && !platformInfo.is_mobile) return;
+    if (ev.touches.length !== 1) return;
+    longPressed = false;
+    pressTimer = setTimeout(() => {
+      longPressed = true;
+      showMobileTip(btn);
+    }, 420);
+  }, { passive: true });
+  const cancelPress = () => {
+    if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
+  };
+  btn.addEventListener('touchmove', cancelPress, { passive: true });
+  btn.addEventListener('touchend', cancelPress, { passive: true });
+  btn.addEventListener('touchcancel', cancelPress, { passive: true });
+  btn.addEventListener('click', (ev) => {
+    if (longPressed) {
+      longPressed = false;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+    } else {
+      hideMobileTip();
+    }
+  }, true);
+});
+document.addEventListener('touchstart', (ev) => {
+  if (!ev.target.closest?.('.quick-action-btn')) hideMobileTip();
+}, { passive: true });
+
 function resetAiResult(tab = activeTab()) {
   if (!tab.ai) tab.ai = { state: 'idle', reqId: 0, streamId: '', streamText: '', res: null, error: null };
   tab.ai.reqId += 1;
