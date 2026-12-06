@@ -937,6 +937,12 @@ textarea.form-control {
   padding: 4px 7px;
 }
 
+.ai-fetch-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .shortcut-btn {
   min-width: 112px;
   height: 32px;

@@ -251,6 +251,7 @@
         syncDefaultServiceDropdown();
       });
 
+      const modelWrap = el(document, "div", "input-inline");
       const modelInp = el(document, "input", "form-control mono");
       modelInp.type = "text";
       modelInp.placeholder = "Model ID";
@@ -259,6 +260,11 @@
         m.model = modelInp.value.trim();
         syncDefaultServiceDropdown();
       });
+      const fetchBtn = el(document, "button", "hy-btn hy-btn-xs", "Fetch 获取");
+      fetchBtn.type = "button";
+      fetchBtn.title = "Fetch models from /models 获取模型列表";
+      modelWrap.appendChild(modelInp);
+      modelWrap.appendChild(fetchBtn);
 
       const urlInp = el(document, "input", "form-control mono");
       urlInp.type = "url";
@@ -284,10 +290,83 @@
       keyWrap.appendChild(showBtn);
 
       grid.appendChild(nameInp);
-      grid.appendChild(modelInp);
+      grid.appendChild(modelWrap);
       grid.appendChild(urlInp);
       grid.appendChild(keyWrap);
       card.appendChild(grid);
+
+      const fetchRow = el(document, "div", "ai-fetch-row hy-hidden");
+      const fetchSelect = el(document, "select", "form-control mono");
+      fetchSelect.style.height = "30px";
+      fetchSelect.style.width = "100%";
+      fetchSelect.setAttribute("aria-label", "Fetched AI models");
+      fetchSelect.addEventListener("change", () => {
+        if (!fetchSelect.value) return;
+        m.model = fetchSelect.value;
+        modelInp.value = fetchSelect.value;
+        syncDefaultServiceDropdown();
+      });
+      const fetchMsg = el(document, "div", "hint");
+      fetchRow.appendChild(fetchSelect);
+      fetchRow.appendChild(fetchMsg);
+      card.appendChild(fetchRow);
+
+      function renderFetchedPicker(models, errText = "") {
+        fetchSelect.replaceChildren();
+        if (errText) {
+          fetchRow.classList.remove("hy-hidden");
+          fetchSelect.classList.add("hy-hidden");
+          fetchMsg.classList.remove("hy-hidden");
+          fetchMsg.style.color = "var(--hy-err)";
+          fetchMsg.textContent = errText;
+          return;
+        }
+        if (!Array.isArray(models) || models.length === 0) {
+          fetchRow.classList.add("hy-hidden");
+          return;
+        }
+        fetchRow.classList.remove("hy-hidden");
+        fetchSelect.classList.remove("hy-hidden");
+        fetchMsg.classList.add("hy-hidden");
+        const ph = document.createElement("option");
+        ph.value = "";
+        ph.textContent = `Select fetched model 选择模型 (${models.length})`;
+        fetchSelect.appendChild(ph);
+        for (const id of models) {
+          const opt = document.createElement("option");
+          opt.value = id;
+          opt.textContent = id;
+          if (id === m.model) opt.selected = true;
+          fetchSelect.appendChild(opt);
+        }
+      }
+
+      if (Array.isArray(m._fetchedModels) && m._fetchedModels.length > 0) {
+        renderFetchedPicker(m._fetchedModels);
+      }
+
+      fetchBtn.addEventListener("click", async () => {
+        fetchBtn.disabled = true;
+        fetchBtn.textContent = "Fetching…";
+        const resp = await sendMessage({
+          type: "HY_FETCH_AI_MODELS",
+          baseUrl: m.baseUrl,
+          apiKey: m.apiKey,
+        });
+        fetchBtn.disabled = false;
+        fetchBtn.textContent = "Fetch 获取";
+        if (resp?.ok && Array.isArray(resp.models) && resp.models.length > 0) {
+          m._fetchedModels = resp.models;
+          if (!m.model) {
+            m.model = resp.models[0];
+            modelInp.value = m.model;
+            syncDefaultServiceDropdown();
+          }
+          renderFetchedPicker(resp.models);
+        } else {
+          renderFetchedPicker([], resp?.error || "Failed to fetch models 获取失败");
+        }
+      });
       aiModelsList.appendChild(card);
     });
   }
@@ -379,7 +458,7 @@
       standaloneOnlineEnabled: standaloneOnline.checked,
       standaloneProviders: structuredClone(providersState),
       standaloneAiEnabled: standaloneAiEnabled.checked,
-      standaloneAiModels: structuredClone(aiModelsState),
+      standaloneAiModels: aiModelsState.map(({ _fetchedModels, ...rest }) => ({ ...rest })),
       standaloneDefaultService: defaultServiceSelect.value || "provider:mymemory",
       triggers: {
         icon: triggerIcon.checked,
