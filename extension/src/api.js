@@ -1366,6 +1366,100 @@ export async function hybridAskAi(params, rawSettings, opts = {}) {
   }
 }
 
+export async function fetchStandaloneAiModels({ baseUrl, apiKey = "" } = {}, opts = {}) {
+  const fetchImpl = opts.fetchImpl ?? globalThis.fetch;
+  const trimmedUrl = String(baseUrl || "").trim().replace(/\/+$/, "");
+  if (!trimmedUrl) {
+    return { ok: false, error: "Base URL is required." };
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmedUrl);
+  } catch {
+    return { ok: false, error: "Invalid Base URL." };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false, error: "Base URL must use http:// or https://." };
+  }
+
+  const key = String(apiKey || "").trim();
+  const isLocal = isLocalEndpointUrl(trimmedUrl);
+  if (!key && !isLocal) {
+    return { ok: false, error: "API Key is required for remote endpoints." };
+  }
+
+  const headers = { Accept: "application/json" };
+  if (key) headers.Authorization = `Bearer ${key}`;
+
+  function extractIds(data) {
+    const rawList = Array.isArray(data)
+      ? data
+      : Array.isArray(data?.data)
+        ? data.data
+        : Array.isArray(data?.models)
+          ? data.models
+          : [];
+    const seen = new Set();
+    const out = [];
+    for (const item of rawList) {
+      let id = typeof item === "string" ? item : String(item?.id || item?.name || "").trim();
+      if (!id) continue;
+      if (id.startsWith("models/")) id = id.slice("models/".length);
+      if (!seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    return out.sort((a, b) => a.localeCompare(b));
+  }
+
+  let primaryError = "";
+  try {
+    const resp = await fetchWithTimeout(
+      fetchImpl,
+      `${trimmedUrl}/models`,
+      { method: "GET", headers },
+      opts.timeoutMs ?? 12000
+    );
+    const data = await readJsonSafe(resp);
+    if (resp.ok) {
+      const models = extractIds(data);
+      if (models.length > 0 || !isLocal) {
+        return { ok: true, models };
+      }
+    } else {
+      const apiMsg =
+        data?.error?.message ||
+        (Array.isArray(data) && data[0]?.error?.message) ||
+        `HTTP ${resp.status}`;
+      primaryError = apiMsg;
+    }
+  } catch (err) {
+    primaryError = err?.message || "Network error";
+  }
+
+  // Local Ollama fallback: GET <origin>/api/tags
+  if (isLocal) {
+    try {
+      const resp = await fetchWithTimeout(
+        fetchImpl,
+        `${parsed.origin}/api/tags`,
+        { method: "GET", headers: { Accept: "application/json" } },
+        opts.timeoutMs ?? 6000
+      );
+      const data = await readJsonSafe(resp);
+      if (resp.ok) {
+        const models = extractIds(data);
+        if (models.length > 0) return { ok: true, models };
+      }
+    } catch {
+      // Fall through to primaryError
+    }
+  }
+
+  return { ok: false, error: primaryError || "No models returned." };
+}
+
 export async function openInDesktop(query, rawSettings, opts = {}) {
   const settings = normalizeSettings(rawSettings);
   const trimmed = String(query || "").trim();

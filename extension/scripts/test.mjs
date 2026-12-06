@@ -12,6 +12,7 @@ import { buildConverterArgs } from "./build_safari.mjs";
 import {
   DEFAULT_SETTINGS,
   checkBridgeHealth,
+  fetchStandaloneAiModels,
   hybridAskAi,
   hybridLookup,
   hybridTranslate,
@@ -925,4 +926,37 @@ test("OS-aware shortcuts, multi-select triggers, provider priority order, and HY
   assert.equal(normalizeSettings({ popoverMaxHits: 0 }).popoverMaxHits, 0);
   assert.equal(normalizeSettings({ popoverMaxHits: 3 }).popoverMaxHits, 3);
   assert.equal("bridgeToken" in updated.config, false);
+
+  // fetchStandaloneAiModels: Gemini models/ stripping, Ollama /api/tags fallback, and privilege guard
+  const gemRes = await fetchStandaloneAiModels(
+    { baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/", apiKey: "gk-1" },
+    {
+      fetchImpl: async (url, init) => {
+        assert.equal(url, "https://generativelanguage.googleapis.com/v1beta/openai/models");
+        assert.equal(init.headers.Authorization, "Bearer gk-1");
+        return jsonResponse({ data: [{ id: "models/gemini-2.5-flash" }, { id: "models/gemini-2.5-pro" }] });
+      },
+    }
+  );
+  assert.equal(gemRes.ok, true);
+  assert.deepEqual(gemRes.models, ["gemini-2.5-flash", "gemini-2.5-pro"]);
+
+  const ollamaRes = await fetchStandaloneAiModels(
+    { baseUrl: "http://127.0.0.1:11434/v1", apiKey: "" },
+    {
+      fetchImpl: async (url) => {
+        if (url.endsWith("/models")) return jsonResponse({}, 404);
+        assert.equal(url, "http://127.0.0.1:11434/api/tags");
+        return jsonResponse({ models: [{ name: "qwen2.5:7b" }, { name: "llama3.2:latest" }] });
+      },
+    }
+  );
+  assert.equal(ollamaRes.ok, true);
+  assert.deepEqual(ollamaRes.models, ["llama3.2:latest", "qwen2.5:7b"]);
+
+  const denied = await ctrl.handleMessage(
+    { type: "HY_FETCH_AI_MODELS", baseUrl: "http://127.0.0.1:11434/v1" },
+    { tab: { id: 1 }, url: "https://example.com" }
+  );
+  assert.equal(denied.ok, false);
 });

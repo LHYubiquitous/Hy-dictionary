@@ -9,6 +9,7 @@
 import {
   DEFAULT_SETTINGS,
   checkBridgeHealth,
+  fetchStandaloneAiModels,
   hybridAskAi,
   hybridLookup,
   hybridTranslate,
@@ -174,6 +175,16 @@ export function createBackgroundController({
         });
         const result = await testBridgeConnection(candidate, { fetchImpl });
         return result;
+      }
+
+      case "HY_FETCH_AI_MODELS": {
+        if (!privileged) {
+          return { ok: false, error: "Forbidden: model fetch requires extension context" };
+        }
+        return await fetchStandaloneAiModels(
+          { baseUrl: message.baseUrl, apiKey: message.apiKey },
+          { fetchImpl }
+        );
       }
 
       case "HY_LOOKUP": {
