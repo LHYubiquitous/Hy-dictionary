@@ -175,68 +175,73 @@ function autoGrowInput() {
   q.style.height = `${Math.min(200, Math.max(36, q.scrollHeight))}px`;
 }
 
-// Clipboard watch (GoldenDict-style header toggle, opt-in only)
-const MAX_CLIPBOARD_CHARS = 4000;
-let clipTimer = null;
-let clipBusy = false;
-let lastClipText = null;
-let clipEnabled = localStorage.getItem('hy_clipboard_watch') === '1';
+// Native Rust Clipboard Watch & Floating Popup (synced with Tray Icon, Global Shortcut ⌥⇧C, and Settings)
+const clipEnabledInput = document.getElementById('clip-enabled');
+const clipTriggerSelect = document.getElementById('clip-trigger-mode');
+const clipActionSelect = document.getElementById('clip-action');
+let clipSettings = {
+  enabled: false,
+  trigger_mode: 'double',
+  action: 'popup',
+  double_window_ms: 650,
+  toggle_shortcut: 'Alt+Shift+C',
+};
 
-function syncClipboardBtn() {
-  clipboardToggleBtn.classList.toggle('active', clipEnabled);
-  clipboardToggleBtn.setAttribute('aria-pressed', clipEnabled ? 'true' : 'false');
-  clipboardToggleBtn.title = clipEnabled ? 'Clipboard Watch: ON' : 'Clipboard Watch: OFF';
+function syncClipboardUI() {
+  const on = Boolean(clipSettings.enabled);
+  const modeLabel = clipSettings.trigger_mode === 'single' ? 'Single Copy' : 'Double 2× ⌘C';
+  clipboardToggleBtn.classList.toggle('active', on);
+  clipboardToggleBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  clipboardToggleBtn.title = on
+    ? `Copy Popup: ON (${modeLabel}) · ⌥⇧C`
+    : `Copy Popup: OFF (${modeLabel}) · ⌥⇧C`;
+  if (clipEnabledInput) clipEnabledInput.checked = on;
+  if (clipTriggerSelect) clipTriggerSelect.value = clipSettings.trigger_mode || 'double';
+  if (clipActionSelect) clipActionSelect.value = clipSettings.action || 'popup';
 }
 
-async function pollClipboardOnce() {
-  if (!clipEnabled || clipBusy) return;
-  clipBusy = true;
+async function persistClipboardSettings(patch) {
+  const next = { ...clipSettings, ...patch };
   try {
-    const txt = (await invoke('read_clipboard') || '').trim();
-    if (!txt || txt === lastClipText || txt.length > MAX_CLIPBOARD_CHARS) return;
-    lastClipText = txt;
-    q.value = txt;
-    autoGrowInput();
-    runSearch();
-  } catch (_) {
-  } finally {
-    clipBusy = false;
+    clipSettings = await invoke('set_clipboard_settings', { settings: next });
+    syncClipboardUI();
+  } catch (e) {
+    status.textContent = `Clipboard settings error: ${e}`;
   }
 }
 
-async function startClipboardWatch(triggerExistingIfEmpty = false) {
-  if (clipTimer) return;
-  try {
-    const current = (await invoke('read_clipboard') || '').trim();
-    if (triggerExistingIfEmpty && current && current.length <= MAX_CLIPBOARD_CHARS && !q.value.trim()) {
-      lastClipText = current;
-      q.value = current;
-      autoGrowInput();
-      runSearch();
-    } else {
-      lastClipText = current;
-    }
-  } catch (_) {
-    lastClipText = '';
-  }
-  clipTimer = setInterval(pollClipboardOnce, 500);
-}
-function stopClipboardWatch() {
-  if (clipTimer) { clearInterval(clipTimer); clipTimer = null; }
-}
-window.addEventListener('focus', () => { if (clipEnabled) pollClipboardOnce(); });
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && clipEnabled) pollClipboardOnce();
-});
 clipboardToggleBtn.addEventListener('click', () => {
-  clipEnabled = !clipEnabled;
-  localStorage.setItem('hy_clipboard_watch', clipEnabled ? '1' : '0');
-  syncClipboardBtn();
-  if (clipEnabled) startClipboardWatch(true);
-  else stopClipboardWatch();
+  persistClipboardSettings({ enabled: !clipSettings.enabled });
 });
-syncClipboardBtn();
-if (clipEnabled) startClipboardWatch(false);
+clipEnabledInput?.addEventListener('change', () => {
+  persistClipboardSettings({ enabled: clipEnabledInput.checked });
+});
+clipTriggerSelect?.addEventListener('change', () => {
+  persistClipboardSettings({ trigger_mode: clipTriggerSelect.value });
+});
+clipActionSelect?.addEventListener('change', () => {
+  persistClipboardSettings({ action: clipActionSelect.value });
+});
+
+if (window.__TAURI__?.event?.listen) {
+  window.__TAURI__.event.listen('clipboard-settings-changed', ({ payload }) => {
+    if (!payload) return;
+    clipSettings = payload;
+    syncClipboardUI();
+  });
+  window.__TAURI__.event.listen('open-query-in-tab', ({ payload }) => {
+    const query = String(payload || '').trim();
+    if (query) openInNewTab(query);
+  });
+}
+
+invoke('get_clipboard_settings').then((cfg) => {
+  if (cfg) {
+    clipSettings = cfg;
+    syncClipboardUI();
+  }
+}).catch(() => {});
+syncClipboardUI();
 
 // Settings modal + sidebar tabs
 const settingsPaneTitle = document.getElementById('settings-pane-title');
