@@ -1166,6 +1166,12 @@ body.is-mobile select {
   font-size: 16px !important;
 }
 
+/* Hide desktop-only Browser Extension bridge tab on mobile */
+body.is-mobile .settings-tab[data-tab="extension"],
+body.is-mobile .settings-panel[data-panel="extension"] {
+  display: none !important;
+}
+
 /* On all touch/mobile platforms (including iPad landscape), prefer touch cards + ↑/↓ over mouse-drag tables */
 body.is-mobile .desktop-dict-table { display: none; }
 body.is-mobile .sources-mobile-list {
@@ -1420,6 +1426,9 @@ body.is-mobile .sources-mobile-list {
   .quick-action-btn .quick-icon {
     font-size: 19px;
     line-height: 1;
+  }
+  #quick-hints-group {
+    display: none;
   }
 
   .page-wrap {

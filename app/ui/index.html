@@ -130,8 +130,8 @@
         <input id="photo-file-input" type="file" accept="image/*" class="hidden">
         <div id="photo-empty" class="photo-empty">
           <div class="photo-empty-icon">📷</div>
-          <div class="photo-empty-title">Paste screenshot (⌘/Ctrl+V), drop image, or pick photo</div>
-          <div class="photo-empty-hint">JPEG / PNG / WebP · Apple Vision runs 100% offline on macOS &amp; iOS (zero API key); Vision AI runs only when you click Recognize &amp; Translate.</div>
+          <div id="photo-empty-title" class="photo-empty-title">Paste screenshot (⌘/Ctrl+V), drop image, or pick photo</div>
+          <div id="photo-empty-hint" class="photo-empty-hint">JPEG / PNG / WebP · Apple Vision runs 100% offline on macOS &amp; iOS (zero API key); Vision AI runs only when you click Recognize &amp; Translate.</div>
           <button id="photo-pick-btn" type="button" class="btn-primary">Choose / Take Photo</button>
         </div>
         <div id="photo-stage" class="photo-stage hidden">
@@ -213,7 +213,7 @@
 
   <div id="doc-dropzone" class="doc-empty">
     <div class="photo-empty-icon">📄</div>
-    <div class="photo-empty-title">Import or drop a PDF, Markdown (.md), TXT, or HTML file</div>
+    <div id="doc-empty-title" class="photo-empty-title">Import or drop a PDF, Markdown (.md), TXT, or HTML file</div>
     <div class="photo-empty-hint">Text-based PDFs open in a synchronized split-view reader (original layout + sentence-by-sentence bilingual panel). MD/TXT/HTML preserve headings, lists, tables, and code blocks.</div>
     <button id="doc-empty-import-btn" type="button" class="btn-primary">Choose File</button>
   </div>
@@ -415,7 +415,7 @@
             </div>
           </div>
 
-          <div class="settings-group">
+          <div id="quick-hints-group" class="settings-group">
             <div class="settings-group-title">Quick Actions</div>
             <div class="setting-row">
               <div class="setting-label">
@@ -528,7 +528,7 @@
           <div class="panel-toolbar">
             <div class="toolbar-info">
               <div class="settings-group-title">AI Providers</div>
-              <div class="settings-hint">Click a card to expand; drag to reorder.</div>
+              <div id="ai-profiles-hint" class="settings-hint">Click a card to expand; drag to reorder.</div>
             </div>
             <div class="ai-add-bar">
               <select id="ai-preset-select" aria-label="Provider preset">

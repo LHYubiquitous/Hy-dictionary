@@ -25,6 +25,8 @@
   const photoDropzone = document.getElementById('photo-dropzone');
   const photoFileInput = document.getElementById('photo-file-input');
   const photoEmpty = document.getElementById('photo-empty');
+  const photoEmptyTitle = document.getElementById('photo-empty-title');
+  const photoEmptyHint = document.getElementById('photo-empty-hint');
   const photoPickBtn = document.getElementById('photo-pick-btn');
   const photoStage = document.getElementById('photo-stage');
   const photoPreview = document.getElementById('photo-preview');
@@ -61,6 +63,7 @@
   const docErrorText = document.getElementById('doc-error-text');
   const docOpenTrSettingsBtn = document.getElementById('doc-open-tr-settings');
   const docDropzone = document.getElementById('doc-dropzone');
+  const docEmptyTitle = document.getElementById('doc-empty-title');
   const docReader = document.getElementById('doc-reader');
 
   let activeWorkspace = 'dict'; // 'dict' | 'photo' | 'doc'
@@ -96,6 +99,7 @@
   let photoBusy = false;
   let hasNativeOcr = false;
   let showPhotoOverlay = true;
+  let isMobileDevice = false;
 
   let nativeOcrLabel = 'Offline Native OCR';
 
@@ -107,9 +111,22 @@
   }
 
   function syncPlatformInfo(info) {
+    isMobileDevice = Boolean(info && info.is_mobile);
     hasNativeOcr = Boolean(info && info.has_native_ocr);
     if (info && info.native_ocr_label) {
       nativeOcrLabel = info.native_ocr_label;
+    }
+    if (isMobileDevice) {
+      if (photoEmptyTitle) photoEmptyTitle.textContent = 'Choose a photo from Library or take a photo';
+      if (photoEmptyHint) {
+        photoEmptyHint.textContent = hasNativeOcr
+          ? 'JPEG / PNG / WebP · Apple Vision OCR runs 100% offline on-device; Vision AI runs only when you tap Recognize & Translate.'
+          : 'JPEG / PNG / WebP · Runs only when you tap Recognize & Translate.';
+      }
+      if (!photoDataUrl && photoStatus) {
+        photoStatus.textContent = 'Choose or take a photo, then tap Recognize & Translate.';
+      }
+      if (docEmptyTitle) docEmptyTitle.textContent = 'Choose a PDF, Markdown (.md), TXT, or HTML file';
     }
     const nativeOpt = photoEngineSel.querySelector('option[value="apple-vision"]');
     if (nativeOpt) {
@@ -248,7 +265,8 @@
     const engineHint = photoEngineSel.value === 'apple-vision'
       ? 'Apple Vision (offline, free)'
       : 'Vision AI';
-    photoStatus.textContent = `Page captured locally. Click "Recognize & Translate" to run ${engineHint}.`;
+    const actVerb = isMobileDevice ? 'Tap' : 'Click';
+    photoStatus.textContent = `Page captured locally. ${actVerb} "Recognize & Translate" to run ${engineHint}.`;
     setWorkspace('photo');
   }
 
@@ -274,7 +292,8 @@
       const engineHint = photoEngineSel.value === 'apple-vision'
         ? 'Apple Vision (offline, free)'
         : 'Vision AI';
-      photoStatus.textContent = `Image loaded locally. Click "Recognize & Translate" to run ${engineHint}.`;
+      const actVerb = isMobileDevice ? 'Tap' : 'Click';
+      photoStatus.textContent = `Image loaded locally. ${actVerb} "Recognize & Translate" to run ${engineHint}.`;
     } catch (e) {
       photoStatus.textContent = String(e.message || e);
     }
@@ -296,7 +315,9 @@
     photoCopyBiBtn.disabled = true;
     photoOutput.replaceChildren();
     photoFoot.classList.add('hidden');
-    photoStatus.textContent = 'Select or paste an image, then click Recognize & Translate.';
+    photoStatus.textContent = isMobileDevice
+      ? 'Choose or take a photo, then tap Recognize & Translate.'
+      : 'Select or paste an image, then click Recognize & Translate.';
   }
 
   photoPickBtn.addEventListener('click', () => photoFileInput.click());
@@ -488,7 +509,9 @@
       });
       photoRes = res;
       if (res.status === 'ok') {
-        photoStatus.textContent = `Extracted ${res.segments.length} segment(s). Click or drag any English word to look it up.`;
+        photoStatus.textContent = isMobileDevice
+          ? `Extracted ${res.segments.length} segment(s). Tap any English word to look it up.`
+          : `Extracted ${res.segments.length} segment(s). Click or drag any English word to look it up.`;
         photoCopySrcBtn.disabled = false;
         photoCopyBiBtn.disabled = false;
       } else {
