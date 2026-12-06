@@ -28,11 +28,11 @@
           <span class="quick-hint">截图 / 选图</span>
         </span>
       </button>
-      <button id="doc-open" type="button" class="quick-action-btn" aria-label="Document Translate" aria-pressed="false" title="文档导入翻译：导入 .md / .txt / .html 句句对译">
+      <button id="doc-open" type="button" class="quick-action-btn" aria-label="Document Translate" aria-pressed="false" title="文档导入翻译：导入 PDF / MD / TXT / HTML 句句对译">
         <span class="quick-icon" aria-hidden="true">📄</span>
         <span class="quick-copy">
           <span class="quick-label">文档导入</span>
-          <span class="quick-hint">MD / TXT / HTML</span>
+          <span class="quick-hint">PDF / MD / TXT</span>
         </span>
       </button>
       <button id="history-toggle" type="button" class="quick-action-btn" aria-label="Search History" title="查看历史：最近查词记录与筛选">
@@ -166,16 +166,16 @@
   </div>
 </section>
 
-<!-- Phase A: Document Import & Layout-Preserving Bilingual Translation Workspace -->
+<!-- Phase A & B: Document Import & Layout-Preserving Bilingual Translation Workspace -->
 <section id="doc-view" class="workspace-wrap hidden" aria-label="Document Translate">
   <div class="ws-toolbar">
     <div class="ws-toolbar-left">
       <button id="doc-back" type="button" class="btn-sm">← Dictionary</button>
       <h2 class="ws-title">Document Translate</h2>
-      <span class="ws-badge">.md · .txt · .html</span>
+      <span class="ws-badge">.pdf · .md · .txt · .html</span>
     </div>
     <div class="ws-toolbar-right">
-      <input id="doc-file-input" type="file" accept=".md,.markdown,.txt,.html,.htm,text/plain,text/markdown,text/html" class="hidden">
+      <input id="doc-file-input" type="file" accept=".pdf,.md,.markdown,.txt,.html,.htm,application/pdf,text/plain,text/markdown,text/html" class="hidden">
       <button id="doc-import-btn" type="button">+ Import File…</button>
       <div id="doc-mode-toggle" class="tr-seg-toggle" role="tablist">
         <button type="button" class="tr-seg-btn active" data-doc-mode="bilingual">Bilingual</button>
@@ -211,12 +211,58 @@
 
   <div id="doc-dropzone" class="doc-empty">
     <div class="photo-empty-icon">📄</div>
-    <div class="photo-empty-title">Import or drop a Markdown (.md), TXT, or HTML file</div>
-    <div class="photo-empty-hint">Preserves headings, lists, blockquotes, tables, and code blocks with sentence-by-sentence bilingual translation and clickable local dictionary lookup.</div>
+    <div class="photo-empty-title">Import or drop a PDF, Markdown (.md), TXT, or HTML file</div>
+    <div class="photo-empty-hint">Text-based PDFs open in a synchronized split-view reader (original layout + sentence-by-sentence bilingual panel). MD/TXT/HTML preserve headings, lists, tables, and code blocks.</div>
     <button id="doc-empty-import-btn" type="button" class="btn-primary">Choose File</button>
   </div>
 
   <article id="doc-reader" class="doc-bilingual hidden"></article>
+
+  <!-- Phase B: Text-Based PDF Sync Split-View Bilingual Reader -->
+  <div id="pdf-reader-shell" class="pdf-shell hidden">
+    <div class="pdf-toolbar">
+      <div class="pdf-toolbar-group">
+        <button id="pdf-prev" type="button" class="btn-sm" title="Previous page (←)">◀</button>
+        <input id="pdf-page-input" type="number" class="num-input pdf-page-input" min="1" value="1" aria-label="Page number">
+        <span id="pdf-page-total" class="settings-hint">/ 0</span>
+        <button id="pdf-next" type="button" class="btn-sm" title="Next page (→)">▶</button>
+      </div>
+      <div class="pdf-toolbar-group">
+        <button id="pdf-zoom-out" type="button" class="btn-sm" title="Zoom out">−</button>
+        <span id="pdf-zoom-label" class="settings-hint pdf-zoom-label">100%</span>
+        <button id="pdf-zoom-in" type="button" class="btn-sm" title="Zoom in">+</button>
+        <button id="pdf-zoom-fit" type="button" class="btn-sm" title="Fit pane width">Fit</button>
+      </div>
+      <div id="pdf-layout-toggle" class="tr-seg-toggle" role="tablist">
+        <button type="button" class="tr-seg-btn active" data-pdf-layout="split">Split 双栏</button>
+        <button type="button" class="tr-seg-btn" data-pdf-layout="pdf">PDF 原文</button>
+        <button type="button" class="tr-seg-btn" data-pdf-layout="bilingual">Bilingual 对译</button>
+      </div>
+      <div class="pdf-toolbar-group">
+        <label class="pdf-auto-toggle" title="Automatically translate each page when turning pages (opt-in)">
+          <input id="pdf-auto-page" type="checkbox"> <span>翻页自动翻译</span>
+        </label>
+        <button id="pdf-translate-page" type="button" class="btn-primary btn-sm">翻译当前页</button>
+        <button id="pdf-stop" type="button" class="btn-sm hidden">Stop</button>
+      </div>
+    </div>
+
+    <div id="pdf-split" class="pdf-split">
+      <div id="pdf-canvas-pane" class="pdf-pane pdf-canvas-pane">
+        <div id="pdf-canvas-stage" class="pdf-canvas-stage">
+          <canvas id="pdf-canvas"></canvas>
+          <div id="pdf-text-layer" class="pdf-text-layer"></div>
+        </div>
+      </div>
+      <div id="pdf-bi-pane" class="pdf-pane pdf-bi-pane">
+        <div class="pdf-bi-head">
+          <span id="pdf-page-status" class="settings-hint">Ready</span>
+          <button id="pdf-send-photo" type="button" class="btn-sm" title="Send current rendered page image to Photo Translate (useful for scanned pages or figures)">📷 截当前页识图</button>
+        </div>
+        <div id="pdf-bi-list" class="doc-bilingual pdf-bi-list"></div>
+      </div>
+    </div>
+  </div>
 </section>
 
 <div id="preview-popover" class="popover hidden" role="dialog" aria-label="Selection preview">
@@ -534,5 +580,6 @@
 
 <script src="app.js"></script>
 <script src="photo_doc.js"></script>
+<script src="pdf_reader.js"></script>
 </body>
 </html>

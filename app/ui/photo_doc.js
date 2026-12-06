@@ -224,6 +224,29 @@
     });
   }
 
+  async function loadPhotoDataUrlDirectly(dataUrl, label) {
+    photoDataUrl = dataUrl;
+    photoRes = null;
+    photoPreview.src = dataUrl;
+    photoStage.classList.remove('hidden');
+    photoOverlayLayer.replaceChildren();
+    photoOverlayLayer.classList.add('hidden');
+    photoOverlayToggle.classList.add('hidden');
+    photoEmpty.classList.add('hidden');
+    photoMetaBar.classList.remove('hidden');
+    photoMetaText.textContent = label || 'Captured page image (ready)';
+    photoRunBtn.disabled = false;
+    photoCopySrcBtn.disabled = true;
+    photoCopyBiBtn.disabled = true;
+    photoOutput.replaceChildren();
+    photoFoot.classList.add('hidden');
+    const engineHint = photoEngineSel.value === 'apple-vision'
+      ? 'Apple Vision (offline, free)'
+      : 'Vision AI';
+    photoStatus.textContent = `Page captured locally. Click "Recognize & Translate" to run ${engineHint}.`;
+    setWorkspace('photo');
+  }
+
   async function loadPhotoFile(file) {
     try {
       photoStatus.textContent = 'Preparing image locally…';
@@ -520,7 +543,11 @@
     docDisplayMode = btn.dataset.docMode || 'bilingual';
     localStorage.setItem('hy_doc_mode', docDisplayMode);
     syncDocModeButtons();
-    renderDocument();
+    if (window.__hyPdfReader?.isActive?.()) {
+      window.__hyPdfReader.setDisplayMode(docDisplayMode);
+    } else {
+      renderDocument();
+    }
   });
   syncDocModeButtons();
 
@@ -704,6 +731,8 @@
   }
 
   function applyLoadedDocument(loaded, sourceMeta) {
+    window.__hyPdfReader?.close?.();
+    docTranslateAllBtn.classList.remove('hidden');
     docCancelFlag = true;
     docTranslating = false;
     docStopBtn.classList.add('hidden');
@@ -716,6 +745,15 @@
 
   async function openDocumentFromFileObject(file) {
     if (!file) return;
+    if (/\.pdf$/i.test(file.name || '') || file.type === 'application/pdf') {
+      currentDoc = null;
+      docReader.classList.add('hidden');
+      docDropzone.classList.add('hidden');
+      docTranslateAllBtn.classList.add('hidden');
+      docStopBtn.classList.add('hidden');
+      await window.__hyPdfReader?.openFromFile?.(file);
+      return;
+    }
     try {
       showDocError('');
       const content = await file.text();
@@ -740,11 +778,20 @@
       if (window.__TAURI__?.dialog?.open) {
         const path = await window.__TAURI__.dialog.open({
           multiple: false,
-          filters: [{ name: 'Documents (Markdown, TXT, HTML)', extensions: ['md', 'markdown', 'txt', 'html', 'htm'] }],
+          filters: [{ name: 'Documents (PDF, Markdown, TXT, HTML)', extensions: ['pdf', 'md', 'markdown', 'txt', 'html', 'htm'] }],
         });
         if (!path) return;
         const picked = Array.isArray(path) ? path[0] : path;
         if (!picked) return;
+        if (/\.pdf$/i.test(picked)) {
+          currentDoc = null;
+          docReader.classList.add('hidden');
+          docDropzone.classList.add('hidden');
+          docTranslateAllBtn.classList.add('hidden');
+          docStopBtn.classList.add('hidden');
+          await window.__hyPdfReader?.openFromPath?.(picked);
+          return;
+        }
         const loaded = await invoke('load_text_document', { path: picked });
         applyLoadedDocument(loaded, { kind: 'path', path: picked });
         return;
@@ -851,6 +898,10 @@
   });
 
   docClearCacheBtn.addEventListener('click', async () => {
+    if (window.__hyPdfReader?.isActive?.()) {
+      await window.__hyPdfReader.clearCache();
+      return;
+    }
     if (!currentDoc) return;
     try {
       await invoke('clear_document_cache', { docHash: currentDoc.doc_hash });
@@ -862,10 +913,9 @@
     }
   });
 
-  async function exportCurrentDocument(format) {
-    if (!currentDoc) return;
+  async function exportBilingualPayload(title, format, blocks, translations) {
     const ext = format === 'html' ? 'html' : 'md';
-    const baseName = currentDoc.title.replace(/\.[^.]+$/, '') || 'document';
+    const baseName = String(title || 'document').replace(/\.[^.]+$/, '') || 'document';
     const defaultName = `${baseName}.bilingual.${ext}`;
 
     try {
@@ -876,14 +926,17 @@
         });
         if (!savePath) return;
         await invoke('export_document_bilingual', {
-          title: currentDoc.title,
+          title,
           format: ext,
-          blocks: currentDoc.blocks,
-          translations: docTranslations,
+          blocks,
+          translations,
           savePath,
         });
         docProgressText.textContent = `Exported ${defaultName} ✓`;
-        setTimeout(updateDocProgress, 2000);
+        setTimeout(() => {
+          if (window.__hyPdfReader?.isActive?.()) window.__hyPdfReader.updateProgress();
+          else updateDocProgress();
+        }, 2000);
         return;
       }
     } catch (_) {
@@ -892,10 +945,10 @@
 
     try {
       const content = await invoke('export_document_bilingual', {
-        title: currentDoc.title,
+        title,
         format: ext,
-        blocks: currentDoc.blocks,
-        translations: docTranslations,
+        blocks,
+        translations,
         savePath: null,
       });
       const blob = new Blob([content], { type: ext === 'html' ? 'text/html;charset=utf-8' : 'text/markdown;charset=utf-8' });
@@ -910,10 +963,26 @@
     }
   }
 
+  async function exportCurrentDocument(format) {
+    if (window.__hyPdfReader?.isActive?.()) {
+      const payload = window.__hyPdfReader.getExportPayload();
+      if (payload) {
+        await exportBilingualPayload(payload.title, format, payload.blocks, payload.translations);
+      }
+      return;
+    }
+    if (!currentDoc) return;
+    await exportBilingualPayload(currentDoc.title, format, currentDoc.blocks, docTranslations);
+  }
+
   docExportMdBtn.addEventListener('click', () => exportCurrentDocument('md'));
   docExportHtmlBtn.addEventListener('click', () => exportCurrentDocument('html'));
 
   async function onTranslationSettingsChanged() {
+    if (window.__hyPdfReader?.isActive?.()) {
+      await window.__hyPdfReader.onTranslationSettingsChanged();
+      return;
+    }
     if (!currentDoc || !docLastSource || docTranslating) return;
     try {
       let reloaded = null;
@@ -932,12 +1001,16 @@
     } catch (_) {}
   }
 
-  // Expose hooks to app.js
+  // Expose hooks to app.js and pdf_reader.js
   window.__hyPhotoDoc = {
     showDictionary: () => setWorkspace('dict'),
     syncAiProfiles,
     syncPlatformInfo,
     onTranslationSettingsChanged,
+    openPhotoFromDataUrl: loadPhotoDataUrlDirectly,
+    showDocError,
+    getDocDisplayMode: () => docDisplayMode,
+    isDocWorkspaceActive: () => activeWorkspace === 'doc',
   };
 
   syncAiProfiles(ui.getAiConfig());

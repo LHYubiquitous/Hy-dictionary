@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 /// 2 MiB ceiling for imported text/markdown/html documents.
 pub const MAX_DOC_BYTES: usize = 2 * 1024 * 1024;
+/// 80 MiB ceiling for imported PDF documents.
+pub const MAX_PDF_BYTES: usize = 80 * 1024 * 1024;
 /// Maximum parsed structural blocks per document.
 pub const MAX_BLOCKS: usize = 4000;
 /// Safe byte budget per single translation request (well below `translate.rs`'s 12 KiB cap).
@@ -52,6 +54,27 @@ pub struct DocBlockTranslation {
     pub network: String,
     #[serde(default)]
     pub cached: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LoadedPdfMeta {
+    pub title: String,
+    pub doc_hash: String,
+    pub byte_len: usize,
+    pub pdf_url: String,
+    pub engine_sig: String,
+    pub cached_translations: HashMap<String, DocBlockTranslation>,
+}
+
+/// Raw positioned text run extracted from `PDF.js` `page.getTextContent()`.
+/// Coordinates are in top-left normalized or PDF viewport points (`x`, `y` top-left origin).
+#[derive(Debug, Clone, Deserialize)]
+pub struct PdfTextItem {
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -143,6 +166,427 @@ pub fn clear_doc_cache(app_data_dir: &Path, doc_hash: &str) -> Result<(), String
         std::fs::remove_file(&path).map_err(|e| format!("Failed to clear doc cache: {e}"))?;
     }
     Ok(())
+}
+
+pub fn hydrate_cache_for_engine(
+    app_data_dir: &Path,
+    doc_hash: &str,
+    engine_sig: &str,
+) -> HashMap<String, DocBlockTranslation> {
+    let disk = load_disk_cache(app_data_dir, doc_hash);
+    let prefix = format!("{engine_sig}|");
+    let mut out = HashMap::new();
+    for (k, mut v) in disk.entries {
+        if let Some(block_hash) = k.strip_prefix(&prefix) {
+            v.cached = true;
+            out.insert(block_hash.to_owned(), v);
+        }
+    }
+    out
+}
+
+pub fn load_pdf_from_path(
+    path: &Path,
+    app_data_dir: &Path,
+    engine_sig: &str,
+) -> Result<(LoadedPdfMeta, Vec<u8>), String> {
+    let title = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("Untitled.pdf")
+        .to_owned();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext != "pdf" {
+        return Err(format!("Expected a .pdf file, got '.{ext}'."));
+    }
+    let meta = std::fs::metadata(path).map_err(|e| format!("Cannot read PDF file: {e}"))?;
+    if !meta.is_file() {
+        return Err("Selected PDF path is not a regular file.".to_owned());
+    }
+    if meta.len() as usize > MAX_PDF_BYTES {
+        return Err(format!(
+            "PDF exceeds size limit ({} MiB max).",
+            MAX_PDF_BYTES / (1024 * 1024)
+        ));
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("Failed to read PDF: {e}"))?;
+    let head = &bytes[..bytes.len().min(1024)];
+    if !head.windows(5).any(|w| w == b"%PDF-") {
+        return Err("File does not have a valid %PDF- header.".to_owned());
+    }
+    let doc_hash = fnv1a_64_hex(&bytes);
+    let pdf_url = format!("{}/pdf/{doc_hash}", hy_core::sanitize::resource_base_url());
+    let cached_translations = hydrate_cache_for_engine(app_data_dir, &doc_hash, engine_sig);
+    let byte_len = bytes.len();
+    Ok((
+        LoadedPdfMeta {
+            title,
+            doc_hash,
+            byte_len,
+            pdf_url,
+            engine_sig: engine_sig.to_owned(),
+            cached_translations,
+        },
+        bytes,
+    ))
+}
+
+fn is_page_number_noise(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() || t.len() > 24 {
+        return false;
+    }
+    let stripped = t.trim_matches(|c: char| matches!(c, '-' | '–' | '—' | '[' | ']' | '(' | ')' | ' ' | '|'));
+    if !stripped.is_empty() && stripped.chars().all(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    let low = t.to_ascii_lowercase();
+    (low.starts_with("page ") || low.starts_with("p. "))
+        && low.chars().any(|c| c.is_ascii_digit())
+        && low.split_whitespace().count() <= 4
+}
+
+fn join_pdf_lines(prev: &str, next: &str) -> String {
+    let p = prev.trim_end();
+    let n = next.trim_start();
+    if p.is_empty() {
+        return n.to_owned();
+    }
+    if n.is_empty() {
+        return p.to_owned();
+    }
+    // Rejoin hyphenated line wraps (`trans-\nformer` -> `transformer`)
+    if let Some(stripped) = p.strip_suffix('-').or_else(|| p.strip_suffix('\u{00AD}')) {
+        let prev_alpha = stripped
+            .chars()
+            .last()
+            .map(|c| c.is_ascii_alphabetic())
+            .unwrap_or(false);
+        let next_lower = n
+            .chars()
+            .next()
+            .map(|c| c.is_ascii_lowercase())
+            .unwrap_or(false);
+        if prev_alpha && next_lower {
+            return format!("{stripped}{n}");
+        }
+    }
+    let last_cjk = p
+        .chars()
+        .last()
+        .map(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+        .unwrap_or(false);
+    let next_cjk = n
+        .chars()
+        .next()
+        .map(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+        .unwrap_or(false);
+    if last_cjk && next_cjk {
+        format!("{p}{n}")
+    } else {
+        format!("{p} {n}")
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PdfLine {
+    text: String,
+    x: f32,
+    right: f32,
+    y: f32,
+    height: f32,
+}
+
+fn assemble_pdf_lines(mut items: Vec<PdfTextItem>) -> Vec<PdfLine> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    items.sort_by(|a, b| {
+        let tol = a.height.min(b.height).max(6.0) * 0.45;
+        if (a.y - b.y).abs() <= tol {
+            a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal)
+        } else {
+            a.y.partial_cmp(&b.y).unwrap_or(std::cmp::Ordering::Equal)
+        }
+    });
+
+    let mut lines: Vec<PdfLine> = Vec::new();
+    for item in items {
+        let txt = item.text.trim();
+        if txt.is_empty() {
+            continue;
+        }
+        let h = item.height.max(6.0);
+        let right = item.x + item.width.max(0.0);
+
+        if let Some(last) = lines.last_mut() {
+            let tol = last.height.min(h) * 0.48;
+            if (item.y - last.y).abs() <= tol {
+                let gap = item.x - last.right;
+                let need_space = gap > h * 0.14
+                    && !last.text.ends_with(' ')
+                    && !txt.starts_with(' ')
+                    && !matches!(txt.chars().next(), Some(',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '。' | '，' | '；' | '：'));
+                let last_cjk = last
+                    .text
+                    .chars()
+                    .last()
+                    .map(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+                    .unwrap_or(false);
+                let next_cjk = txt
+                    .chars()
+                    .next()
+                    .map(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+                    .unwrap_or(false);
+                if need_space && !(last_cjk && next_cjk && gap < h * 0.6) {
+                    last.text.push(' ');
+                }
+                last.text.push_str(txt);
+                last.right = last.right.max(right);
+                last.height = last.height.max(h);
+                continue;
+            }
+        }
+        lines.push(PdfLine {
+            text: txt.to_owned(),
+            x: item.x,
+            right,
+            y: item.y,
+            height: h,
+        });
+    }
+    lines
+}
+
+fn lines_to_blocks(
+    lines: Vec<PdfLine>,
+    col_width: f32,
+    body_font: f32,
+    page_num: usize,
+    start_id: usize,
+) -> Vec<DocBlock> {
+    let mut blocks = Vec::new();
+    let mut cur_text = String::new();
+    let mut cur_kind = "paragraph";
+    let mut cur_level: u8 = 0;
+    let mut cur_prefix = String::new();
+    let mut prev_line: Option<PdfLine> = None;
+
+    let flush = |blocks: &mut Vec<DocBlock>,
+                 text: &mut String,
+                 kind: &str,
+                 level: u8,
+                 prefix: &mut String| {
+        let cleaned = normalize_ws(text);
+        text.clear();
+        let pre = std::mem::take(prefix);
+        if cleaned.is_empty() {
+            return;
+        }
+        let tr = is_translatable_prose(&cleaned);
+        let id = start_id + blocks.len();
+        let hash_in = format!("pdf:p{page_num}:{kind}:{pre}:{cleaned}");
+        blocks.push(DocBlock {
+            id,
+            kind: kind.to_owned(),
+            level,
+            prefix: pre,
+            lang: String::new(),
+            text: cleaned,
+            rows: Vec::new(),
+            translatable: tr,
+            hash: fnv1a_64_hex(hash_in.as_bytes()),
+        });
+    };
+
+    for line in lines {
+        let is_heading = line.height >= body_font * 1.18
+            && line.text.chars().count() <= 140
+            && !line.text.ends_with(',');
+
+        if is_heading {
+            flush(&mut blocks, &mut cur_text, cur_kind, cur_level, &mut cur_prefix);
+            let lvl = if line.height >= body_font * 1.55 {
+                1
+            } else if line.height >= body_font * 1.32 {
+                2
+            } else {
+                3
+            };
+            cur_kind = "heading";
+            cur_level = lvl;
+            cur_text = line.text.clone();
+            prev_line = Some(line);
+            continue;
+        }
+
+        if let Some((indent, marker, body)) = parse_list_marker(&line.text) {
+            flush(&mut blocks, &mut cur_text, cur_kind, cur_level, &mut cur_prefix);
+            cur_kind = "list_item";
+            cur_level = indent;
+            cur_prefix = marker;
+            cur_text = body;
+            prev_line = Some(line);
+            continue;
+        }
+
+        let should_merge = if let Some(prev) = &prev_line {
+            if cur_kind == "heading" {
+                // Allow multi-line heading if same large font size and tight vertical gap
+                let same_big = (line.height - prev.height).abs() <= prev.height * 0.15;
+                let v_gap = line.y - (prev.y + prev.height);
+                same_big && v_gap >= -prev.height * 0.3 && v_gap <= prev.height * 0.8
+            } else {
+                let avg_h = (prev.height + line.height) * 0.5;
+                let v_gap = line.y - (prev.y + prev.height);
+                let prev_w = (prev.right - prev.x).max(0.0);
+                let prev_ended_short = prev_w < col_width * 0.68
+                    && prev
+                        .text
+                        .trim_end()
+                        .ends_with(|c| matches!(c, '.' | '!' | '?' | '。' | '！' | '？' | ':'));
+                let indented_new_para = (line.x - prev.x) > avg_h * 1.1
+                    && prev
+                        .text
+                        .trim_end()
+                        .ends_with(|c| matches!(c, '.' | '!' | '?' | '。' | '！' | '？'));
+                v_gap >= -avg_h * 0.35
+                    && v_gap <= avg_h * 0.95
+                    && !prev_ended_short
+                    && !indented_new_para
+            }
+        } else {
+            false
+        };
+
+        if should_merge && !cur_text.is_empty() {
+            cur_text = join_pdf_lines(&cur_text, &line.text);
+            prev_line = Some(line);
+        } else {
+            flush(&mut blocks, &mut cur_text, cur_kind, cur_level, &mut cur_prefix);
+            cur_kind = "paragraph";
+            cur_level = 0;
+            cur_text = line.text.clone();
+            prev_line = Some(line);
+        }
+    }
+    flush(&mut blocks, &mut cur_text, cur_kind, cur_level, &mut cur_prefix);
+    blocks
+}
+
+/// Reconstructs clean, reading-order structural blocks from raw positioned `PDF.js` text items.
+/// Handles single-column and two-column academic papers, removes header/footer page-number noise,
+/// classifies headings/lists, and repairs hyphenated line wraps.
+pub fn reconstruct_pdf_page_blocks(
+    items: Vec<PdfTextItem>,
+    page_width: f32,
+    page_height: f32,
+    page_num: usize,
+) -> Vec<DocBlock> {
+    let pw = page_width.max(100.0);
+    let ph = page_height.max(100.0);
+
+    // 1. Filter empty items and obvious header/footer page-number noise
+    let filtered: Vec<PdfTextItem> = items
+        .into_iter()
+        .filter(|it| {
+            let t = it.text.trim();
+            if t.is_empty() {
+                return false;
+            }
+            let in_margin = it.y < ph * 0.065 || it.y > ph * 0.925;
+            !(in_margin && is_page_number_noise(t))
+        })
+        .collect();
+    if filtered.is_empty() {
+        return Vec::new();
+    }
+
+    // 2. Estimate median body font height
+    let mut heights: Vec<f32> = filtered
+        .iter()
+        .filter(|it| it.text.trim().chars().count() >= 3)
+        .map(|it| it.height.max(6.0))
+        .collect();
+    if heights.is_empty() {
+        heights.push(11.0);
+    }
+    heights.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let body_font = heights[heights.len() / 2];
+
+    // 3. Detect two-column layout in the page body region
+    let gutter_left = pw * 0.46;
+    let gutter_right = pw * 0.54;
+    let mut left_count = 0usize;
+    let mut right_count = 0usize;
+    let mut cross_count = 0usize;
+
+    for it in &filtered {
+        if it.y < ph * 0.10 || it.y > ph * 0.90 {
+            continue;
+        }
+        let r = it.x + it.width.max(0.0);
+        if r <= gutter_right {
+            left_count += 1;
+        } else if it.x >= gutter_left {
+            right_count += 1;
+        } else {
+            cross_count += 1;
+        }
+    }
+    let body_total = left_count + right_count + cross_count;
+    let is_two_col = body_total >= 14
+        && left_count * 4 >= body_total
+        && right_count * 4 >= body_total
+        && cross_count * 8 <= body_total;
+
+    if !is_two_col {
+        let lines = assemble_pdf_lines(filtered);
+        return lines_to_blocks(lines, pw * 0.82, body_font, page_num, 0);
+    }
+
+    // Two-column split: top wide banner -> left column -> right column -> bottom wide footer
+    let mid_x = pw * 0.5;
+    let mut top_wide = Vec::new();
+    let mut col_left = Vec::new();
+    let mut col_right = Vec::new();
+    let mut bot_wide = Vec::new();
+
+    for it in filtered {
+        let r = it.x + it.width.max(0.0);
+        let spans_center = it.x < gutter_left && r > gutter_right;
+        if spans_center {
+            if it.y < ph * 0.45 {
+                top_wide.push(it);
+            } else {
+                bot_wide.push(it);
+            }
+        } else if (it.x + r) * 0.5 < mid_x {
+            col_left.push(it);
+        } else {
+            col_right.push(it);
+        }
+    }
+
+    let mut all_blocks = Vec::new();
+    for (region, width) in [
+        (top_wide, pw * 0.82),
+        (col_left, pw * 0.42),
+        (col_right, pw * 0.42),
+        (bot_wide, pw * 0.82),
+    ] {
+        if region.is_empty() {
+            continue;
+        }
+        let lines = assemble_pdf_lines(region);
+        let part = lines_to_blocks(lines, width, body_font, page_num, all_blocks.len());
+        all_blocks.extend(part);
+    }
+    all_blocks
 }
 
 /// Returns true if the text contains meaningful natural language prose worth translating.
@@ -1682,5 +2126,45 @@ fn main() { println!("keep untouched"); }
         write_export_file(&ok_path, "# ok\n").unwrap();
         assert_eq!(std::fs::read_to_string(&ok_path).unwrap(), "# ok\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reconstructs_two_column_pdf_reading_order_hyphens_and_strips_page_numbers() {
+        let pw = 600.0;
+        let ph = 800.0;
+        let mut items = vec![
+            // Top full-width title
+            PdfTextItem { text: "Neural Translation Study".into(), x: 140.0, y: 50.0, width: 320.0, height: 18.0 },
+            // Left column (8 items across lines)
+            PdfTextItem { text: "Left col para one".into(), x: 40.0, y: 120.0, width: 220.0, height: 11.0 },
+            PdfTextItem { text: "tests an algo-".into(), x: 40.0, y: 134.0, width: 210.0, height: 11.0 },
+            PdfTextItem { text: "rithm cleanly.".into(), x: 40.0, y: 148.0, width: 120.0, height: 11.0 },
+            PdfTextItem { text: "Left col line four".into(), x: 40.0, y: 180.0, width: 210.0, height: 11.0 },
+            PdfTextItem { text: "continues nicely.".into(), x: 40.0, y: 194.0, width: 180.0, height: 11.0 },
+            PdfTextItem { text: "Left col extra A.".into(), x: 40.0, y: 220.0, width: 180.0, height: 11.0 },
+            PdfTextItem { text: "Left col extra B.".into(), x: 40.0, y: 250.0, width: 180.0, height: 11.0 },
+            // Right column (7 items)
+            PdfTextItem { text: "Right col begins here".into(), x: 320.0, y: 120.0, width: 220.0, height: 11.0 },
+            PdfTextItem { text: "after left column ends.".into(), x: 320.0, y: 134.0, width: 210.0, height: 11.0 },
+            PdfTextItem { text: "Right col extra A.".into(), x: 320.0, y: 170.0, width: 180.0, height: 11.0 },
+            PdfTextItem { text: "Right col extra B.".into(), x: 320.0, y: 200.0, width: 180.0, height: 11.0 },
+            PdfTextItem { text: "Right col extra C.".into(), x: 320.0, y: 230.0, width: 180.0, height: 11.0 },
+            PdfTextItem { text: "Right col extra D.".into(), x: 320.0, y: 260.0, width: 180.0, height: 11.0 },
+            PdfTextItem { text: "Right col extra E.".into(), x: 320.0, y: 290.0, width: 180.0, height: 11.0 },
+            // Bottom page number noise
+            PdfTextItem { text: "12".into(), x: 290.0, y: 765.0, width: 20.0, height: 10.0 },
+        ];
+        // Shuffle slightly to verify sorting
+        items.reverse();
+        let blocks = reconstruct_pdf_page_blocks(items, pw, ph, 1);
+        assert_eq!(blocks[0].kind, "heading");
+        assert_eq!(blocks[0].text, "Neural Translation Study");
+        assert_eq!(blocks[1].text, "Left col para one tests an algorithm cleanly.");
+        // Right column must come AFTER all left column blocks
+        let left_pos = blocks.iter().position(|b| b.text.contains("Left col extra B")).unwrap();
+        let right_pos = blocks.iter().position(|b| b.text.contains("Right col begins here")).unwrap();
+        assert!(right_pos > left_pos);
+        // Page number "12" must be stripped
+        assert!(!blocks.iter().any(|b| b.text == "12"));
     }
 }

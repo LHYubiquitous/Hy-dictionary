@@ -22,7 +22,10 @@ mod secrets;
 mod translate;
 mod vision;
 use ai::{AiConfig, AiConfigView, AiProfile, AiSupplementResponse};
-use doc_translate::{BlockTranslateResponse, DocBlock, DocBlockTranslation, LoadedDocument};
+use doc_translate::{
+    BlockTranslateResponse, DocBlock, DocBlockTranslation, LoadedDocument, LoadedPdfMeta,
+    PdfTextItem,
+};
 use history::HistoryStore;
 use translate::{OfflineModelStatus, TranslationResult, TranslationSettings};
 use vision::PhotoTranslateResponse;
@@ -42,6 +45,7 @@ struct Inner {
     ai: AiConfig,
     ai_cache: HashMap<String, AiSupplementResponse>,
     photo_cache: HashMap<String, PhotoTranslateResponse>,
+    active_pdf: Option<(String, Vec<u8>)>,
     history: HistoryStore,
 }
 
@@ -1167,6 +1171,75 @@ fn clear_document_cache(doc_hash: String, state: tauri::State<AppState>) -> Resu
     doc_translate::clear_doc_cache(&inner.app_data_dir, &doc_hash)
 }
 
+/// Phase B: loads a local text-based PDF into memory and serves it via `hyres://localhost/pdf/<hash>`
+/// (or `http://hyres.localhost/pdf/<hash>` on Windows/Android) with hydrated disk translation cache.
+#[tauri::command]
+async fn load_pdf_document(
+    path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<LoadedPdfMeta, String> {
+    let (app_data_dir, engine_sig) = {
+        let inner = lock(&state)?;
+        let ai_profile = active_translation_ai_profile(&inner);
+        let sig = doc_translate::engine_signature(&inner.translation, ai_profile.as_ref());
+        (inner.app_data_dir.clone(), sig)
+    };
+    let file_path = PathBuf::from(path);
+    let (meta, bytes) = tauri::async_runtime::spawn_blocking(move || {
+        doc_translate::load_pdf_from_path(&file_path, &app_data_dir, &engine_sig)
+    })
+    .await
+    .map_err(|e| format!("Load PDF task failed: {e}"))??;
+
+    let mut inner = lock(&state)?;
+    inner.active_pdf = Some((meta.doc_hash.clone(), bytes));
+    Ok(meta)
+}
+
+/// Returns the active PDF's raw bytes over Tauri 2 binary IPC (`ArrayBuffer`, zero base64/JSON bloat),
+/// avoiding custom-URI-scheme limitations inside WKWebView Web Workers.
+#[tauri::command]
+fn get_active_pdf_bytes(
+    doc_hash: String,
+    state: tauri::State<AppState>,
+) -> Result<tauri::ipc::Response, String> {
+    let inner = lock(&state)?;
+    if let Some((hash, bytes)) = &inner.active_pdf {
+        if hash == &doc_hash {
+            return Ok(tauri::ipc::Response::new(bytes.clone()));
+        }
+    }
+    Err("PDF bytes not loaded.".to_owned())
+}
+
+/// Hydrates cached translations for a PDF opened directly in WebView (drag-drop / mobile picker).
+#[tauri::command]
+fn hydrate_pdf_cache(
+    doc_hash: String,
+    state: tauri::State<AppState>,
+) -> Result<HashMap<String, DocBlockTranslation>, String> {
+    let inner = lock(&state)?;
+    let ai_profile = active_translation_ai_profile(&inner);
+    let sig = doc_translate::engine_signature(&inner.translation, ai_profile.as_ref());
+    Ok(doc_translate::hydrate_cache_for_engine(
+        &inner.app_data_dir,
+        &doc_hash,
+        &sig,
+    ))
+}
+
+/// Reconstructs clean reading-order structural blocks (1-col / 2-col, hyphen repair, heading detection)
+/// from raw positioned `PDF.js` text items for a single page.
+#[tauri::command]
+fn reconstruct_pdf_page(
+    items: Vec<PdfTextItem>,
+    page_width: f32,
+    page_height: f32,
+    page_num: usize,
+) -> Vec<DocBlock> {
+    doc_translate::reconstruct_pdf_page_blocks(items, page_width, page_height, page_num)
+}
+
 #[tauri::command]
 fn export_document_bilingual(
     title: String,
@@ -1231,6 +1304,7 @@ fn build_state(app_data_dir: PathBuf) -> AppState {
         ai,
         ai_cache: HashMap::new(),
         photo_cache: HashMap::new(),
+        active_pdf: None,
         history,
     };
     if let Some(e) = load_error {
@@ -1261,6 +1335,21 @@ fn serve_resource(state: &AppState, path: &str) -> Response<Vec<u8>> {
     let Some((id_str, key)) = trimmed.split_once('/') else {
         return reply(StatusCode::BAD_REQUEST, "text/plain", b"bad resource path".to_vec());
     };
+    if id_str == "pdf" {
+        let Ok(guard) = state.0.lock() else {
+            return reply(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "text/plain",
+                b"state poisoned".to_vec(),
+            );
+        };
+        if let Some((hash, bytes)) = &guard.active_pdf {
+            if hash == key {
+                return reply(StatusCode::OK, "application/pdf", bytes.clone());
+            }
+        }
+        return reply(StatusCode::NOT_FOUND, "text/plain", b"pdf not loaded".to_vec());
+    }
     let Ok(source_id) = id_str.parse::<u32>() else {
         return reply(StatusCode::BAD_REQUEST, "text/plain", b"bad source id".to_vec());
     };
@@ -1342,6 +1431,10 @@ pub fn run() {
             parse_text_document,
             translate_document_block,
             clear_document_cache,
+            load_pdf_document,
+            get_active_pdf_bytes,
+            hydrate_pdf_cache,
+            reconstruct_pdf_page,
             export_document_bilingual,
             search
         ])
@@ -1398,6 +1491,7 @@ mod tests {
             ai: AiConfig::default(),
             ai_cache: HashMap::new(),
             photo_cache: HashMap::new(),
+            active_pdf: None,
             history: HistoryStore::default(),
         };
         let res = execute_search(&inner, "run");

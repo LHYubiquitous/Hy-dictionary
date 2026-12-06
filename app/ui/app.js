@@ -730,7 +730,7 @@ async function showSelectionPreview(text, rect) {
 
 document.addEventListener('mouseup', (ev) => {
   if (popover.contains(ev.target) || settingsModal.contains(ev.target)) return;
-  const inSelectable = ev.target.closest?.('.sentence-tokens, .structured-body, .photo-bilingual, .doc-bilingual');
+  const inSelectable = ev.target.closest?.('.sentence-tokens, .structured-body, .photo-bilingual, .doc-bilingual, .pdf-text-layer');
   if (!inSelectable) {
     hidePopover();
     return;

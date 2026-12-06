@@ -8,6 +8,7 @@ const htmlPath = path.join(root, "ui", "index.html");
 const jsFiles = [
   path.join(root, "ui", "app.js"),
   path.join(root, "ui", "photo_doc.js"),
+  path.join(root, "ui", "pdf_reader.js"),
 ];
 
 for (const jsPath of jsFiles) {
@@ -28,8 +29,8 @@ for (const jsPath of jsFiles) {
       missing.push(`${path.basename(jsPath)}:#${id}`);
     }
   }
-  if (path.basename(jsPath) === "photo_doc.js" && /\.innerHTML\b/.test(js)) {
-    console.error("Security audit failed: photo_doc.js must not use innerHTML");
+  if ((path.basename(jsPath) === "photo_doc.js" || path.basename(jsPath) === "pdf_reader.js") && /\.innerHTML\b/.test(js)) {
+    console.error(`Security audit failed: ${path.basename(jsPath)} must not use innerHTML`);
     process.exit(1);
   }
 }
