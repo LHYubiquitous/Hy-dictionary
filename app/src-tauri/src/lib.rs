@@ -710,6 +710,87 @@ fn mark_self_copy(text: String, state: tauri::State<AppState>) -> Result<(), Str
 }
 
 #[cfg(desktop)]
+#[derive(Debug, Clone, Default, Serialize)]
+struct ShortcutStatus {
+    toggle_ok: bool,
+    toggle_error: Option<String>,
+    open_ok: bool,
+    open_error: Option<String>,
+}
+
+#[cfg(desktop)]
+struct ShortcutStatusState(Mutex<ShortcutStatus>);
+
+#[cfg(desktop)]
+fn toggle_main_window(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let visible = w.is_visible().unwrap_or(false);
+        let focused = w.is_focused().unwrap_or(false);
+        if visible && focused {
+            let _ = w.hide();
+        } else {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+            let _ = w.emit("focus-search-input", ());
+        }
+    }
+}
+
+#[cfg(desktop)]
+fn apply_global_shortcuts(app: &tauri::AppHandle, settings: &ClipboardSettings) -> ShortcutStatus {
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+
+    let mut st = ShortcutStatus::default();
+
+    let toggle_sc = settings.toggle_shortcut.trim();
+    if !toggle_sc.is_empty() {
+        match gs.on_shortcut(toggle_sc, |app, _sc, event| {
+            if event.state == ShortcutState::Pressed {
+                let state = app.state::<AppState>();
+                let updated = {
+                    let Ok(mut inner) = state.0.lock() else { return };
+                    inner.clipboard.enabled = !inner.clipboard.enabled;
+                    let _ = inner.clipboard.save(&inner.clipboard_path);
+                    inner.clipboard.clone()
+                };
+                sync_tray_and_emit(app, &updated);
+            }
+        }) {
+            Ok(_) => st.toggle_ok = true,
+            Err(e) => {
+                eprintln!("toggle shortcut registration failed ({toggle_sc}): {e}");
+                st.toggle_error = Some(e.to_string());
+            }
+        }
+    }
+
+    let open_sc = settings.open_app_shortcut.trim();
+    if !open_sc.is_empty() {
+        match gs.on_shortcut(open_sc, |app, _sc, event| {
+            if event.state == ShortcutState::Pressed {
+                toggle_main_window(app);
+            }
+        }) {
+            Ok(_) => st.open_ok = true,
+            Err(e) => {
+                eprintln!("open-app shortcut registration failed ({open_sc}): {e}");
+                st.open_error = Some(e.to_string());
+            }
+        }
+    }
+
+    if let Some(holder) = app.try_state::<ShortcutStatusState>() {
+        if let Ok(mut guard) = holder.0.lock() {
+            *guard = st.clone();
+        }
+    }
+    st
+}
+
+#[cfg(desktop)]
 fn sync_tray_and_emit(app: &tauri::AppHandle, settings: &ClipboardSettings) {
     if let Some(tray) = app.try_state::<TrayMenuState>() {
         let _ = tray.toggle_copy.set_checked(settings.enabled);
@@ -719,6 +800,16 @@ fn sync_tray_and_emit(app: &tauri::AppHandle, settings: &ClipboardSettings) {
         let _ = tray
             .mode_double
             .set_checked(settings.trigger_mode == "double");
+    }
+    if let Some(tray_icon) = app.tray_by_id("hy-tray") {
+        let title = if settings.enabled { "●" } else { "" };
+        let _ = tray_icon.set_title(Some(title));
+        let tip = if settings.enabled {
+            format!("Hy-dictionary · Copy Popup ON ({})", settings.trigger_mode)
+        } else {
+            "Hy-dictionary · Copy Popup OFF".to_owned()
+        };
+        let _ = tray_icon.set_tooltip(Some(&tip));
     }
     let _ = app.emit("clipboard-settings-changed", settings.clone());
 }
@@ -735,6 +826,26 @@ fn get_clipboard_settings(state: tauri::State<AppState>) -> Result<ClipboardSett
 }
 
 #[tauri::command]
+fn get_shortcut_status(app: tauri::AppHandle) -> serde_json::Value {
+    #[cfg(desktop)]
+    {
+        if let Some(holder) = app.try_state::<ShortcutStatusState>() {
+            if let Ok(guard) = holder.0.lock() {
+                return serde_json::to_value(&*guard).unwrap_or_default();
+            }
+        }
+    }
+    #[cfg(not(desktop))]
+    let _ = app;
+    serde_json::json!({
+        "toggle_ok": false,
+        "toggle_error": null,
+        "open_ok": false,
+        "open_error": null
+    })
+}
+
+#[tauri::command]
 fn set_clipboard_settings(
     mut settings: ClipboardSettings,
     app: tauri::AppHandle,
@@ -747,12 +858,21 @@ fn set_clipboard_settings(
     if settings.action != "popup" && settings.action != "main" {
         settings.action = "popup".to_owned();
     }
-    let saved = {
+    let (saved, shortcuts_changed) = {
         let mut inner = lock(&state)?;
+        let sc_changed = inner.clipboard.toggle_shortcut != settings.toggle_shortcut
+            || inner.clipboard.open_app_shortcut != settings.open_app_shortcut;
         settings.save(&inner.clipboard_path)?;
         inner.clipboard = settings;
-        inner.clipboard.clone()
+        (inner.clipboard.clone(), sc_changed)
     };
+    #[cfg(desktop)]
+    if shortcuts_changed {
+        let st = apply_global_shortcuts(&app, &saved);
+        let _ = app.emit("shortcut-status-changed", st);
+    }
+    #[cfg(not(desktop))]
+    let _ = shortcuts_changed;
     sync_tray_and_emit(&app, &saved);
     Ok(saved)
 }
@@ -1280,23 +1400,7 @@ pub fn run() {
     let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
 
     #[cfg(desktop)]
-    let builder = builder.plugin(
-        tauri_plugin_global_shortcut::Builder::new()
-            .with_handler(|app, _shortcut, event| {
-                use tauri_plugin_global_shortcut::ShortcutState;
-                if event.state == ShortcutState::Pressed {
-                    let state = app.state::<AppState>();
-                    let updated = {
-                        let Ok(mut inner) = state.0.lock() else { return };
-                        inner.clipboard.enabled = !inner.clipboard.enabled;
-                        let _ = inner.clipboard.save(&inner.clipboard_path);
-                        inner.clipboard.clone()
-                    };
-                    sync_tray_and_emit(app, &updated);
-                }
-            })
-            .build(),
-    );
+    let builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
 
     let app = builder
         .register_uri_scheme_protocol("hyres", |ctx, req| {
@@ -1399,8 +1503,13 @@ pub fn run() {
                     None::<&str>,
                 )?;
                 let sep = PredefinedMenuItem::separator(app)?;
-                let show_main =
-                    MenuItem::with_id(app, "show_main", "Show Hy-dictionary", true, None::<&str>)?;
+                let show_main = MenuItem::with_id(
+                    app,
+                    "show_main",
+                    "Show Hy-dictionary (⌥⇧D)",
+                    true,
+                    None::<&str>,
+                )?;
                 let quit_item =
                     MenuItem::with_id(app, "quit", "Quit Hy-dictionary", true, None::<&str>)?;
 
@@ -1472,20 +1581,14 @@ pub fn run() {
                 if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png")) {
                     tray_builder = tray_builder.icon(icon);
                 }
+                if initial_clip.enabled {
+                    tray_builder = tray_builder.title("●");
+                }
                 let _ = tray_builder.build(app);
 
-                // 5. Register global toggle shortcut (Option+Shift+C / Alt+Shift+C)
-                {
-                    use tauri_plugin_global_shortcut::GlobalShortcutExt;
-                    let sc = if initial_clip.toggle_shortcut.trim().is_empty() {
-                        "Alt+Shift+C"
-                    } else {
-                        initial_clip.toggle_shortcut.trim()
-                    };
-                    if let Err(e) = app.global_shortcut().register(sc) {
-                        eprintln!("global shortcut registration skipped ({sc}): {e}");
-                    }
-                }
+                // 5. Register both global shortcuts (Toggle Copy Popup + Show/Hide App)
+                app.manage(ShortcutStatusState(Mutex::new(ShortcutStatus::default())));
+                let _ = apply_global_shortcuts(app.handle(), &initial_clip);
 
                 // 6. Start background native clipboard watcher thread
                 spawn_clipboard_watcher(app.handle().clone(), Arc::clone(&inner_arc));
@@ -1526,6 +1629,7 @@ pub fn run() {
             mark_self_copy,
             get_clipboard_settings,
             set_clipboard_settings,
+            get_shortcut_status,
             set_popup_pinned,
             hide_popup,
             open_in_main_tab,

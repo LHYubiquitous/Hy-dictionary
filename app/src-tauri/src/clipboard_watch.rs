@@ -18,6 +18,8 @@ pub struct ClipboardSettings {
     pub double_window_ms: u64,
     #[serde(default = "default_shortcut")]
     pub toggle_shortcut: String,
+    #[serde(default = "default_open_shortcut")]
+    pub open_app_shortcut: String,
 }
 
 fn default_trigger_mode() -> String {
@@ -36,6 +38,10 @@ fn default_shortcut() -> String {
     "Alt+Shift+C".to_owned()
 }
 
+fn default_open_shortcut() -> String {
+    "Alt+Shift+D".to_owned()
+}
+
 impl Default for ClipboardSettings {
     fn default() -> Self {
         Self {
@@ -44,6 +50,7 @@ impl Default for ClipboardSettings {
             action: default_action(),
             double_window_ms: default_double_window_ms(),
             toggle_shortcut: default_shortcut(),
+            open_app_shortcut: default_open_shortcut(),
         }
     }
 }

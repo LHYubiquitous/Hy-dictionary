@@ -175,29 +175,112 @@ function autoGrowInput() {
   q.style.height = `${Math.min(200, Math.max(36, q.scrollHeight))}px`;
 }
 
-// Native Rust Clipboard Watch & Floating Popup (synced with Tray Icon, Global Shortcut ⌥⇧C, and Settings)
+// Native Rust Clipboard Watch, Floating Popup & Global Shortcuts
 const clipEnabledInput = document.getElementById('clip-enabled');
 const clipTriggerSelect = document.getElementById('clip-trigger-mode');
 const clipActionSelect = document.getElementById('clip-action');
+const clipToggleScBtn = document.getElementById('clip-toggle-sc-btn');
+const clipToggleScStatus = document.getElementById('clip-toggle-sc-status');
+const clipOpenScBtn = document.getElementById('clip-open-sc-btn');
+const clipOpenScStatus = document.getElementById('clip-open-sc-status');
+const isMacPlatform = /Mac/i.test(navigator.platform || navigator.userAgent || '');
+
 let clipSettings = {
   enabled: false,
   trigger_mode: 'double',
   action: 'popup',
   double_window_ms: 650,
   toggle_shortcut: 'Alt+Shift+C',
+  open_app_shortcut: 'Alt+Shift+D',
 };
+
+function formatShortcutLabel(sc) {
+  if (!sc) return 'Not set';
+  if (!isMacPlatform) return sc;
+  return sc
+    .replace(/Super\+/gi, '⌘')
+    .replace(/Command\+/gi, '⌘')
+    .replace(/Control\+/gi, '⌃')
+    .replace(/Ctrl\+/gi, '⌃')
+    .replace(/Alt\+/gi, '⌥')
+    .replace(/Option\+/gi, '⌥')
+    .replace(/Shift\+/gi, '⇧');
+}
+
+function eventToTauriShortcut(ev) {
+  const mods = [];
+  if (ev.metaKey) mods.push('Super');
+  if (ev.ctrlKey) mods.push('Control');
+  if (ev.altKey) mods.push('Alt');
+  if (ev.shiftKey) mods.push('Shift');
+  if (mods.length === 0) return null;
+  const code = ev.code || '';
+  if (['MetaLeft', 'MetaRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'ShiftLeft', 'ShiftRight'].includes(code)) {
+    return null;
+  }
+  let key = '';
+  if (/^Key([A-Z])$/.test(code)) key = code.slice(3);
+  else if (/^Digit([0-9])$/.test(code)) key = code.slice(5);
+  else if (code === 'Space') key = 'Space';
+  else if (/^F([1-9]|1[0-2])$/.test(code)) key = code;
+  else return null;
+  return `${mods.join('+')}+${key}`;
+}
+
+function bindShortcutRecorder(btn, field) {
+  if (!btn) return;
+  btn.addEventListener('click', () => {
+    btn.textContent = 'Press keys…';
+    const onKey = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (ev.key === 'Escape') {
+        cleanup();
+        syncClipboardUI();
+        return;
+      }
+      const combo = eventToTauriShortcut(ev);
+      if (!combo) return;
+      cleanup();
+      persistClipboardSettings({ [field]: combo });
+    };
+    const cleanup = () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('blur', cleanup);
+    };
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('blur', cleanup);
+  });
+}
+
+function renderShortcutStatus(st) {
+  if (!st) return;
+  if (clipToggleScStatus) {
+    clipToggleScStatus.textContent = st.toggle_ok
+      ? 'Active ✓ (click button to change)'
+      : (st.toggle_error ? `Conflict: ${st.toggle_error} — click button to pick another` : 'Not registered');
+  }
+  if (clipOpenScStatus) {
+    clipOpenScStatus.textContent = st.open_ok
+      ? 'Active ✓ (shows/hides app & focuses search)'
+      : (st.open_error ? `Conflict: ${st.open_error} — click button to pick another` : 'Not registered');
+  }
+}
 
 function syncClipboardUI() {
   const on = Boolean(clipSettings.enabled);
   const modeLabel = clipSettings.trigger_mode === 'single' ? 'Single Copy' : 'Double 2× ⌘C';
+  const scLabel = formatShortcutLabel(clipSettings.toggle_shortcut);
   clipboardToggleBtn.classList.toggle('active', on);
   clipboardToggleBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
   clipboardToggleBtn.title = on
-    ? `Copy Popup: ON (${modeLabel}) · ⌥⇧C`
-    : `Copy Popup: OFF (${modeLabel}) · ⌥⇧C`;
+    ? `Copy Popup: ON (${modeLabel}) · ${scLabel}`
+    : `Copy Popup: OFF (${modeLabel}) · ${scLabel}`;
   if (clipEnabledInput) clipEnabledInput.checked = on;
   if (clipTriggerSelect) clipTriggerSelect.value = clipSettings.trigger_mode || 'double';
   if (clipActionSelect) clipActionSelect.value = clipSettings.action || 'popup';
+  if (clipToggleScBtn) clipToggleScBtn.textContent = formatShortcutLabel(clipSettings.toggle_shortcut);
+  if (clipOpenScBtn) clipOpenScBtn.textContent = formatShortcutLabel(clipSettings.open_app_shortcut);
 }
 
 async function persistClipboardSettings(patch) {
@@ -222,12 +305,21 @@ clipTriggerSelect?.addEventListener('change', () => {
 clipActionSelect?.addEventListener('change', () => {
   persistClipboardSettings({ action: clipActionSelect.value });
 });
+bindShortcutRecorder(clipToggleScBtn, 'toggle_shortcut');
+bindShortcutRecorder(clipOpenScBtn, 'open_app_shortcut');
 
 if (window.__TAURI__?.event?.listen) {
   window.__TAURI__.event.listen('clipboard-settings-changed', ({ payload }) => {
     if (!payload) return;
     clipSettings = payload;
     syncClipboardUI();
+  });
+  window.__TAURI__.event.listen('shortcut-status-changed', ({ payload }) => {
+    renderShortcutStatus(payload);
+  });
+  window.__TAURI__.event.listen('focus-search-input', () => {
+    q.focus();
+    q.select();
   });
   window.__TAURI__.event.listen('open-query-in-tab', ({ payload }) => {
     const query = String(payload || '').trim();
@@ -241,6 +333,7 @@ invoke('get_clipboard_settings').then((cfg) => {
     syncClipboardUI();
   }
 }).catch(() => {});
+invoke('get_shortcut_status').then(renderShortcutStatus).catch(() => {});
 syncClipboardUI();
 
 // Settings modal + sidebar tabs
