@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Hy-dictionary",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Hybrid local desktop MDX dictionary bridge with optional standalone online translation and manual-only AI supplement.",
   "icons": {
     "16": "assets/icon-16.png",

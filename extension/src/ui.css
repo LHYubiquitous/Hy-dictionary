@@ -117,6 +117,9 @@ body.page-options {
   font-size: 14px;
   font-weight: 700;
   letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .topbar-actions {
@@ -181,6 +184,7 @@ body.page-options {
 
 .search-bar textarea {
   flex: 1;
+  min-width: 0;
   height: 34px;
   min-height: 34px;
   max-height: 120px;
@@ -194,6 +198,54 @@ body.page-options {
   background: var(--hy-bg);
   color: var(--hy-text);
   line-height: 20px;
+}
+
+.search-bar.sidepanel-search {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.search-bar.sidepanel-search textarea {
+  flex: none;
+  width: 100%;
+  height: 44px;
+  min-height: 44px;
+  max-height: 140px;
+  padding: 7px 10px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.search-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.search-controls select {
+  height: 30px;
+  padding: 3px 8px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.search-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.search-bar.sidepanel-search .hy-btn {
+  height: 30px;
+  padding: 0 11px;
+  font-size: 12px;
 }
 
 .search-bar .hy-btn {
@@ -274,6 +326,8 @@ body.page-options {
 .main-scroll {
   flex: 1;
   overflow-y: auto;
+  overflow-x: hidden;
+  overflow-wrap: anywhere;
   padding: 10px 12px 14px;
   display: flex;
   flex-direction: column;
@@ -828,4 +882,87 @@ textarea.form-control {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+/* Reorderable provider & AI model cards + shortcut recorder */
+.list-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.item-card {
+  border: 1px solid var(--hy-border);
+  border-radius: 9px;
+  background: var(--hy-surface);
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.item-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.item-card-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-weight: 600;
+  font-size: 12.5px;
+}
+
+.item-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.item-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.item-grid .form-control {
+  width: 100%;
+  height: 30px;
+  font-size: 12px;
+  padding: 4px 7px;
+}
+
+.ai-fetch-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.shortcut-btn {
+  min-width: 112px;
+  height: 32px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.shortcut-btn.recording {
+  border-color: var(--hy-brand);
+  background: var(--hy-pill-bg);
+  color: var(--hy-pill-fg);
+}
+
+.sub-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--hy-border);
 }

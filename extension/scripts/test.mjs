@@ -12,12 +12,15 @@ import { buildConverterArgs } from "./build_safari.mjs";
 import {
   DEFAULT_SETTINGS,
   checkBridgeHealth,
+  fetchStandaloneAiModels,
   hybridAskAi,
   hybridLookup,
   hybridTranslate,
   hybridTranslateBatch,
+  normalizeSettings,
   openInDesktop,
   parseAiMarkdownSections,
+  resolveStandaloneServiceOrder,
   sanitizeBridgeUrl,
   testBridgeConnection,
 } from "../src/api.js";
@@ -167,8 +170,8 @@ test("hybridLookup surfaces 401 auth errors instead of silently faking offline",
   assert.equal(res.bridgeOnline, true);
 });
 
-test("hybridLookup falls back cleanly when desktop is closed (opt-in guard + MyMemory + DeepL)", async () => {
-  // 1. Default standaloneOnlineEnabled=false must NOT hit external network (D-003)
+test("hybridLookup falls back cleanly when desktop is closed (online toggle + MyMemory + DeepL + AI default)", async () => {
+  // 1. When standaloneOnlineEnabled=false, must NOT hit external network
   const callsDisabled = [];
   const offlineOnlyFetch = async (url) => {
     callsDisabled.push(url);
@@ -177,7 +180,11 @@ test("hybridLookup falls back cleanly when desktop is closed (opt-in guard + MyM
     }
     throw new Error(`Unexpected external network call: ${url}`);
   };
-  const rOff = await hybridLookup("hello world", DEFAULT_SETTINGS, { fetchImpl: offlineOnlyFetch });
+  const rOff = await hybridLookup(
+    "hello world",
+    { ...DEFAULT_SETTINGS, standaloneOnlineEnabled: false },
+    { fetchImpl: offlineOnlyFetch }
+  );
   assert.equal(rOff.mode, "standalone");
   assert.equal(rOff.bridgeOnline, false);
   assert.equal(rOff.status, "online_disabled");
@@ -185,17 +192,13 @@ test("hybridLookup falls back cleanly when desktop is closed (opt-in guard + MyM
   assert.equal(rOff.translation.network, "offline");
   assert.equal(callsDisabled.length, 1);
 
-  // 2. When standaloneOnlineEnabled=true + MyMemory, translates online cleanly
+  // 2. Default standaloneOnlineEnabled=true uses MyMemory cleanly
   const myMemoryFetch = async (url) => {
     if (url.startsWith("http://127.0.0.1:")) throw new TypeError("ECONNREFUSED");
     assert.ok(url.startsWith("https://api.mymemory.translated.net/get?"));
     return jsonResponse({ responseData: { translatedText: "你好世界" } });
   };
-  const rMm = await hybridLookup(
-    "hello world",
-    { ...DEFAULT_SETTINGS, standaloneOnlineEnabled: true, standaloneProvider: "mymemory" },
-    { fetchImpl: myMemoryFetch }
-  );
+  const rMm = await hybridLookup("hello world", DEFAULT_SETTINGS, { fetchImpl: myMemoryFetch });
   assert.equal(rMm.mode, "standalone");
   assert.equal(rMm.status, "ok");
   assert.equal(rMm.translation.provider, "mymemory");
@@ -215,8 +218,11 @@ test("hybridLookup falls back cleanly when desktop is closed (opt-in guard + MyM
     {
       ...DEFAULT_SETTINGS,
       standaloneOnlineEnabled: true,
-      standaloneProvider: "deepl",
-      standaloneDeeplKey: "test-key:fx",
+      standaloneProviders: [
+        { id: "deepl", type: "deepl", name: "DeepL API", enabled: true, apiKey: "test-key:fx" },
+        { id: "mymemory", type: "mymemory", name: "MyMemory (Free)", enabled: true },
+      ],
+      standaloneDefaultService: "provider:deepl",
     },
     { fetchImpl: deeplFetch }
   );
@@ -224,6 +230,29 @@ test("hybridLookup falls back cleanly when desktop is closed (opt-in guard + MyM
   assert.equal(rDl.translation.status, "translated");
   assert.equal(rDl.translation.provider, "deepl");
   assert.equal(rDl.translation.translation, "她决定退出这笔交易。");
+
+  // 4. Choosing an added Standalone AI model as default service translates via that AI model
+  const aiTrFetch = async (url, init) => {
+    if (url.startsWith("http://127.0.0.1:18423/")) throw new TypeError("ECONNREFUSED");
+    assert.equal(url, "http://127.0.0.1:11434/v1/chat/completions");
+    const body = JSON.parse(init.body);
+    assert.equal(body.model, "qwen2.5:7b");
+    return jsonResponse({ choices: [{ message: { content: "本地模型译文" } }] });
+  };
+  const rAiTr = await hybridTranslate(
+    "Hello from local model.",
+    {
+      ...DEFAULT_SETTINGS,
+      standaloneAiEnabled: true,
+      standaloneAiModels: [
+        { id: "m1", name: "Local Qwen", baseUrl: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b", apiKey: "" },
+      ],
+      standaloneDefaultService: "ai:m1",
+    },
+    { fetchImpl: aiTrFetch }
+  );
+  assert.equal(rAiTr.translation.status, "translated");
+  assert.equal(rAiTr.translation.translation, "本地模型译文");
 });
 
 test("hybridAskAi enforces D-03 explicitUserAction and supports bridge + standalone fallback", async () => {
@@ -261,13 +290,15 @@ test("hybridAskAi enforces D-03 explicitUserAction and supports bridge + standal
   assert.equal(bridgeAi.status, "ok");
   assert.equal(bridgeAi.profile_name, "Desktop Gemini");
 
-  // 3. Explicit click falls back to standalone OpenAI-compatible when desktop is closed
+  // 3. Explicit click falls back to standalone OpenAI-compatible when desktop is closed & Standalone AI enabled
   const standaloneAi = await hybridAskAi(
     { query: "back out of", tasks: ["term"], explicitUserAction: true },
     {
       ...DEFAULT_SETTINGS,
-      standaloneAiBaseUrl: "http://127.0.0.1:11434/v1",
-      standaloneAiModel: "qwen2.5:7b",
+      standaloneAiEnabled: true,
+      standaloneAiModels: [
+        { id: "ollama1", name: "Ollama", baseUrl: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b", apiKey: "" },
+      ],
     },
     {
       fetchImpl: async (url) => {
@@ -850,4 +881,82 @@ test("EXT-08 hybridTranslateBatch, background routing, and paragraph filter (EN 
   );
   assert.equal(bResp.ok, true);
   assert.equal(bResp.results[0].translation, "你好");
+});
+
+test("OS-aware shortcuts, multi-select triggers, provider priority order, and HY_UPDATE_UI_PREFS", async () => {
+  const shared = loadSharedModule();
+  const sc = { altKey: true, ctrlKey: false, shiftKey: false, metaKey: false, code: "KeyT" };
+  assert.equal(shared.formatShortcut(sc, true), "⌥T");
+  assert.equal(shared.formatShortcut(sc, false), "Alt+T");
+  assert.equal(shared.matchesShortcut({ altKey: true, ctrlKey: false, shiftKey: false, metaKey: false, code: "KeyT" }, sc), true);
+  assert.equal(shared.matchesShortcut({ altKey: false, ctrlKey: false, shiftKey: false, metaKey: false, code: "KeyT" }, sc), false);
+  assert.equal(shared.shortcutFromKeyEvent({ altKey: false, ctrlKey: false, shiftKey: false, metaKey: false, code: "KeyA" }), null);
+  assert.deepEqual(
+    { ...shared.shortcutFromKeyEvent({ altKey: true, ctrlKey: false, shiftKey: true, metaKey: false, code: "KeyS" }) },
+    { altKey: true, ctrlKey: false, shiftKey: true, metaKey: false, code: "KeyS" }
+  );
+
+  // Legacy migration preserves DeepL key & single triggerMode cleanly
+  const migrated = normalizeSettings({
+    standaloneProvider: "deepl",
+    standaloneDeeplKey: "legacy:fx",
+    triggerMode: "instant",
+  });
+  assert.equal(migrated.standaloneDefaultService, "provider:deepl");
+  assert.equal(migrated.triggers.instant, true);
+  assert.equal(migrated.triggers.shortcut, true);
+  const order = resolveStandaloneServiceOrder(migrated);
+  assert.equal(order[0].item.id, "deepl");
+  assert.equal(order[1].item.id, "mymemory");
+
+  // HY_UPDATE_UI_PREFS updates fabState without exposing secrets
+  let stored = { ...DEFAULT_SETTINGS, bridgeToken: "a".repeat(64) };
+  const ctrl = createBackgroundController({
+    loadSettings: async () => stored,
+    saveSettings: async (next) => { stored = next; },
+  });
+  const updated = await ctrl.handleMessage(
+    { type: "HY_UPDATE_UI_PREFS", patch: { immersiveFabState: "minimized", immersiveDisplayMode: "translated" } },
+    { url: "https://example.com" }
+  );
+  assert.equal(updated.ok, true);
+  assert.equal(updated.config.immersiveFabState, "minimized");
+  assert.equal(updated.config.immersiveDisplayMode, "translated");
+  assert.equal(updated.config.popoverMaxHits, 1);
+  assert.equal(normalizeSettings({ popoverMaxHits: 0 }).popoverMaxHits, 0);
+  assert.equal(normalizeSettings({ popoverMaxHits: 3 }).popoverMaxHits, 3);
+  assert.equal("bridgeToken" in updated.config, false);
+
+  // fetchStandaloneAiModels: Gemini models/ stripping, Ollama /api/tags fallback, and privilege guard
+  const gemRes = await fetchStandaloneAiModels(
+    { baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/", apiKey: "gk-1" },
+    {
+      fetchImpl: async (url, init) => {
+        assert.equal(url, "https://generativelanguage.googleapis.com/v1beta/openai/models");
+        assert.equal(init.headers.Authorization, "Bearer gk-1");
+        return jsonResponse({ data: [{ id: "models/gemini-2.5-flash" }, { id: "models/gemini-2.5-pro" }] });
+      },
+    }
+  );
+  assert.equal(gemRes.ok, true);
+  assert.deepEqual(gemRes.models, ["gemini-2.5-flash", "gemini-2.5-pro"]);
+
+  const ollamaRes = await fetchStandaloneAiModels(
+    { baseUrl: "http://127.0.0.1:11434/v1", apiKey: "" },
+    {
+      fetchImpl: async (url) => {
+        if (url.endsWith("/models")) return jsonResponse({}, 404);
+        assert.equal(url, "http://127.0.0.1:11434/api/tags");
+        return jsonResponse({ models: [{ name: "qwen2.5:7b" }, { name: "llama3.2:latest" }] });
+      },
+    }
+  );
+  assert.equal(ollamaRes.ok, true);
+  assert.deepEqual(ollamaRes.models, ["llama3.2:latest", "qwen2.5:7b"]);
+
+  const denied = await ctrl.handleMessage(
+    { type: "HY_FETCH_AI_MODELS", baseUrl: "http://127.0.0.1:11434/v1" },
+    { tab: { id: 1 }, url: "https://example.com" }
+  );
+  assert.equal(denied.ok, false);
 });

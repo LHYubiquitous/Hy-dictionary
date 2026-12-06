@@ -1,6 +1,7 @@
 /**
- * Hy-dictionary Toolbar Popup script (EXT-04).
- * Uses `background.js` for all network requests and `shared.js` for safe textContent-only rendering.
+ * Hy-dictionary Toolbar Popup script.
+ * - Calls `sidePanel.open({ windowId })` synchronously inside the user click gesture (Chrome MV3 rule).
+ * - Provides 1-click floating ball restore/toggle + full-page bilingual translation toggle.
  */
 (function () {
   "use strict";
@@ -11,6 +12,7 @@
   const {
     getExt,
     sendMessage,
+    formatShortcut,
     isHostBlocked,
     el,
     renderTranslationBlock,
@@ -19,6 +21,7 @@
   } = shared;
 
   const ext = getExt();
+  const PENDING_SIDEPANEL_QUERY_KEY = "hy_sidepanel_pending_query";
 
   const bridgeBadge = document.getElementById("bridge-badge");
   const bridgeDot = document.getElementById("bridge-dot");
@@ -29,7 +32,7 @@
   const queryInput = document.getElementById("query-input");
   const searchBtn = document.getElementById("search-btn");
   const translatePageBtn = document.getElementById("translate-page-btn");
-  const quickTrigger = document.getElementById("quick-trigger");
+  const fabToggleBtn = document.getElementById("fab-toggle-btn");
   const siteToggleBtn = document.getElementById("site-toggle");
   const statusLine = document.getElementById("status-line");
   const desktopBar = document.getElementById("desktop-bar");
@@ -43,6 +46,8 @@
   let settings = null;
   let currentHost = "";
   let activeTabId = null;
+  let activeWindowId = null;
+  let currentFabState = "visible";
   let currentQuery = "";
   let lookupSeq = 0;
   let aiSeq = 0;
@@ -60,7 +65,7 @@
     bridgeDot.classList.toggle("online", online);
     if (online) {
       const n = Number(health.sources || 0);
-      bridgeLabel.textContent = `Desktop · ${n} dict${n === 1 ? "" : "s"}`;
+      bridgeLabel.textContent = `Desktop · ${n}`;
     } else if (health?.reason === "disabled") {
       bridgeLabel.textContent = "Standalone";
     } else {
@@ -82,16 +87,22 @@
     }
     const blocked = isHostBlocked(currentHost, settings.blockedSites);
     siteToggleBtn.classList.remove("hy-hidden");
-    siteToggleBtn.textContent = blocked ? `Resume on ${currentHost}` : `Pause on ${currentHost}`;
-    siteToggleBtn.title = blocked
-      ? `${currentHost} is excluded from selection lookup`
-      : `Exclude ${currentHost} from webpage selection lookup`;
+    siteToggleBtn.textContent = blocked ? `Resume ${currentHost}` : `Pause ${currentHost}`;
   }
 
   function renderPageTranslateBtn(active) {
     if (!translatePageBtn) return;
-    translatePageBtn.textContent = active ? "Restore 还原原文" : "Translate 整页翻译";
+    const sc = settings?.shortcuts?.translatePage
+      ? formatShortcut(settings.shortcuts.translatePage)
+      : formatShortcut({ altKey: true, code: "KeyT" });
+    translatePageBtn.title = sc;
+    translatePageBtn.textContent = active ? "Restore 还原原文" : `Translate 整页 (${sc})`;
     translatePageBtn.classList.toggle("hy-btn-primary", !active);
+  }
+
+  function renderFabToggleBtn() {
+    if (!fabToggleBtn) return;
+    fabToggleBtn.textContent = currentFabState === "hidden" ? "悬浮球隐藏" : "悬浮球显示";
   }
 
   async function sendToActiveTab(payload) {
@@ -111,18 +122,31 @@
     }
   }
 
-  async function detectActiveTabHost() {
+  async function detectActiveTab() {
     try {
       const tabs = await ext?.tabs?.query?.({ active: true, currentWindow: true });
       const tab = Array.isArray(tabs) ? tabs[0] : null;
+      if (tab) {
+        activeTabId = tab.id ?? null;
+        activeWindowId = tab.windowId ?? null;
+      }
+      if (!activeWindowId && ext?.windows?.getCurrent) {
+        const win = await ext.windows.getCurrent();
+        activeWindowId = win?.id ?? null;
+      }
       if (!tab?.url) return;
-      activeTabId = tab.id ?? null;
       const u = new URL(tab.url);
       if (u.protocol === "http:" || u.protocol === "https:") {
         currentHost = u.hostname.toLowerCase();
         renderSiteToggle();
         const st = await sendToActiveTab({ type: "HY_GET_PAGE_TRANSLATE_STATE" });
-        if (st?.ok) renderPageTranslateBtn(Boolean(st.active));
+        if (st?.ok) {
+          renderPageTranslateBtn(Boolean(st.active));
+          if (st.fabState) {
+            currentFabState = st.fabState;
+            renderFabToggleBtn();
+          }
+        }
       } else {
         translatePageBtn.disabled = true;
       }
@@ -135,8 +159,10 @@
     const resp = await sendMessage({ type: "HY_GET_SETTINGS" });
     if (resp?.ok && resp.settings) {
       settings = resp.settings;
-      quickTrigger.value = settings.triggerMode || "icon";
+      currentFabState = settings.immersiveFabState || "visible";
       renderSiteToggle();
+      renderPageTranslateBtn(false);
+      renderFabToggleBtn();
     }
   }
 
@@ -167,13 +193,11 @@
     }
 
     const res = resp.result;
-    if (res.bridgeOnline) {
-      desktopBar.classList.remove("hy-hidden");
-    }
+    if (res.bridgeOnline) desktopBar.classList.remove("hy-hidden");
 
     if (res.status === "auth_error" || res.status === "origin_forbidden") {
-      statusLine.textContent = res.message || "Bridge authentication failed. Check Options.";
-      const optBtn = el(document, "button", "hy-btn hy-btn-sm", "Open Extension Options");
+      statusLine.textContent = res.message || "Authentication failed.";
+      const optBtn = el(document, "button", "hy-btn hy-btn-sm", "Options 设置");
       optBtn.type = "button";
       optBtn.addEventListener("click", () => sendMessage({ type: "HY_OPEN_OPTIONS" }));
       resultsEl.appendChild(optBtn);
@@ -195,9 +219,9 @@
 
     if (hits.length > 0) {
       const hidden = res.hidden_hits > 0 ? ` (${res.hidden_hits} hidden)` : "";
-      statusLine.textContent = `${hits.length} dictionary result${hits.length === 1 ? "" : "s"}${hidden}`;
+      statusLine.textContent = `${hits.length} result${hits.length === 1 ? "" : "s"}${hidden}`;
     } else if (res.translation) {
-      statusLine.textContent = res.mode === "bridge" ? "Desktop translation" : "Standalone mode";
+      statusLine.textContent = res.mode === "bridge" ? "Desktop" : "Standalone";
     } else {
       statusLine.textContent = res.message || `No result for “${q}”.`;
     }
@@ -206,17 +230,29 @@
   bridgeBadge.addEventListener("click", () => refreshHealth(true));
   openOptionsBtn.addEventListener("click", () => sendMessage({ type: "HY_OPEN_OPTIONS" }));
 
-  openSidepanelBtn.addEventListener("click", async () => {
+  // CRITICAL: Call `ext.sidePanel.open({ windowId })` synchronously inside the user gesture!
+  openSidepanelBtn.addEventListener("click", () => {
     const q = queryInput.value.trim() || currentQuery;
-    await sendMessage({ type: "HY_OPEN_SIDEPANEL", query: q });
-    window.close();
+    if (q && ext?.storage?.local?.set) {
+      ext.storage.local.set({ [PENDING_SIDEPANEL_QUERY_KEY]: q }).catch?.(() => {});
+    }
+    if (ext?.sidePanel?.open && activeWindowId != null) {
+      ext.sidePanel
+        .open({ windowId: activeWindowId })
+        .then(() => window.close())
+        .catch(() => {
+          sendMessage({ type: "HY_OPEN_SIDEPANEL", query: q }).finally(() => window.close());
+        });
+      return;
+    }
+    sendMessage({ type: "HY_OPEN_SIDEPANEL", query: q }).finally(() => window.close());
   });
 
   openDesktopBtn.addEventListener("click", async () => {
     if (!currentQuery) return;
     openDesktopBtn.disabled = true;
     const r = await sendMessage({ type: "HY_OPEN_DESKTOP", query: currentQuery });
-    openDesktopBtn.textContent = r?.ok ? "Opened in Desktop ✓" : "Desktop Offline";
+    openDesktopBtn.textContent = r?.ok ? "Opened ✓" : "Desktop Offline";
     setTimeout(() => {
       openDesktopBtn.textContent = "Open in Desktop ↗";
       openDesktopBtn.disabled = false;
@@ -229,30 +265,38 @@
       renderPageTranslateBtn(Boolean(resp.active));
       statusLine.textContent = resp.active ? "Translating 翻译中…" : "Restored 已还原";
     } else {
-      statusLine.textContent = "Refresh page to translate 请刷新网页后再试";
+      statusLine.textContent = "Refresh page 请先刷新网页";
     }
   });
 
-  quickTrigger.addEventListener("change", async () => {
-    if (!settings) return;
-    const next = { ...settings, triggerMode: quickTrigger.value };
-    const resp = await sendMessage({ type: "HY_SAVE_SETTINGS", settings: next });
-    if (resp?.ok && resp.settings) {
-      settings = resp.settings;
+  // One-click floating ball show / hide toggle right from Popup
+  fabToggleBtn.addEventListener("click", async () => {
+    const nextState = currentFabState === "hidden" ? "visible" : "hidden";
+    const res = await sendMessage({
+      type: "HY_UPDATE_UI_PREFS",
+      patch: { immersiveFabState: nextState },
+    });
+    if (res?.ok && res.config) {
+      currentFabState = res.config.immersiveFabState;
+      if (settings) settings.immersiveFabState = currentFabState;
+    } else {
+      currentFabState = nextState;
     }
+    if (nextState === "visible") {
+      await sendToActiveTab({ type: "HY_SHOW_FAB" });
+      statusLine.textContent = "悬浮球已显示";
+    } else {
+      statusLine.textContent = "悬浮球已隐藏";
+    }
+    renderFabToggleBtn();
   });
 
   siteToggleBtn.addEventListener("click", async () => {
     if (!settings || !currentHost) return;
     const blocked = isHostBlocked(currentHost, settings.blockedSites);
-    let nextSites;
-    if (blocked) {
-      nextSites = (settings.blockedSites || []).filter(
-        (rule) => !isHostBlocked(currentHost, [rule])
-      );
-    } else {
-      nextSites = [...(settings.blockedSites || []), currentHost];
-    }
+    const nextSites = blocked
+      ? (settings.blockedSites || []).filter((rule) => !isHostBlocked(currentHost, [rule]))
+      : [...(settings.blockedSites || []), currentHost];
     const resp = await sendMessage({
       type: "HY_SAVE_SETTINGS",
       settings: { ...settings, blockedSites: nextSites },
@@ -269,7 +313,7 @@
     askAiBtn.disabled = true;
     askAiBtn.textContent = "Thinking…";
     aiResult.classList.remove("hy-hidden");
-    aiResult.replaceChildren(el(document, "div", "hy-muted-msg", "Requesting manual AI supplement…"));
+    aiResult.replaceChildren(el(document, "div", "hy-muted-msg", "Requesting AI…"));
 
     const resp = await sendMessage({
       type: "HY_ASK_AI",
@@ -303,6 +347,6 @@
 
   refreshHealth(false);
   loadSettings();
-  detectActiveTabHost();
+  detectActiveTab();
   queryInput.focus();
 })();

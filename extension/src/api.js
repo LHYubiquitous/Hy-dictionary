@@ -3,12 +3,11 @@
  *
  * Priority order:
  *   1. Local desktop loopback bridge (`http://127.0.0.1:<port>`) when enabled and reachable.
- *      Provides offline MDX/MDD structured entries + raw fallback, offline Argos/Ollama
- *      sentence translation, and desktop AI profiles without duplicating keys.
- *   2. Standalone fallback when desktop is closed or bridge is disabled.
- *      - Online translation is strictly opt-in (`standaloneOnlineEnabled: false` by default, D-003).
- *      - AI supplement is strictly manual-only (`explicitUserAction === true`, D-03).
- *      - Provenance is always preserved (`dictionary` vs `translation` vs `ai-supplement`).
+ *   2. Standalone fallback when desktop is closed or bridge is disabled:
+ *      - Multi-provider translation (MyMemory default ON, DeepL, Custom HTTP; reorderable).
+ *      - Opt-in Standalone AI with multiple reorderable OpenAI-compatible models.
+ *      - Unified default service selection across all standalone providers & AI models.
+ *      - Dictionary entry AI supplements remain strictly manual-only (`explicitUserAction === true`, D-03).
  */
 
 export const DEFAULT_BRIDGE_URL = "http://127.0.0.1:18423";
@@ -17,57 +16,231 @@ export const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
 export const DEFAULT_AI_TIMEOUT_MS = 60000;
 export const MAX_QUERY_CHARS = 12000;
 
+export const DEFAULT_TRANSLATION_PROVIDERS = Object.freeze([
+  Object.freeze({ id: "mymemory", type: "mymemory", name: "MyMemory (Free)", enabled: true }),
+  Object.freeze({ id: "deepl", type: "deepl", name: "DeepL API", enabled: false, apiKey: "" }),
+  Object.freeze({ id: "custom-http", type: "custom-http", name: "Custom HTTP", enabled: false, endpoint: "" }),
+]);
+
+export const DEFAULT_SHORTCUTS = Object.freeze({
+  lookupSelection: Object.freeze({ altKey: true, ctrlKey: false, shiftKey: false, metaKey: false, code: "KeyD" }),
+  translatePage: Object.freeze({ altKey: true, ctrlKey: false, shiftKey: false, metaKey: false, code: "KeyT" }),
+  translateSelection: Object.freeze({ altKey: true, ctrlKey: false, shiftKey: false, metaKey: false, code: "KeyS" }),
+});
+
 export const DEFAULT_SETTINGS = Object.freeze({
   bridgeEnabled: true,
   bridgeUrl: DEFAULT_BRIDGE_URL,
   bridgeToken: "",
-  // Standalone fallback (opt-in only per D-003)
-  standaloneOnlineEnabled: false,
-  standaloneProvider: "mymemory", // "mymemory" | "deepl" | "openai-compat"
-  standaloneDeeplKey: "",
-  standaloneAiBaseUrl: "https://api.openai.com/v1",
-  standaloneAiApiKey: "",
-  standaloneAiModel: "",
-  // Interaction & site preferences
-  triggerMode: "icon", // "icon" | "shortcut" | "instant"
-  blockedSites: [],
-  // Immersive full-page bilingual translation (EXT-08)
+
+  // Standalone translation (default ON -> MyMemory in browser extension, user-confirmed 2026-12-06)
+  standaloneOnlineEnabled: true,
+  standaloneProviders: DEFAULT_TRANSLATION_PROVIDERS,
+
+  // Standalone AI (opt-in toggle, addable & reorderable models)
+  standaloneAiEnabled: false,
+  standaloneAiModels: [],
+
+  // Unified default standalone service: "provider:<id>" | "ai:<id>"
+  standaloneDefaultService: "provider:mymemory",
+
+  // Multi-select lookup triggers (can enable any combination)
+  triggers: Object.freeze({ icon: true, shortcut: true, instant: false }),
+  blockedSites: Object.freeze([]),
+
+  // Editable keyboard shortcuts
+  shortcuts: DEFAULT_SHORTCUTS,
+
+  // Immersive full-page & single-paragraph translation
+  immersiveFabState: "visible", // "visible" | "minimized" | "hidden"
   immersiveFabEnabled: true,
   immersiveDisplayMode: "bilingual", // "bilingual" | "translated"
   immersiveTargetLang: "auto", // "auto" | "zh" | "en"
+  selectionTranslateDisplay: "inline", // "inline" | "popover"
+  popoverMaxHits: 1, // 1 = first dict only (no collapsed cards); 0 = all dicts
 });
 
+function normalizeShortcut(raw, fallback) {
+  if (!raw || typeof raw !== "object" || !raw.code) {
+    return { ...fallback };
+  }
+  return {
+    altKey: Boolean(raw.altKey),
+    ctrlKey: Boolean(raw.ctrlKey),
+    shiftKey: Boolean(raw.shiftKey),
+    metaKey: Boolean(raw.metaKey),
+    code: String(raw.code).trim() || fallback.code,
+  };
+}
+
+function normalizeProviders(raw) {
+  if (Array.isArray(raw?.standaloneProviders) && raw.standaloneProviders.length > 0) {
+    const out = [];
+    const seen = new Set();
+    for (const p of raw.standaloneProviders) {
+      if (!p || typeof p !== "object") continue;
+      const type = ["mymemory", "deepl", "custom-http"].includes(p.type) ? p.type : "custom-http";
+      const id = String(p.id || type).trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const item = {
+        id,
+        type,
+        name: String(p.name || id).trim(),
+        enabled: Boolean(p.enabled),
+      };
+      if (type === "deepl") item.apiKey = String(p.apiKey || "").trim();
+      if (type === "custom-http") item.endpoint = String(p.endpoint || "").trim();
+      out.push(item);
+    }
+    if (out.length > 0) return out;
+  }
+
+  // Backward-compatibility migration from legacy single-provider settings
+  const legacyProv = String(raw?.standaloneProvider || "mymemory");
+  const legacyDeepl = String(raw?.standaloneDeeplKey || "").trim();
+  return [
+    { id: "mymemory", type: "mymemory", name: "MyMemory (Free)", enabled: true },
+    {
+      id: "deepl",
+      type: "deepl",
+      name: "DeepL API",
+      enabled: legacyProv === "deepl" || Boolean(legacyDeepl),
+      apiKey: legacyDeepl,
+    },
+    { id: "custom-http", type: "custom-http", name: "Custom HTTP", enabled: false, endpoint: "" },
+  ];
+}
+
+function normalizeAiModels(raw) {
+  if (Array.isArray(raw?.standaloneAiModels)) {
+    const out = [];
+    const seen = new Set();
+    for (const m of raw.standaloneAiModels) {
+      if (!m || typeof m !== "object") continue;
+      const id = String(m.id || "").trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      out.push({
+        id,
+        name: String(m.name || m.model || "Custom AI").trim(),
+        baseUrl: String(m.baseUrl || "https://api.openai.com/v1").trim().replace(/\/+$/, ""),
+        model: String(m.model || "").trim(),
+        apiKey: String(m.apiKey || "").trim(),
+      });
+    }
+    return out;
+  }
+
+  // Legacy single standalone AI migration
+  if (raw?.standaloneAiModel && String(raw.standaloneAiModel).trim()) {
+    return [
+      {
+        id: "legacy-ai",
+        name: String(raw.standaloneAiModel).trim(),
+        baseUrl: String(raw.standaloneAiBaseUrl || "https://api.openai.com/v1").trim().replace(/\/+$/, ""),
+        model: String(raw.standaloneAiModel).trim(),
+        apiKey: String(raw.standaloneAiApiKey || "").trim(),
+      },
+    ];
+  }
+  return [];
+}
+
+function normalizeTriggers(raw) {
+  if (raw?.triggers && typeof raw.triggers === "object") {
+    return {
+      icon: Boolean(raw.triggers.icon),
+      shortcut: Boolean(raw.triggers.shortcut),
+      instant: Boolean(raw.triggers.instant),
+    };
+  }
+  // Legacy single triggerMode migration
+  const mode = String(raw?.triggerMode || "icon");
+  if (mode === "shortcut") return { icon: false, shortcut: true, instant: false };
+  if (mode === "instant") return { icon: false, shortcut: true, instant: true };
+  return { icon: true, shortcut: true, instant: false };
+}
+
 export function normalizeSettings(raw = {}) {
-  const merged = { ...DEFAULT_SETTINGS, ...(raw || {}) };
-  merged.bridgeEnabled = Boolean(merged.bridgeEnabled);
-  merged.bridgeUrl = String(merged.bridgeUrl || DEFAULT_BRIDGE_URL).trim();
-  merged.bridgeToken = String(merged.bridgeToken || "").trim();
-  merged.standaloneOnlineEnabled = Boolean(merged.standaloneOnlineEnabled);
-  if (!["mymemory", "deepl", "openai-compat"].includes(merged.standaloneProvider)) {
-    merged.standaloneProvider = "mymemory";
+  const src = raw || {};
+  const providers = normalizeProviders(src);
+  const aiModels = normalizeAiModels(src);
+  const triggers = normalizeTriggers(src);
+
+  const standaloneOnlineEnabled =
+    src.standaloneOnlineEnabled === undefined
+      ? DEFAULT_SETTINGS.standaloneOnlineEnabled
+      : Boolean(src.standaloneOnlineEnabled);
+
+  const standaloneAiEnabled =
+    src.standaloneAiEnabled === undefined
+      ? aiModels.length > 0 && Boolean(src.standaloneAiModel)
+      : Boolean(src.standaloneAiEnabled);
+
+  let defaultService = String(src.standaloneDefaultService || "").trim();
+  if (!defaultService) {
+    if (src.standaloneProvider === "deepl") defaultService = "provider:deepl";
+    else if (src.standaloneProvider === "openai-compat" && aiModels[0]) defaultService = `ai:${aiModels[0].id}`;
+    else defaultService = `provider:${providers[0]?.id || "mymemory"}`;
   }
-  merged.standaloneDeeplKey = String(merged.standaloneDeeplKey || "").trim();
-  merged.standaloneAiBaseUrl = String(
-    merged.standaloneAiBaseUrl || DEFAULT_SETTINGS.standaloneAiBaseUrl
-  )
-    .trim()
-    .replace(/\/+$/, "");
-  merged.standaloneAiApiKey = String(merged.standaloneAiApiKey || "").trim();
-  merged.standaloneAiModel = String(merged.standaloneAiModel || "").trim();
-  if (!["icon", "shortcut", "instant"].includes(merged.triggerMode)) {
-    merged.triggerMode = "icon";
+  // Ensure defaultService points to an existing provider or AI model
+  const validService =
+    (defaultService.startsWith("provider:") &&
+      providers.some((p) => `provider:${p.id}` === defaultService)) ||
+    (defaultService.startsWith("ai:") &&
+      standaloneAiEnabled &&
+      aiModels.some((m) => `ai:${m.id}` === defaultService));
+  if (!validService) {
+    const firstEnabled = providers.find((p) => p.enabled) || providers[0];
+    defaultService = firstEnabled ? `provider:${firstEnabled.id}` : "provider:mymemory";
   }
-  merged.blockedSites = Array.isArray(merged.blockedSites)
-    ? merged.blockedSites.map((s) => String(s).trim().toLowerCase()).filter(Boolean)
-    : [];
-  merged.immersiveFabEnabled = merged.immersiveFabEnabled !== false;
-  if (!["bilingual", "translated"].includes(merged.immersiveDisplayMode)) {
-    merged.immersiveDisplayMode = "bilingual";
+
+  let fabState = String(src.immersiveFabState || "").trim();
+  if (!["visible", "minimized", "hidden"].includes(fabState)) {
+    fabState = src.immersiveFabEnabled === false ? "hidden" : "visible";
   }
-  if (!["auto", "zh", "en"].includes(merged.immersiveTargetLang)) {
-    merged.immersiveTargetLang = "auto";
-  }
-  return merged;
+
+  return {
+    bridgeEnabled: src.bridgeEnabled === undefined ? true : Boolean(src.bridgeEnabled),
+    bridgeUrl: String(src.bridgeUrl || DEFAULT_BRIDGE_URL).trim(),
+    bridgeToken: String(src.bridgeToken || "").trim(),
+
+    standaloneOnlineEnabled,
+    standaloneProviders: providers,
+    standaloneAiEnabled,
+    standaloneAiModels: aiModels,
+    standaloneDefaultService: defaultService,
+
+    triggers,
+    // Keep legacy scalar in sync for any older caller
+    triggerMode: triggers.instant ? "instant" : triggers.icon ? "icon" : "shortcut",
+    blockedSites: Array.isArray(src.blockedSites)
+      ? src.blockedSites.map((s) => String(s).trim().toLowerCase()).filter(Boolean)
+      : [],
+
+    shortcuts: {
+      lookupSelection: normalizeShortcut(src.shortcuts?.lookupSelection, DEFAULT_SHORTCUTS.lookupSelection),
+      translatePage: normalizeShortcut(src.shortcuts?.translatePage, DEFAULT_SHORTCUTS.translatePage),
+      translateSelection: normalizeShortcut(src.shortcuts?.translateSelection, DEFAULT_SHORTCUTS.translateSelection),
+    },
+
+    immersiveFabState: fabState,
+    immersiveFabEnabled: fabState !== "hidden",
+    immersiveDisplayMode: ["bilingual", "translated"].includes(src.immersiveDisplayMode)
+      ? src.immersiveDisplayMode
+      : "bilingual",
+    immersiveTargetLang: ["auto", "zh", "en"].includes(src.immersiveTargetLang)
+      ? src.immersiveTargetLang
+      : "auto",
+    selectionTranslateDisplay: ["inline", "popover"].includes(src.selectionTranslateDisplay)
+      ? src.selectionTranslateDisplay
+      : "inline",
+    popoverMaxHits:
+      src.popoverMaxHits === undefined || src.popoverMaxHits === null
+        ? 1
+        : Math.max(0, Math.min(20, Math.trunc(Number(src.popoverMaxHits) || 0))),
+  };
 }
 
 /**
@@ -143,10 +316,6 @@ async function readJsonSafe(resp) {
   }
 }
 
-/**
- * Checks whether the local desktop Hy-dictionary bridge is running.
- * Calls unauthenticated `GET /v1/health` with a short timeout.
- */
 export async function checkBridgeHealth(rawSettings, opts = {}) {
   const settings = normalizeSettings(rawSettings);
   const fetchImpl = opts.fetchImpl || globalThis.fetch;
@@ -170,7 +339,7 @@ export async function checkBridgeHealth(rawSettings, opts = {}) {
       url: settings.bridgeUrl,
       version: null,
       sources: 0,
-      error: "Bridge URL must be http://127.0.0.1:<port> (port 1024–65535).",
+      error: "Bridge URL must be http://127.0.0.1:<port> (1024–65535).",
     };
   }
 
@@ -214,7 +383,7 @@ export async function checkBridgeHealth(rawSettings, opts = {}) {
     const rawMsg = err?.message || "";
     const friendly =
       !rawMsg || /failed to fetch|load failed|econnrefused|networkerror/i.test(rawMsg)
-        ? `Could not connect to ${baseUrl} — ensure the latest Hy-dictionary desktop app is running and Settings → Browser Extension is enabled.`
+        ? `Cannot reach ${baseUrl} · 请确认新版桌面端已开启 Settings → Browser Extension`
         : rawMsg;
     return {
       online: false,
@@ -255,7 +424,7 @@ async function bridgePost(path, payload, settings, opts = {}) {
         ok: false,
         kind: "auth_error",
         status: 401,
-        error: data?.error || "Desktop bridge rejected pairing token (401).",
+        error: data?.error || "Token rejected (401) · 请核对配对密钥",
       };
     }
     if (resp.status === 403) {
@@ -263,7 +432,7 @@ async function bridgePost(path, payload, settings, opts = {}) {
         ok: false,
         kind: "origin_forbidden",
         status: 403,
-        error: data?.error || "Desktop bridge rejected request origin (403).",
+        error: data?.error || "Origin rejected (403).",
       };
     }
     if (!resp.ok) {
@@ -284,9 +453,6 @@ async function bridgePost(path, payload, settings, opts = {}) {
   }
 }
 
-/**
- * Verifies both reachability and token authentication against the desktop bridge.
- */
 export async function testBridgeConnection(rawSettings, opts = {}) {
   const settings = normalizeSettings(rawSettings);
   const health = await checkBridgeHealth(settings, opts);
@@ -298,7 +464,7 @@ export async function testBridgeConnection(rawSettings, opts = {}) {
       ok: false,
       stage: "auth",
       health,
-      error: "Desktop bridge is running, but no pairing token is configured.",
+      error: "Bridge running · 请粘贴配对密钥 Pairing token",
     };
   }
   const probe = await bridgePost("/v1/search", { query: "test" }, settings, opts);
@@ -314,9 +480,316 @@ export async function testBridgeConnection(rawSettings, opts = {}) {
   };
 }
 
+async function callMyMemory(trimmed, zhToEn, fetchImpl, timeoutMs) {
+  const langpair = zhToEn ? "zh-CN|en" : "en|zh-CN";
+  const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
+    trimmed
+  )}&langpair=${encodeURIComponent(langpair)}`;
+  try {
+    const resp = await fetchWithTimeout(fetchImpl, url, { method: "GET" }, timeoutMs);
+    const data = await readJsonSafe(resp);
+    const translated = String(data?.responseData?.translatedText || "").trim();
+    if (!resp.ok || !translated) {
+      return {
+        source: trimmed,
+        translation: "",
+        segments: [],
+        status: "error",
+        provider: "mymemory",
+        provenance: "translation",
+        network: "online",
+        message: data?.responseDetails || `MyMemory HTTP ${resp.status}`,
+      };
+    }
+    return {
+      source: trimmed,
+      translation: translated,
+      segments: [{ prefix: "", source: trimmed, translation: translated, line_break: false }],
+      status: "translated",
+      provider: "mymemory",
+      provenance: "translation",
+      network: "online",
+      message: null,
+    };
+  } catch (err) {
+    return {
+      source: trimmed,
+      translation: "",
+      segments: [],
+      status: "error",
+      provider: "mymemory",
+      provenance: "translation",
+      network: "online",
+      message: err?.message || "MyMemory request failed",
+    };
+  }
+}
+
+async function callDeepL(trimmed, zhToEn, apiKey, fetchImpl, timeoutMs) {
+  if (!apiKey) {
+    return {
+      source: trimmed,
+      translation: "",
+      segments: [],
+      status: "not_configured",
+      provider: "deepl",
+      provenance: "translation",
+      network: "offline",
+      message: "DeepL API key missing.",
+    };
+  }
+  const endpoint = apiKey.endsWith(":fx")
+    ? "https://api-free.deepl.com/v2/translate"
+    : "https://api.deepl.com/v2/translate";
+  try {
+    const body = new URLSearchParams({
+      text: trimmed,
+      target_lang: zhToEn ? "EN" : "ZH",
+    }).toString();
+    const resp = await fetchWithTimeout(
+      fetchImpl,
+      endpoint,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `DeepL-Auth-Key ${apiKey}`,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body,
+      },
+      timeoutMs
+    );
+    const data = await readJsonSafe(resp);
+    const translated = String(data?.translations?.[0]?.text || "").trim();
+    if (!resp.ok || !translated) {
+      return {
+        source: trimmed,
+        translation: "",
+        segments: [],
+        status: "error",
+        provider: "deepl",
+        provenance: "translation",
+        network: "online",
+        message: data?.message || `DeepL HTTP ${resp.status}`,
+      };
+    }
+    return {
+      source: trimmed,
+      translation: translated,
+      segments: [{ prefix: "", source: trimmed, translation: translated, line_break: false }],
+      status: "translated",
+      provider: "deepl",
+      provenance: "translation",
+      network: "online",
+      message: null,
+    };
+  } catch (err) {
+    return {
+      source: trimmed,
+      translation: "",
+      segments: [],
+      status: "error",
+      provider: "deepl",
+      provenance: "translation",
+      network: "online",
+      message: err?.message || "DeepL request failed",
+    };
+  }
+}
+
+async function callCustomHttp(trimmed, zhToEn, endpoint, fetchImpl, timeoutMs) {
+  const url = String(endpoint || "").trim();
+  if (!url.startsWith("http://") && !url.startsWith("https://")) {
+    return {
+      source: trimmed,
+      translation: "",
+      segments: [],
+      status: "not_configured",
+      provider: "custom-http",
+      provenance: "translation",
+      network: "offline",
+      message: "Custom HTTP endpoint missing.",
+    };
+  }
+  const local = isLocalEndpointUrl(url);
+  try {
+    const resp = await fetchWithTimeout(
+      fetchImpl,
+      url,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          q: trimmed,
+          source: zhToEn ? "zh" : "en",
+          target: zhToEn ? "en" : "zh",
+          format: "text",
+        }),
+      },
+      timeoutMs
+    );
+    const data = await readJsonSafe(resp);
+    const translated = String(data?.translatedText || data?.translation || "").trim();
+    if (!resp.ok || !translated) {
+      return {
+        source: trimmed,
+        translation: "",
+        segments: [],
+        status: "error",
+        provider: "custom-http",
+        provenance: "translation",
+        network: local ? "offline" : "online",
+        message: data?.error || `Custom HTTP ${resp.status}`,
+      };
+    }
+    return {
+      source: trimmed,
+      translation: translated,
+      segments: [{ prefix: "", source: trimmed, translation: translated, line_break: false }],
+      status: "translated",
+      provider: "custom-http",
+      provenance: "translation",
+      network: local ? "offline" : "online",
+      message: null,
+    };
+  } catch (err) {
+    return {
+      source: trimmed,
+      translation: "",
+      segments: [],
+      status: "error",
+      provider: "custom-http",
+      provenance: "translation",
+      network: local ? "offline" : "online",
+      message: err?.message || "Custom HTTP request failed",
+    };
+  }
+}
+
+async function callAiModelTranslate(trimmed, zhToEn, aiModel, fetchImpl, timeoutMs) {
+  if (!aiModel?.baseUrl || !aiModel?.model) {
+    return {
+      source: trimmed,
+      translation: "",
+      segments: [],
+      status: "not_configured",
+      provider: "openai-compat",
+      provenance: "translation",
+      network: "offline",
+      message: "AI model base URL or model ID missing.",
+    };
+  }
+  const local = isLocalEndpointUrl(aiModel.baseUrl);
+  if (!local && !aiModel.apiKey) {
+    return {
+      source: trimmed,
+      translation: "",
+      segments: [],
+      status: "not_configured",
+      provider: "openai-compat",
+      provenance: "translation",
+      network: "offline",
+      message: "AI model API key missing.",
+    };
+  }
+  const headers = { "Content-Type": "application/json" };
+  if (aiModel.apiKey) headers.Authorization = `Bearer ${aiModel.apiKey}`;
+  const sourceLabel = zhToEn ? "Chinese" : "English";
+  const targetLabel = zhToEn ? "English" : "Simplified Chinese";
+  try {
+    const resp = await fetchWithTimeout(
+      fetchImpl,
+      `${aiModel.baseUrl}/chat/completions`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          model: aiModel.model,
+          temperature: 0.1,
+          messages: [
+            {
+              role: "system",
+              content: `Translate the user's ${sourceLabel} text naturally into ${targetLabel}. Return ONLY the translation.`,
+            },
+            { role: "user", content: trimmed },
+          ],
+        }),
+      },
+      timeoutMs ?? DEFAULT_AI_TIMEOUT_MS
+    );
+    const data = await readJsonSafe(resp);
+    const translated = stripThinkBlocks(data?.choices?.[0]?.message?.content || "").trim();
+    if (!resp.ok || !translated) {
+      return {
+        source: trimmed,
+        translation: "",
+        segments: [],
+        status: "error",
+        provider: aiModel.name || "openai-compat",
+        provenance: "translation",
+        network: local ? "offline" : "online",
+        message: data?.error?.message || `AI endpoint HTTP ${resp.status}`,
+      };
+    }
+    return {
+      source: trimmed,
+      translation: translated,
+      segments: [{ prefix: "", source: trimmed, translation: translated, line_break: false }],
+      status: "translated",
+      provider: aiModel.name || "openai-compat",
+      provenance: "translation",
+      network: local ? "offline" : "online",
+      message: null,
+    };
+  } catch (err) {
+    return {
+      source: trimmed,
+      translation: "",
+      segments: [],
+      status: "error",
+      provider: aiModel.name || "openai-compat",
+      provenance: "translation",
+      network: local ? "offline" : "online",
+      message: err?.message || "AI translation failed",
+    };
+  }
+}
+
 /**
- * Standalone online translation fallback (used only when desktop bridge is offline/disabled
- * AND the user has explicitly opted in via `standaloneOnlineEnabled`).
+ * Resolves the ordered list of candidate standalone translation services:
+ * chosen `standaloneDefaultService` first, then remaining enabled providers in user priority order.
+ */
+export function resolveStandaloneServiceOrder(settings) {
+  const s = normalizeSettings(settings);
+  const byKey = new Map();
+  for (const p of s.standaloneProviders) {
+    byKey.set(`provider:${p.id}`, { kind: "provider", item: p });
+  }
+  if (s.standaloneAiEnabled) {
+    for (const m of s.standaloneAiModels) {
+      byKey.set(`ai:${m.id}`, { kind: "ai", item: m });
+    }
+  }
+
+  const ordered = [];
+  const used = new Set();
+  const def = byKey.get(s.standaloneDefaultService);
+  if (def) {
+    ordered.push(def);
+    used.add(s.standaloneDefaultService);
+  }
+  for (const p of s.standaloneProviders) {
+    const k = `provider:${p.id}`;
+    if (p.enabled && !used.has(k)) {
+      ordered.push({ kind: "provider", item: p });
+      used.add(k);
+    }
+  }
+  return ordered;
+}
+
+/**
+ * Standalone translation fallback using configured default service + ordered fallbacks.
  */
 export async function translateStandalone(query, rawSettings, opts = {}) {
   const settings = normalizeSettings(rawSettings);
@@ -336,7 +809,38 @@ export async function translateStandalone(query, rawSettings, opts = {}) {
     };
   }
 
-  if (!settings.standaloneOnlineEnabled) {
+  const targetOverride = opts.targetLang;
+  const zhToEn =
+    targetOverride === "en"
+      ? true
+      : targetOverride === "zh"
+        ? false
+        : isPrimarilyChinese(trimmed);
+
+  const candidates = resolveStandaloneServiceOrder(settings);
+  if (candidates.length === 0) {
+    return {
+      source: trimmed,
+      translation: "",
+      segments: [],
+      status: "not_configured",
+      provider: "none",
+      provenance: "translation",
+      network: "offline",
+      message: "No standalone translation service configured.",
+    };
+  }
+
+  // Respect standaloneOnlineEnabled: allow local-only endpoints even when online is OFF
+  const filtered = settings.standaloneOnlineEnabled
+    ? candidates
+    : candidates.filter(
+        (c) =>
+          (c.kind === "ai" && isLocalEndpointUrl(c.item.baseUrl)) ||
+          (c.kind === "provider" && c.item.type === "custom-http" && isLocalEndpointUrl(c.item.endpoint))
+      );
+
+  if (filtered.length === 0) {
     return {
       source: trimmed,
       translation: "",
@@ -349,235 +853,43 @@ export async function translateStandalone(query, rawSettings, opts = {}) {
     };
   }
 
-  const targetOverride = opts.targetLang;
-  const zhToEn =
-    targetOverride === "en"
-      ? true
-      : targetOverride === "zh"
-        ? false
-        : isPrimarilyChinese(trimmed);
-  const sourceLang = zhToEn ? "zh" : "en";
-  const targetLang = zhToEn ? "en" : "zh";
-
-  if (settings.standaloneProvider === "mymemory") {
-    const langpair = zhToEn ? "zh-CN|en" : "en|zh-CN";
-    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
-      trimmed
-    )}&langpair=${encodeURIComponent(langpair)}`;
-    try {
-      const resp = await fetchWithTimeout(fetchImpl, url, { method: "GET" }, opts.timeoutMs);
-      const data = await readJsonSafe(resp);
-      const translated = String(data?.responseData?.translatedText || "").trim();
-      if (!resp.ok || !translated) {
-        return {
-          source: trimmed,
-          translation: "",
-          segments: [],
-          status: "error",
-          provider: "mymemory",
-          provenance: "translation",
-          network: "online",
-          message: data?.responseDetails || `MyMemory returned HTTP ${resp.status}`,
-        };
-      }
-      return {
-        source: trimmed,
-        translation: translated,
-        segments: [{ prefix: "", source: trimmed, translation: translated, line_break: false }],
-        status: "translated",
-        provider: "mymemory",
-        provenance: "translation",
-        network: "online",
-        message: null,
-      };
-    } catch (err) {
-      return {
-        source: trimmed,
-        translation: "",
-        segments: [],
-        status: "error",
-        provider: "mymemory",
-        provenance: "translation",
-        network: "online",
-        message: err?.message || "MyMemory request failed",
-      };
+  let lastResult = null;
+  for (const svc of filtered) {
+    let res;
+    if (svc.kind === "ai") {
+      res = await callAiModelTranslate(trimmed, zhToEn, svc.item, fetchImpl, opts.timeoutMs);
+    } else if (svc.item.type === "deepl") {
+      res = await callDeepL(trimmed, zhToEn, svc.item.apiKey, fetchImpl, opts.timeoutMs);
+    } else if (svc.item.type === "custom-http") {
+      res = await callCustomHttp(trimmed, zhToEn, svc.item.endpoint, fetchImpl, opts.timeoutMs);
+    } else {
+      res = await callMyMemory(trimmed, zhToEn, fetchImpl, opts.timeoutMs);
     }
+    if (res.status === "translated") return res;
+    lastResult = res;
   }
 
-  if (settings.standaloneProvider === "deepl") {
-    if (!settings.standaloneDeeplKey) {
-      return {
-        source: trimmed,
-        translation: "",
-        segments: [],
-        status: "not_configured",
-        provider: "deepl",
-        provenance: "translation",
-        network: "offline",
-        message: "DeepL API key is not configured in extension Options.",
-      };
-    }
-    const endpoint = settings.standaloneDeeplKey.endsWith(":fx")
-      ? "https://api-free.deepl.com/v2/translate"
-      : "https://api.deepl.com/v2/translate";
-    try {
-      const body = new URLSearchParams({
-        text: trimmed,
-        target_lang: zhToEn ? "EN" : "ZH",
-      }).toString();
-      const resp = await fetchWithTimeout(
-        fetchImpl,
-        endpoint,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `DeepL-Auth-Key ${settings.standaloneDeeplKey}`,
-            "Content-Type": "application/x-www-form-urlencoded",
-          },
-          body,
-        },
-        opts.timeoutMs
-      );
-      const data = await readJsonSafe(resp);
-      const translated = String(data?.translations?.[0]?.text || "").trim();
-      if (!resp.ok || !translated) {
-        return {
-          source: trimmed,
-          translation: "",
-          segments: [],
-          status: "error",
-          provider: "deepl",
-          provenance: "translation",
-          network: "online",
-          message: data?.message || `DeepL returned HTTP ${resp.status}`,
-        };
-      }
-      return {
-        source: trimmed,
-        translation: translated,
-        segments: [{ prefix: "", source: trimmed, translation: translated, line_break: false }],
-        status: "translated",
-        provider: "deepl",
-        provenance: "translation",
-        network: "online",
-        message: null,
-      };
-    } catch (err) {
-      return {
-        source: trimmed,
-        translation: "",
-        segments: [],
-        status: "error",
-        provider: "deepl",
-        provenance: "translation",
-        network: "online",
-        message: err?.message || "DeepL request failed",
-      };
-    }
-  }
-
-  // OpenAI-compatible standalone translation
-  if (!settings.standaloneAiBaseUrl || !settings.standaloneAiModel) {
-    return {
-      source: trimmed,
-      translation: "",
-      segments: [],
-      status: "not_configured",
-      provider: "openai-compat",
-      provenance: "translation",
-      network: "offline",
-      message: "Configure Standalone OpenAI-compatible Base URL and Model in extension Options.",
-    };
-  }
-  const local = isLocalEndpointUrl(settings.standaloneAiBaseUrl);
-  if (!local && !settings.standaloneAiApiKey) {
-    return {
-      source: trimmed,
-      translation: "",
-      segments: [],
-      status: "not_configured",
-      provider: "openai-compat",
-      provenance: "translation",
-      network: "offline",
-      message: "API key is required for non-local OpenAI-compatible endpoints.",
-    };
-  }
-  const headers = { "Content-Type": "application/json" };
-  if (settings.standaloneAiApiKey) {
-    headers.Authorization = `Bearer ${settings.standaloneAiApiKey}`;
-  }
-  const targetLabel = targetLang === "zh" ? "Simplified Chinese" : "English";
-  const sourceLabel = sourceLang === "zh" ? "Chinese" : "English";
-  try {
-    const resp = await fetchWithTimeout(
-      fetchImpl,
-      `${settings.standaloneAiBaseUrl}/chat/completions`,
-      {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          model: settings.standaloneAiModel,
-          temperature: 0.1,
-          messages: [
-            {
-              role: "system",
-              content: `Translate the user's ${sourceLabel} text accurately and naturally into ${targetLabel}. Return ONLY the translation with no extra commentary.`,
-            },
-            { role: "user", content: trimmed },
-          ],
-        }),
-      },
-      opts.timeoutMs ?? DEFAULT_AI_TIMEOUT_MS
-    );
-    const data = await readJsonSafe(resp);
-    const translated = stripThinkBlocks(data?.choices?.[0]?.message?.content || "").trim();
-    if (!resp.ok || !translated) {
-      return {
-        source: trimmed,
-        translation: "",
-        segments: [],
-        status: "error",
-        provider: "openai-compat",
-        provenance: "translation",
-        network: local ? "offline" : "online",
-        message: data?.error?.message || `Translation endpoint returned HTTP ${resp.status}`,
-      };
-    }
-    return {
-      source: trimmed,
-      translation: translated,
-      segments: [{ prefix: "", source: trimmed, translation: translated, line_break: false }],
-      status: "translated",
-      provider: "openai-compat",
-      provenance: "translation",
-      network: local ? "offline" : "online",
-      message: null,
-    };
-  } catch (err) {
-    return {
+  return (
+    lastResult || {
       source: trimmed,
       translation: "",
       segments: [],
       status: "error",
-      provider: "openai-compat",
+      provider: "none",
       provenance: "translation",
-      network: local ? "offline" : "online",
-      message: err?.message || "Standalone translation failed",
-    };
-  }
+      network: "offline",
+      message: "Standalone translation failed.",
+    }
+  );
 }
 
 /**
- * Unified Hybrid Lookup:
- * - Tries desktop loopback bridge first (`/v1/search`, plus `/v1/translate` for sentences or
- *   multi-word phrases without direct dictionary hits).
- * - Falls back cleanly to standalone translation when desktop is offline/disabled.
- * - NEVER invokes AI automatically (D-03).
+ * Unified Hybrid Lookup (never invokes AI automatically for dictionary supplements, D-03).
  */
 export async function hybridLookup(query, rawSettings, opts = {}) {
   const settings = normalizeSettings(rawSettings);
   const trimmed = String(query || "").trim();
-  const mode = opts.mode || "auto"; // "auto" | "word" | "sentence"
+  const mode = opts.mode || "auto";
 
   if (!trimmed) {
     return {
@@ -629,7 +941,6 @@ export async function hybridLookup(query, rawSettings, opts = {}) {
           message: trRes.error,
         };
       }
-      // unreachable -> fall through to standalone
     } else {
       const searchRes = await bridgePost("/v1/search", { query: trimmed }, settings, opts);
       if (searchRes.ok) {
@@ -682,11 +993,9 @@ export async function hybridLookup(query, rawSettings, opts = {}) {
           message: searchRes.error,
         };
       }
-      // unreachable or invalid_url -> fall through to standalone
     }
   }
 
-  // Standalone fallback (desktop offline or bridge disabled)
   const tr = await translateStandalone(trimmed, settings, opts);
   return {
     mode: "standalone",
@@ -702,11 +1011,6 @@ export async function hybridLookup(query, rawSettings, opts = {}) {
   };
 }
 
-/**
- * Unified Hybrid Translation:
- * - Tries desktop loopback bridge (`/v1/translate`) first when enabled.
- * - Falls back cleanly to standalone translation when desktop is offline/disabled.
- */
 export async function hybridTranslate(query, rawSettings, opts = {}) {
   const settings = normalizeSettings(rawSettings);
   const trimmed = String(query || "").trim();
@@ -749,11 +1053,6 @@ export async function hybridTranslate(query, rawSettings, opts = {}) {
   };
 }
 
-/**
- * Translates a batch of page paragraphs with bounded concurrency for EXT-08 immersive translation.
- * Aborts remaining items immediately on fatal config/auth errors (`online_disabled`, `auth_error`,
- * `origin_forbidden`, `not_configured`) so the user sees one clear notice instead of repeated errors.
- */
 export async function hybridTranslateBatch(items, rawSettings, opts = {}) {
   const settings = normalizeSettings(rawSettings);
   const concurrency = Math.max(1, Math.min(4, Number(opts.concurrency || 3)));
@@ -881,10 +1180,23 @@ export function parseAiMarkdownSections(text, fallbackTask = "term") {
   return sections;
 }
 
+function pickStandaloneAiModel(settings, profileId = null) {
+  const models = settings.standaloneAiModels || [];
+  if (!settings.standaloneAiEnabled || models.length === 0) return null;
+  if (profileId) {
+    const direct = models.find((m) => m.id === profileId);
+    if (direct) return direct;
+  }
+  if (settings.standaloneDefaultService?.startsWith("ai:")) {
+    const defId = settings.standaloneDefaultService.slice(3);
+    const defModel = models.find((m) => m.id === defId);
+    if (defModel) return defModel;
+  }
+  return models[0];
+}
+
 /**
- * Manual-only AI supplement (D-03).
- * Refuses to execute unless `params.explicitUserAction === true`.
- * Prefers desktop bridge (`/v1/ai`) when online; falls back to standalone OpenAI-compatible API.
+ * Manual-only AI supplement (D-03). Refuses to execute unless `params.explicitUserAction === true`.
  */
 export async function hybridAskAi(params, rawSettings, opts = {}) {
   const settings = normalizeSettings(rawSettings);
@@ -904,7 +1216,7 @@ export async function hybridAskAi(params, rawSettings, opts = {}) {
       model: "",
       tasks,
       output: null,
-      message: "AI supplement can only run after an explicit user click (D-03).",
+      message: "AI supplement requires explicit user click (D-03).",
       cached: false,
     };
   }
@@ -947,11 +1259,10 @@ export async function hybridAskAi(params, rawSettings, opts = {}) {
         cached: false,
       };
     }
-    // unreachable -> fall through to standalone
   }
 
-  // Standalone AI fallback
-  if (!settings.standaloneAiBaseUrl || !settings.standaloneAiModel) {
+  const aiModel = pickStandaloneAiModel(settings, profileId);
+  if (!aiModel || !aiModel.baseUrl || !aiModel.model) {
     return {
       mode: "standalone",
       bridgeOnline: false,
@@ -961,32 +1272,29 @@ export async function hybridAskAi(params, rawSettings, opts = {}) {
       model: "",
       tasks,
       output: null,
-      message:
-        "Desktop bridge is offline and no Standalone AI model is configured in extension Options.",
+      message: "Enable Standalone AI and add a model in Options.",
       cached: false,
     };
   }
 
-  const local = isLocalEndpointUrl(settings.standaloneAiBaseUrl);
-  if (!local && !settings.standaloneAiApiKey) {
+  const local = isLocalEndpointUrl(aiModel.baseUrl);
+  if (!local && !aiModel.apiKey) {
     return {
       mode: "standalone",
       bridgeOnline: false,
       status: "not_configured",
       provenance: "ai-supplement",
-      profile_name: "Standalone AI",
-      model: settings.standaloneAiModel,
+      profile_name: aiModel.name || "Standalone AI",
+      model: aiModel.model,
       tasks,
       output: null,
-      message: "Standalone AI API key is missing in extension Options.",
+      message: "Standalone AI API key missing.",
       cached: false,
     };
   }
 
   const headers = { "Content-Type": "application/json" };
-  if (settings.standaloneAiApiKey) {
-    headers.Authorization = `Bearer ${settings.standaloneAiApiKey}`;
-  }
+  if (aiModel.apiKey) headers.Authorization = `Bearer ${aiModel.apiKey}`;
   const userPrompt = context
     ? `Target: ${query}\nContext: ${context}\nTasks: ${tasks.join(", ")}`
     : `Target: ${query}\nTasks: ${tasks.join(", ")}`;
@@ -994,18 +1302,18 @@ export async function hybridAskAi(params, rawSettings, opts = {}) {
   try {
     const resp = await fetchWithTimeout(
       fetchImpl,
-      `${settings.standaloneAiBaseUrl}/chat/completions`,
+      `${aiModel.baseUrl}/chat/completions`,
       {
         method: "POST",
         headers,
         body: JSON.stringify({
-          model: settings.standaloneAiModel,
+          model: aiModel.model,
           temperature: 0.2,
           messages: [
             {
               role: "system",
               content:
-                "You are a concise bilingual (English/Chinese) dictionary supplement assistant. Output short Markdown sections (## Heading, concise summary line, and 2-4 bullet points). Clearly note this is AI-generated explanation, not dictionary authority.",
+                "You are a concise bilingual (English/Chinese) dictionary supplement assistant. Output short Markdown sections (## Heading, concise summary line, and 2-4 bullet points).",
             },
             { role: "user", content: userPrompt },
           ],
@@ -1021,11 +1329,11 @@ export async function hybridAskAi(params, rawSettings, opts = {}) {
         bridgeOnline: false,
         status: "error",
         provenance: "ai-supplement",
-        profile_name: "Standalone AI",
-        model: settings.standaloneAiModel,
+        profile_name: aiModel.name || "Standalone AI",
+        model: aiModel.model,
         tasks,
         output: null,
-        message: data?.error?.message || `AI endpoint returned HTTP ${resp.status}`,
+        message: data?.error?.message || `AI endpoint HTTP ${resp.status}`,
         cached: false,
       };
     }
@@ -1035,8 +1343,8 @@ export async function hybridAskAi(params, rawSettings, opts = {}) {
       bridgeOnline: false,
       status: "ok",
       provenance: "ai-supplement",
-      profile_name: "Standalone AI",
-      model: settings.standaloneAiModel,
+      profile_name: aiModel.name || "Standalone AI",
+      model: aiModel.model,
       tasks,
       output: { sections },
       message: null,
@@ -1048,8 +1356,8 @@ export async function hybridAskAi(params, rawSettings, opts = {}) {
       bridgeOnline: false,
       status: "error",
       provenance: "ai-supplement",
-      profile_name: "Standalone AI",
-      model: settings.standaloneAiModel,
+      profile_name: aiModel.name || "Standalone AI",
+      model: aiModel.model,
       tasks,
       output: null,
       message: err?.message || "Standalone AI request failed",
@@ -1058,9 +1366,100 @@ export async function hybridAskAi(params, rawSettings, opts = {}) {
   }
 }
 
-/**
- * Focuses the desktop Hy-dictionary app and opens `query` in a new desktop tab.
- */
+export async function fetchStandaloneAiModels({ baseUrl, apiKey = "" } = {}, opts = {}) {
+  const fetchImpl = opts.fetchImpl ?? globalThis.fetch;
+  const trimmedUrl = String(baseUrl || "").trim().replace(/\/+$/, "");
+  if (!trimmedUrl) {
+    return { ok: false, error: "Base URL is required." };
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmedUrl);
+  } catch {
+    return { ok: false, error: "Invalid Base URL." };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false, error: "Base URL must use http:// or https://." };
+  }
+
+  const key = String(apiKey || "").trim();
+  const isLocal = isLocalEndpointUrl(trimmedUrl);
+  if (!key && !isLocal) {
+    return { ok: false, error: "API Key is required for remote endpoints." };
+  }
+
+  const headers = { Accept: "application/json" };
+  if (key) headers.Authorization = `Bearer ${key}`;
+
+  function extractIds(data) {
+    const rawList = Array.isArray(data)
+      ? data
+      : Array.isArray(data?.data)
+        ? data.data
+        : Array.isArray(data?.models)
+          ? data.models
+          : [];
+    const seen = new Set();
+    const out = [];
+    for (const item of rawList) {
+      let id = typeof item === "string" ? item : String(item?.id || item?.name || "").trim();
+      if (!id) continue;
+      if (id.startsWith("models/")) id = id.slice("models/".length);
+      if (!seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    return out.sort((a, b) => a.localeCompare(b));
+  }
+
+  let primaryError = "";
+  try {
+    const resp = await fetchWithTimeout(
+      fetchImpl,
+      `${trimmedUrl}/models`,
+      { method: "GET", headers },
+      opts.timeoutMs ?? 12000
+    );
+    const data = await readJsonSafe(resp);
+    if (resp.ok) {
+      const models = extractIds(data);
+      if (models.length > 0 || !isLocal) {
+        return { ok: true, models };
+      }
+    } else {
+      const apiMsg =
+        data?.error?.message ||
+        (Array.isArray(data) && data[0]?.error?.message) ||
+        `HTTP ${resp.status}`;
+      primaryError = apiMsg;
+    }
+  } catch (err) {
+    primaryError = err?.message || "Network error";
+  }
+
+  // Local Ollama fallback: GET <origin>/api/tags
+  if (isLocal) {
+    try {
+      const resp = await fetchWithTimeout(
+        fetchImpl,
+        `${parsed.origin}/api/tags`,
+        { method: "GET", headers: { Accept: "application/json" } },
+        opts.timeoutMs ?? 6000
+      );
+      const data = await readJsonSafe(resp);
+      if (resp.ok) {
+        const models = extractIds(data);
+        if (models.length > 0) return { ok: true, models };
+      }
+    } catch {
+      // Fall through to primaryError
+    }
+  }
+
+  return { ok: false, error: primaryError || "No models returned." };
+}
+
 export async function openInDesktop(query, rawSettings, opts = {}) {
   const settings = normalizeSettings(rawSettings);
   const trimmed = String(query || "").trim();
@@ -1068,7 +1467,7 @@ export async function openInDesktop(query, rawSettings, opts = {}) {
     return { ok: false, error: "Query is empty." };
   }
   if (!settings.bridgeEnabled) {
-    return { ok: false, error: "Desktop bridge is disabled in extension Options." };
+    return { ok: false, error: "Desktop bridge is disabled." };
   }
   const res = await bridgePost("/v1/open", { query: trimmed }, settings, opts);
   if (!res.ok) {

@@ -46,7 +46,9 @@
 
   function autoGrow() {
     queryInput.style.height = "auto";
-    queryInput.style.height = `${Math.min(120, Math.max(34, queryInput.scrollHeight))}px`;
+    const next = Math.min(140, Math.max(44, queryInput.scrollHeight));
+    queryInput.style.height = `${next}px`;
+    queryInput.style.overflowY = queryInput.scrollHeight > 140 ? "auto" : "hidden";
   }
 
   function renderHealth(health) {
