@@ -64,14 +64,14 @@
   margin-top: 6px;
 }
 
-/* Floating trigger icon button */
+/* Compact floating trigger icon button */
 .hy-trigger {
   position: fixed;
   z-index: 2147483646;
-  width: 32px;
-  height: 32px;
+  width: 22px;
+  height: 22px;
   padding: 0;
-  border-radius: 9px;
+  border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.22);
   background: linear-gradient(180deg, var(--hy-brand), var(--hy-brand-deep));
   color: #fff;
@@ -79,22 +79,24 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  box-shadow: 0 6px 18px rgba(77, 9, 19, 0.35);
-  transition: transform 0.12s ease, box-shadow 0.12s ease;
-  font-size: 15px;
+  opacity: 0.86;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+  transition: opacity 0.12s ease, transform 0.12s ease, box-shadow 0.12s ease;
+  font-size: 11px;
   font-weight: 700;
   user-select: none;
 }
 
 .hy-trigger:hover {
-  transform: translateY(-1px) scale(1.04);
-  box-shadow: 0 8px 22px rgba(77, 9, 19, 0.45);
+  opacity: 1;
+  transform: translateY(-1px) scale(1.06);
+  box-shadow: 0 4px 12px rgba(77, 9, 19, 0.34);
 }
 
 .hy-trigger img {
-  width: 22px;
-  height: 22px;
-  border-radius: 5px;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
   display: block;
   pointer-events: none;
 }

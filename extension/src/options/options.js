@@ -405,6 +405,7 @@
     shortcutsState[recordingTarget] = sc;
     recordingTarget = null;
     renderShortcuts();
+    autoSaveSettings();
   });
 
   function populateForm(s) {
@@ -494,9 +495,39 @@
     bridgeTokenToggle.textContent = show ? "Hide" : "Show";
   });
 
+  async function autoSaveSettings() {
+    const resp = await sendMessage({
+      type: "HY_SAVE_SETTINGS",
+      settings: collectForm(),
+    });
+    if (resp?.ok) {
+      saveStatus.textContent = "Saved ✓";
+      setTimeout(() => {
+        if (saveStatus.textContent === "Saved ✓") saveStatus.textContent = "";
+      }, 1500);
+    }
+  }
+
+  for (const ctrl of [
+    bridgeEnabled,
+    standaloneOnline,
+    defaultServiceSelect,
+    triggerIcon,
+    triggerShortcut,
+    triggerInstant,
+    selectionTrDisplay,
+    popoverMaxHits,
+    immersiveFabState,
+    immersiveDisplay,
+    immersiveTarget,
+  ]) {
+    ctrl?.addEventListener("change", autoSaveSettings);
+  }
+
   standaloneAiEnabled.addEventListener("change", () => {
     renderAiModels();
     syncDefaultServiceDropdown();
+    autoSaveSettings();
   });
 
   addAiModelBtn.addEventListener("click", () => {
@@ -516,6 +547,7 @@
     shortcutsState = structuredClone(DEFAULT_SHORTCUTS);
     recordingTarget = null;
     renderShortcuts();
+    autoSaveSettings();
   });
 
   bindShortcutRecorder("lookupSelection", scLookupBtn);
