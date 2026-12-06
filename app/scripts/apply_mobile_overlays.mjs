@@ -39,6 +39,10 @@ const IOS_INFO_PLIST_ADDITIONS = `
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Take photos of text, books, or menus for offline Apple Vision OCR or AI translation.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Select screenshots or photos from your library for text recognition and translation.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Allow optional connections to local network Ollama, LM Studio, or translation servers.</string>
 	<key>NSAppTransportSecurity</key>

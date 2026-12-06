@@ -1,4 +1,4 @@
-// Native macOS Apple Vision offline OCR bridge (compiled only on target_os = "macos").
+// Native Apple Vision offline OCR bridge (compiled on target_os = "macos" and target_os = "ios").
 // Zero external dependencies, zero temp files, zero network calls.
 
 #import <CoreGraphics/CoreGraphics.h>
@@ -41,7 +41,7 @@ char *hy_macos_vision_ocr_json(const unsigned char *img_bytes, size_t img_len) {
         request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
         request.usesLanguageCorrection = YES;
         request.recognitionLanguages = @[@"en-US", @"zh-Hans", @"zh-Hant"];
-        if (@available(macOS 13.0, *)) {
+        if (@available(macOS 13.0, iOS 16.0, *)) {
             request.automaticallyDetectsLanguage = YES;
         }
 

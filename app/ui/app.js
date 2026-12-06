@@ -961,7 +961,7 @@ document.addEventListener('selectionchange', () => {
     const range = sel.getRangeAt(0);
     const node = range.commonAncestorContainer;
     const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
-    if (!el || popover.contains(el) || !el.closest?.('.sentence-tokens, .structured-body')) return;
+    if (!el || popover.contains(el) || !el.closest?.('.sentence-tokens, .structured-body, .photo-bilingual, .doc-bilingual, .pdf-text-layer')) return;
     const text = sel.toString().replace(/\s+/g, ' ').trim();
     if (text.length >= 2 && text.length <= 120) {
       showSelectionPreview(text, range.getBoundingClientRect());

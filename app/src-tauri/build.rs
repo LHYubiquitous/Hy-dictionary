@@ -1,15 +1,16 @@
 fn main() {
     #[cfg(target_os = "macos")]
-    compile_macos_vision_ocr();
+    compile_apple_vision_ocr();
     tauri_build::build()
 }
 
 #[cfg(target_os = "macos")]
-fn compile_macos_vision_ocr() {
+fn compile_apple_vision_ocr() {
     use std::path::PathBuf;
     use std::process::Command;
 
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target_os != "macos" && target_os != "ios" {
         return;
     }
 
@@ -19,21 +20,43 @@ fn compile_macos_vision_ocr() {
     let obj_path = out_dir.join("macos_vision_ocr.o");
     let lib_path = out_dir.join("libhy_macos_vision_ocr.a");
 
-    let mut clang = Command::new("clang");
-    clang.args(["-fobjc-arc", "-O2", "-c", "src/macos_vision_ocr.m", "-o"]);
-    clang.arg(&obj_path);
+    let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    let clang_arch = match target_arch.as_str() {
+        "aarch64" => Some("arm64"),
+        "x86_64" => Some("x86_64"),
+        _ => None,
+    };
 
-    // Match Rust target architecture when cross-compiling (e.g. x86_64 vs arm64 on macOS)
-    if let Ok(arch) = std::env::var("CARGO_CFG_TARGET_ARCH") {
-        let clang_arch = match arch.as_str() {
-            "aarch64" => Some("arm64"),
-            "x86_64" => Some("x86_64"),
-            _ => None,
-        };
-        if let Some(a) = clang_arch {
-            clang.args(["-arch", a]);
+    let mut clang = if target_os == "ios" {
+        let triple = std::env::var("TARGET").unwrap_or_default();
+        let is_sim = triple.contains("sim") || target_arch == "x86_64";
+        let sdk_name = if is_sim { "iphonesimulator" } else { "iphoneos" };
+        let sdk_out = Command::new("xcrun")
+            .args(["--sdk", sdk_name, "--show-sdk-path"])
+            .output()
+            .expect("failed to resolve iOS SDK via xcrun");
+        assert!(sdk_out.status.success(), "xcrun --sdk {sdk_name} failed");
+        let sdk_path = String::from_utf8_lossy(&sdk_out.stdout).trim().to_owned();
+
+        let mut cmd = Command::new("xcrun");
+        cmd.args(["--sdk", sdk_name, "clang", "-fobjc-arc", "-O2", "-isysroot", &sdk_path]);
+        if is_sim {
+            cmd.arg("-mios-simulator-version-min=15.0");
+        } else {
+            cmd.arg("-miphoneos-version-min=15.0");
         }
+        cmd
+    } else {
+        let mut cmd = Command::new("clang");
+        cmd.args(["-fobjc-arc", "-O2"]);
+        cmd
+    };
+
+    if let Some(a) = clang_arch {
+        clang.args(["-arch", a]);
     }
+    clang.args(["-c", "src/macos_vision_ocr.m", "-o"]);
+    clang.arg(&obj_path);
 
     let status = clang
         .status()
