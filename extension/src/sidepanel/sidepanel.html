@@ -21,15 +21,19 @@
     </div>
   </header>
 
-  <section class="search-bar">
-    <select id="query-mode" aria-label="Lookup mode">
-      <option value="auto">Auto 自动</option>
-      <option value="word">Word 查词</option>
-      <option value="sentence">Sentence 翻译</option>
-    </select>
-    <textarea id="query-input" rows="1" autofocus autocomplete="off" spellcheck="false" placeholder="Search 搜索单词、短语或句子…"></textarea>
-    <button id="search-btn" type="button" class="hy-btn hy-btn-primary">Enter</button>
-    <button id="clear-btn" type="button" class="hy-btn">Clear</button>
+  <section class="search-bar sidepanel-search">
+    <textarea id="query-input" rows="2" autofocus autocomplete="off" spellcheck="false" placeholder="Search 查词或输入句子…"></textarea>
+    <div class="search-controls">
+      <select id="query-mode" aria-label="Lookup mode">
+        <option value="auto">Auto 自动</option>
+        <option value="word">Word 查词</option>
+        <option value="sentence">Sentence 翻译</option>
+      </select>
+      <div class="search-actions">
+        <button id="clear-btn" type="button" class="hy-btn hy-btn-sm">Clear</button>
+        <button id="search-btn" type="button" class="hy-btn hy-btn-primary hy-btn-sm">Enter</button>
+      </div>
+    </div>
   </section>
 
   <nav id="history-strip" class="history-strip hy-hidden" aria-label="Recent lookups"></nav>
