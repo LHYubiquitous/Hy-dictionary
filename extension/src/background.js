@@ -46,11 +46,15 @@ export function pickPublicConfig(settings) {
   return {
     bridgeEnabled: s.bridgeEnabled,
     standaloneOnlineEnabled: s.standaloneOnlineEnabled,
+    triggers: s.triggers,
     triggerMode: s.triggerMode,
     blockedSites: s.blockedSites,
+    shortcuts: s.shortcuts,
+    immersiveFabState: s.immersiveFabState,
     immersiveFabEnabled: s.immersiveFabEnabled,
     immersiveDisplayMode: s.immersiveDisplayMode,
     immersiveTargetLang: s.immersiveTargetLang,
+    selectionTranslateDisplay: s.selectionTranslateDisplay,
   };
 }
 
@@ -126,6 +130,36 @@ export function createBackgroundController({
         cachedHealthAt = 0;
         const health = await getHealth(true);
         return { ok: true, settings: next, health };
+      }
+
+      case "HY_UPDATE_UI_PREFS": {
+        // Safe non-secret UI preferences editable from webpage floating ball mini-popover
+        // (e.g. display mode, target language, floating ball visible/minimized/hidden, site block).
+        const current = await getSettings();
+        const patch = message.patch || {};
+        const next = { ...current };
+        if (["visible", "minimized", "hidden"].includes(patch.immersiveFabState)) {
+          next.immersiveFabState = patch.immersiveFabState;
+          next.immersiveFabEnabled = patch.immersiveFabState !== "hidden";
+        }
+        if (["bilingual", "translated"].includes(patch.immersiveDisplayMode)) {
+          next.immersiveDisplayMode = patch.immersiveDisplayMode;
+        }
+        if (["auto", "zh", "en"].includes(patch.immersiveTargetLang)) {
+          next.immersiveTargetLang = patch.immersiveTargetLang;
+        }
+        if (["inline", "popover"].includes(patch.selectionTranslateDisplay)) {
+          next.selectionTranslateDisplay = patch.selectionTranslateDisplay;
+        }
+        if (typeof patch.addBlockedHost === "string" && patch.addBlockedHost.trim()) {
+          const h = patch.addBlockedHost.trim().toLowerCase();
+          if (!next.blockedSites.includes(h)) {
+            next.blockedSites = [...next.blockedSites, h];
+          }
+        }
+        const saved = normalizeSettings(next);
+        await saveSettings(saved);
+        return { ok: true, config: pickPublicConfig(saved) };
       }
 
       case "HY_TEST_BRIDGE": {

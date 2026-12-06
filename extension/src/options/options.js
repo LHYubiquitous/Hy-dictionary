@@ -1,6 +1,7 @@
 /**
- * Hy-dictionary Extension Options page (EXT-04).
- * Configures desktop bridge pairing, standalone fallback, trigger mode, and site blocklist.
+ * Hy-dictionary Extension Options page.
+ * Manages Desktop Bridge pairing, multi-provider & multi-model Standalone mode,
+ * multi-select triggers, custom editable shortcuts (Option/Alt aware), and Page Translation.
  */
 (function () {
   "use strict";
@@ -8,7 +9,7 @@
   const shared = globalThis.__HY_SHARED__;
   if (!shared) return;
 
-  const { sendMessage } = shared;
+  const { sendMessage, formatShortcut, shortcutFromKeyEvent, el } = shared;
 
   const bridgeEnabled = document.getElementById("bridge-enabled");
   const bridgeUrl = document.getElementById("bridge-url");
@@ -17,81 +18,349 @@
   const testBridgeBtn = document.getElementById("test-bridge");
   const bridgeTestStatus = document.getElementById("bridge-test-status");
 
+  const defaultServiceSelect = document.getElementById("standalone-default-service");
   const standaloneOnline = document.getElementById("standalone-online");
-  const standaloneProvider = document.getElementById("standalone-provider");
-  const deeplRow = document.getElementById("deepl-row");
-  const deeplKey = document.getElementById("deepl-key");
-  const deeplKeyToggle = document.getElementById("deepl-key-toggle");
-  const aiBaseUrl = document.getElementById("ai-base-url");
-  const aiModel = document.getElementById("ai-model");
-  const aiApiKey = document.getElementById("ai-api-key");
-  const aiKeyToggle = document.getElementById("ai-key-toggle");
+  const providersList = document.getElementById("providers-list");
+  const standaloneAiEnabled = document.getElementById("standalone-ai-enabled");
+  const aiModelsSection = document.getElementById("ai-models-section");
+  const aiPreset = document.getElementById("ai-preset");
+  const addAiModelBtn = document.getElementById("add-ai-model");
+  const aiModelsList = document.getElementById("ai-models-list");
 
+  const triggerIcon = document.getElementById("trigger-icon");
+  const triggerShortcut = document.getElementById("trigger-shortcut");
+  const triggerInstant = document.getElementById("trigger-instant");
+  const resetShortcutsBtn = document.getElementById("reset-shortcuts");
+  const scLookupBtn = document.getElementById("sc-lookup");
+  const scPageBtn = document.getElementById("sc-page");
+  const scSelectionBtn = document.getElementById("sc-selection");
+  const selectionTrDisplay = document.getElementById("selection-tr-display");
   const blockedSites = document.getElementById("blocked-sites");
-  const immersiveFab = document.getElementById("immersive-fab");
+
+  const immersiveFabState = document.getElementById("immersive-fab-state");
   const immersiveDisplay = document.getElementById("immersive-display");
   const immersiveTarget = document.getElementById("immersive-target");
+
   const saveStatus = document.getElementById("save-status");
   const resetBtn = document.getElementById("reset-btn");
   const saveBtn = document.getElementById("save-btn");
+
+  const DEFAULT_SHORTCUTS = {
+    lookupSelection: { altKey: true, ctrlKey: false, shiftKey: false, metaKey: false, code: "KeyD" },
+    translatePage: { altKey: true, ctrlKey: false, shiftKey: false, metaKey: false, code: "KeyT" },
+    translateSelection: { altKey: true, ctrlKey: false, shiftKey: false, metaKey: false, code: "KeyS" },
+  };
+
+  const AI_PRESETS = {
+    gemini: { name: "Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-flash" },
+    openai: { name: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" },
+    deepseek: { name: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+    ollama: { name: "Ollama", baseUrl: "http://127.0.0.1:11434/v1", model: "qwen2.5:7b" },
+    custom: { name: "Custom AI", baseUrl: "https://api.openai.com/v1", model: "" },
+  };
 
   const DEFAULT_FORM = {
     bridgeEnabled: true,
     bridgeUrl: "http://127.0.0.1:18423",
     bridgeToken: "",
-    standaloneOnlineEnabled: false,
-    standaloneProvider: "mymemory",
-    standaloneDeeplKey: "",
-    standaloneAiBaseUrl: "https://api.openai.com/v1",
-    standaloneAiApiKey: "",
-    standaloneAiModel: "",
-    triggerMode: "icon",
+    standaloneOnlineEnabled: true,
+    standaloneProviders: [
+      { id: "mymemory", type: "mymemory", name: "MyMemory (Free)", enabled: true },
+      { id: "deepl", type: "deepl", name: "DeepL API", enabled: false, apiKey: "" },
+      { id: "custom-http", type: "custom-http", name: "Custom HTTP", enabled: false, endpoint: "" },
+    ],
+    standaloneAiEnabled: false,
+    standaloneAiModels: [],
+    standaloneDefaultService: "provider:mymemory",
+    triggers: { icon: true, shortcut: true, instant: false },
     blockedSites: [],
-    immersiveFabEnabled: true,
+    shortcuts: structuredClone(DEFAULT_SHORTCUTS),
+    immersiveFabState: "visible",
     immersiveDisplayMode: "bilingual",
     immersiveTargetLang: "auto",
+    selectionTranslateDisplay: "inline",
   };
 
-  function bindPasswordToggle(inputEl, btnEl) {
-    btnEl.addEventListener("click", () => {
-      const showing = inputEl.type === "text";
-      inputEl.type = showing ? "password" : "text";
-      btnEl.textContent = showing ? "Show" : "Hide";
+  let providersState = structuredClone(DEFAULT_FORM.standaloneProviders);
+  let aiModelsState = [];
+  let shortcutsState = structuredClone(DEFAULT_SHORTCUTS);
+  let recordingTarget = null;
+
+  function moveItem(arr, idx, delta) {
+    const next = idx + delta;
+    if (next < 0 || next >= arr.length) return;
+    const [item] = arr.splice(idx, 1);
+    arr.splice(next, 0, item);
+  }
+
+  function syncDefaultServiceDropdown(preferredVal = null) {
+    const prev = preferredVal || defaultServiceSelect.value;
+    defaultServiceSelect.replaceChildren();
+
+    for (const p of providersState) {
+      const opt = document.createElement("option");
+      opt.value = `provider:${p.id}`;
+      opt.textContent = p.enabled ? p.name : `${p.name} (Off)`;
+      defaultServiceSelect.appendChild(opt);
+    }
+    if (standaloneAiEnabled.checked) {
+      for (const m of aiModelsState) {
+        const opt = document.createElement("option");
+        opt.value = `ai:${m.id}`;
+        const suffix = m.model ? ` · ${m.model}` : "";
+        opt.textContent = `AI: ${m.name || "Model"}${suffix}`;
+        defaultServiceSelect.appendChild(opt);
+      }
+    }
+
+    const exists = [...defaultServiceSelect.options].some((o) => o.value === prev);
+    if (exists) {
+      defaultServiceSelect.value = prev;
+    } else if (defaultServiceSelect.options.length > 0) {
+      defaultServiceSelect.selectedIndex = 0;
+    }
+  }
+
+  function renderProviders() {
+    providersList.replaceChildren();
+    providersState.forEach((p, idx) => {
+      const card = el(document, "div", "item-card");
+      const head = el(document, "div", "item-card-head");
+
+      const left = el(document, "label", "item-card-left");
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = Boolean(p.enabled);
+      cb.addEventListener("change", () => {
+        p.enabled = cb.checked;
+        syncDefaultServiceDropdown();
+      });
+      left.appendChild(cb);
+      left.appendChild(el(document, "span", "", `#${idx + 1} ${p.name}`));
+
+      const actions = el(document, "div", "item-card-actions");
+      const upBtn = el(document, "button", "hy-btn hy-btn-xs", "↑");
+      upBtn.type = "button";
+      upBtn.disabled = idx === 0;
+      upBtn.addEventListener("click", () => {
+        moveItem(providersState, idx, -1);
+        renderProviders();
+        syncDefaultServiceDropdown();
+      });
+      const downBtn = el(document, "button", "hy-btn hy-btn-xs", "↓");
+      downBtn.type = "button";
+      downBtn.disabled = idx === providersState.length - 1;
+      downBtn.addEventListener("click", () => {
+        moveItem(providersState, idx, 1);
+        renderProviders();
+        syncDefaultServiceDropdown();
+      });
+      actions.appendChild(upBtn);
+      actions.appendChild(downBtn);
+      head.appendChild(left);
+      head.appendChild(actions);
+      card.appendChild(head);
+
+      if (p.type === "deepl") {
+        const row = el(document, "div", "input-inline");
+        const inp = el(document, "input", "form-control mono");
+        inp.type = "password";
+        inp.style.flex = "1";
+        inp.style.height = "30px";
+        inp.autocomplete = "off";
+        inp.placeholder = "DeepL API key (:fx for Free)";
+        inp.value = p.apiKey || "";
+        inp.addEventListener("input", () => { p.apiKey = inp.value.trim(); });
+        const toggle = el(document, "button", "hy-btn hy-btn-xs", "Show");
+        toggle.type = "button";
+        toggle.addEventListener("click", () => {
+          const show = inp.type === "password";
+          inp.type = show ? "text" : "password";
+          toggle.textContent = show ? "Hide" : "Show";
+        });
+        row.appendChild(inp);
+        row.appendChild(toggle);
+        card.appendChild(row);
+      } else if (p.type === "custom-http") {
+        const inp = el(document, "input", "form-control mono");
+        inp.type = "url";
+        inp.style.height = "30px";
+        inp.placeholder = "https://example.com/translate";
+        inp.value = p.endpoint || "";
+        inp.addEventListener("input", () => { p.endpoint = inp.value.trim(); });
+        card.appendChild(inp);
+      }
+
+      providersList.appendChild(card);
     });
   }
 
-  function syncConditionalRows() {
-    deeplRow.classList.toggle("hy-hidden", standaloneProvider.value !== "deepl");
-  }
+  function renderAiModels() {
+    aiModelsSection.classList.toggle("hy-hidden", !standaloneAiEnabled.checked);
+    aiModelsList.replaceChildren();
+    if (aiModelsState.length === 0) {
+      aiModelsList.appendChild(el(document, "div", "hint", "No AI models added 暂无模型"));
+      return;
+    }
 
-  function getTriggerMode() {
-    const checked = document.querySelector('input[name="trigger-mode"]:checked');
-    return checked ? checked.value : "icon";
-  }
+    aiModelsState.forEach((m, idx) => {
+      const card = el(document, "div", "item-card");
+      const head = el(document, "div", "item-card-head");
+      head.appendChild(el(document, "span", "item-card-left", `#${idx + 1} ${m.name || "AI Model"}`));
 
-  function setTriggerMode(val) {
-    const mode = ["icon", "shortcut", "instant"].includes(val) ? val : "icon";
-    document.querySelectorAll('input[name="trigger-mode"]').forEach((r) => {
-      r.checked = r.value === mode;
+      const actions = el(document, "div", "item-card-actions");
+      const upBtn = el(document, "button", "hy-btn hy-btn-xs", "↑");
+      upBtn.type = "button";
+      upBtn.disabled = idx === 0;
+      upBtn.addEventListener("click", () => {
+        moveItem(aiModelsState, idx, -1);
+        renderAiModels();
+        syncDefaultServiceDropdown();
+      });
+      const downBtn = el(document, "button", "hy-btn hy-btn-xs", "↓");
+      downBtn.type = "button";
+      downBtn.disabled = idx === aiModelsState.length - 1;
+      downBtn.addEventListener("click", () => {
+        moveItem(aiModelsState, idx, 1);
+        renderAiModels();
+        syncDefaultServiceDropdown();
+      });
+      const delBtn = el(document, "button", "hy-btn hy-btn-xs", "Delete");
+      delBtn.type = "button";
+      delBtn.addEventListener("click", () => {
+        aiModelsState.splice(idx, 1);
+        renderAiModels();
+        syncDefaultServiceDropdown();
+      });
+      actions.appendChild(upBtn);
+      actions.appendChild(downBtn);
+      actions.appendChild(delBtn);
+      head.appendChild(actions);
+      card.appendChild(head);
+
+      const grid = el(document, "div", "item-grid");
+
+      const nameInp = el(document, "input", "form-control");
+      nameInp.type = "text";
+      nameInp.placeholder = "Name";
+      nameInp.value = m.name || "";
+      nameInp.addEventListener("input", () => {
+        m.name = nameInp.value.trim();
+        syncDefaultServiceDropdown();
+      });
+
+      const modelInp = el(document, "input", "form-control mono");
+      modelInp.type = "text";
+      modelInp.placeholder = "Model ID";
+      modelInp.value = m.model || "";
+      modelInp.addEventListener("input", () => {
+        m.model = modelInp.value.trim();
+        syncDefaultServiceDropdown();
+      });
+
+      const urlInp = el(document, "input", "form-control mono");
+      urlInp.type = "url";
+      urlInp.placeholder = "Base URL";
+      urlInp.value = m.baseUrl || "";
+      urlInp.addEventListener("input", () => { m.baseUrl = urlInp.value.trim(); });
+
+      const keyWrap = el(document, "div", "input-inline");
+      const keyInp = el(document, "input", "form-control mono");
+      keyInp.type = "password";
+      keyInp.autocomplete = "off";
+      keyInp.placeholder = "API Key";
+      keyInp.value = m.apiKey || "";
+      keyInp.addEventListener("input", () => { m.apiKey = keyInp.value.trim(); });
+      const showBtn = el(document, "button", "hy-btn hy-btn-xs", "Show");
+      showBtn.type = "button";
+      showBtn.addEventListener("click", () => {
+        const show = keyInp.type === "password";
+        keyInp.type = show ? "text" : "password";
+        showBtn.textContent = show ? "Hide" : "Show";
+      });
+      keyWrap.appendChild(keyInp);
+      keyWrap.appendChild(showBtn);
+
+      grid.appendChild(nameInp);
+      grid.appendChild(modelInp);
+      grid.appendChild(urlInp);
+      grid.appendChild(keyWrap);
+      card.appendChild(grid);
+      aiModelsList.appendChild(card);
     });
   }
+
+  function renderShortcuts() {
+    const map = [
+      ["lookupSelection", scLookupBtn],
+      ["translatePage", scPageBtn],
+      ["translateSelection", scSelectionBtn],
+    ];
+    for (const [key, btn] of map) {
+      const isRec = recordingTarget === key;
+      btn.classList.toggle("recording", isRec);
+      btn.textContent = isRec ? "Press keys… 按快捷键" : formatShortcut(shortcutsState[key]);
+    }
+  }
+
+  function bindShortcutRecorder(key, btn) {
+    btn.addEventListener("click", () => {
+      recordingTarget = recordingTarget === key ? null : key;
+      renderShortcuts();
+    });
+  }
+
+  document.addEventListener("keydown", (ev) => {
+    if (!recordingTarget) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (ev.key === "Escape") {
+      recordingTarget = null;
+      renderShortcuts();
+      return;
+    }
+    const sc = shortcutFromKeyEvent(ev);
+    if (!sc) return;
+    shortcutsState[recordingTarget] = sc;
+    recordingTarget = null;
+    renderShortcuts();
+  });
 
   function populateForm(s) {
     bridgeEnabled.checked = Boolean(s.bridgeEnabled);
     bridgeUrl.value = s.bridgeUrl || DEFAULT_FORM.bridgeUrl;
     bridgeToken.value = s.bridgeToken || "";
-    standaloneOnline.checked = Boolean(s.standaloneOnlineEnabled);
-    standaloneProvider.value = s.standaloneProvider || "mymemory";
-    deeplKey.value = s.standaloneDeeplKey || "";
-    aiBaseUrl.value = s.standaloneAiBaseUrl || DEFAULT_FORM.standaloneAiBaseUrl;
-    aiModel.value = s.standaloneAiModel || "";
-    aiApiKey.value = s.standaloneAiApiKey || "";
-    setTriggerMode(s.triggerMode || "icon");
+
+    standaloneOnline.checked = s.standaloneOnlineEnabled !== false;
+    providersState = structuredClone(
+      Array.isArray(s.standaloneProviders) && s.standaloneProviders.length > 0
+        ? s.standaloneProviders
+        : DEFAULT_FORM.standaloneProviders
+    );
+    standaloneAiEnabled.checked = Boolean(s.standaloneAiEnabled);
+    aiModelsState = structuredClone(Array.isArray(s.standaloneAiModels) ? s.standaloneAiModels : []);
+
+    renderProviders();
+    renderAiModels();
+    syncDefaultServiceDropdown(s.standaloneDefaultService || "provider:mymemory");
+
+    const tr = s.triggers || DEFAULT_FORM.triggers;
+    triggerIcon.checked = Boolean(tr.icon);
+    triggerShortcut.checked = Boolean(tr.shortcut);
+    triggerInstant.checked = Boolean(tr.instant);
+
+    shortcutsState = {
+      lookupSelection: { ...DEFAULT_SHORTCUTS.lookupSelection, ...(s.shortcuts?.lookupSelection || {}) },
+      translatePage: { ...DEFAULT_SHORTCUTS.translatePage, ...(s.shortcuts?.translatePage || {}) },
+      translateSelection: { ...DEFAULT_SHORTCUTS.translateSelection, ...(s.shortcuts?.translateSelection || {}) },
+    };
+    renderShortcuts();
+
+    selectionTrDisplay.value = s.selectionTranslateDisplay || "inline";
     blockedSites.value = Array.isArray(s.blockedSites) ? s.blockedSites.join("\n") : "";
-    immersiveFab.checked = s.immersiveFabEnabled !== false;
+    immersiveFabState.value = s.immersiveFabState || "visible";
     immersiveDisplay.value = s.immersiveDisplayMode || "bilingual";
     immersiveTarget.value = s.immersiveTargetLang || "auto";
-    syncConditionalRows();
   }
 
   function collectForm() {
@@ -99,21 +368,28 @@
       .split(/\r?\n/)
       .map((line) => line.trim())
       .filter(Boolean);
+    const fabState = immersiveFabState.value || "visible";
     return {
       bridgeEnabled: bridgeEnabled.checked,
       bridgeUrl: bridgeUrl.value.trim() || DEFAULT_FORM.bridgeUrl,
       bridgeToken: bridgeToken.value.trim(),
       standaloneOnlineEnabled: standaloneOnline.checked,
-      standaloneProvider: standaloneProvider.value,
-      standaloneDeeplKey: deeplKey.value.trim(),
-      standaloneAiBaseUrl: aiBaseUrl.value.trim() || DEFAULT_FORM.standaloneAiBaseUrl,
-      standaloneAiApiKey: aiApiKey.value.trim(),
-      standaloneAiModel: aiModel.value.trim(),
-      triggerMode: getTriggerMode(),
+      standaloneProviders: structuredClone(providersState),
+      standaloneAiEnabled: standaloneAiEnabled.checked,
+      standaloneAiModels: structuredClone(aiModelsState),
+      standaloneDefaultService: defaultServiceSelect.value || "provider:mymemory",
+      triggers: {
+        icon: triggerIcon.checked,
+        shortcut: triggerShortcut.checked,
+        instant: triggerInstant.checked,
+      },
+      shortcuts: structuredClone(shortcutsState),
+      selectionTranslateDisplay: selectionTrDisplay.value || "inline",
       blockedSites: sites,
-      immersiveFabEnabled: immersiveFab.checked,
-      immersiveDisplayMode: immersiveDisplay.value,
-      immersiveTargetLang: immersiveTarget.value,
+      immersiveFabState: fabState,
+      immersiveFabEnabled: fabState !== "hidden",
+      immersiveDisplayMode: immersiveDisplay.value || "bilingual",
+      immersiveTargetLang: immersiveTarget.value || "auto",
     };
   }
 
@@ -125,17 +401,47 @@
 
   async function loadCurrentSettings() {
     const resp = await sendMessage({ type: "HY_GET_SETTINGS" });
-    if (resp?.ok && resp.settings) {
-      populateForm(resp.settings);
-    } else {
-      populateForm(DEFAULT_FORM);
-      saveStatus.textContent = resp?.error || "Loaded defaults.";
-    }
+    if (resp?.ok && resp.settings) populateForm(resp.settings);
+    else populateForm(DEFAULT_FORM);
   }
+
+  bridgeTokenToggle.addEventListener("click", () => {
+    const show = bridgeToken.type === "password";
+    bridgeToken.type = show ? "text" : "password";
+    bridgeTokenToggle.textContent = show ? "Hide" : "Show";
+  });
+
+  standaloneAiEnabled.addEventListener("change", () => {
+    renderAiModels();
+    syncDefaultServiceDropdown();
+  });
+
+  addAiModelBtn.addEventListener("click", () => {
+    const preset = AI_PRESETS[aiPreset.value] || AI_PRESETS.custom;
+    aiModelsState.push({
+      id: `ai_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: preset.name,
+      baseUrl: preset.baseUrl,
+      model: preset.model,
+      apiKey: "",
+    });
+    renderAiModels();
+    syncDefaultServiceDropdown();
+  });
+
+  resetShortcutsBtn.addEventListener("click", () => {
+    shortcutsState = structuredClone(DEFAULT_SHORTCUTS);
+    recordingTarget = null;
+    renderShortcuts();
+  });
+
+  bindShortcutRecorder("lookupSelection", scLookupBtn);
+  bindShortcutRecorder("translatePage", scPageBtn);
+  bindShortcutRecorder("translateSelection", scSelectionBtn);
 
   testBridgeBtn.addEventListener("click", async () => {
     testBridgeBtn.disabled = true;
-    showBridgeNotice("", "Testing connection to desktop bridge…");
+    showBridgeNotice("", "Testing…");
     const form = collectForm();
     const res = await sendMessage({
       type: "HY_TEST_BRIDGE",
@@ -148,12 +454,9 @@
     testBridgeBtn.disabled = false;
     if (res?.ok) {
       const n = Number(res.sources || 0);
-      showBridgeNotice(
-        "ok",
-        `Connected ✓ · Hy-dictionary v${res.version || "0.1.0"} · ${n} local dictionar${n === 1 ? "y" : "ies"} ready.`
-      );
+      showBridgeNotice("ok", `Connected ✓ · v${res.version || "0.1.0"} · ${n} local dict${n === 1 ? "" : "s"}`);
     } else {
-      showBridgeNotice("err", res?.error || "Could not connect to desktop bridge.");
+      showBridgeNotice("err", res?.error || "Connection failed");
     }
   });
 
@@ -172,7 +475,7 @@
         if (saveStatus.textContent === "Saved ✓") saveStatus.textContent = "";
       }, 2200);
     } else {
-      saveStatus.textContent = `Save failed: ${resp?.error || "unknown error"}`;
+      saveStatus.textContent = `Error: ${resp?.error || "save failed"}`;
     }
   });
 
@@ -185,11 +488,6 @@
     saveStatus.textContent = resp?.ok ? "Defaults restored ✓" : "Reset failed";
     bridgeTestStatus.classList.add("hy-hidden");
   });
-
-  standaloneProvider.addEventListener("change", syncConditionalRows);
-  bindPasswordToggle(bridgeToken, bridgeTokenToggle);
-  bindPasswordToggle(deeplKey, deeplKeyToggle);
-  bindPasswordToggle(aiApiKey, aiKeyToggle);
 
   loadCurrentSettings();
 })();

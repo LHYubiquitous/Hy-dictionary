@@ -80,34 +80,113 @@
 
   /**
    * Filters prose paragraphs suitable for immersive EN<->ZH page translation.
-   * Rejects pure numbers, URLs, file paths, code identifiers, and already-target-language blocks.
+   * Rejects pure numbers, URLs, file paths, and pure code/symbol lines while supporting
+   * modern SPA text blocks across both English and Chinese sites.
    */
   function isTranslatableParagraph(raw, targetLang = "auto") {
     const text = String(raw || "").replace(/\s+/g, " ").trim();
     if (text.length < 2 || text.length > 4000) return false;
-    // Skip pure URLs, emails, or paths
+    // Skip pure URLs, emails, or filesystem paths
     if (/^(https?:\/\/\S+|\S+@\S+\.\S+|\/[\w./-]+)$/i.test(text)) return false;
 
     let cjk = 0;
     let latin = 0;
+    let codeSymbols = 0;
     for (const ch of text) {
       const code = ch.codePointAt(0);
       if (code >= 0x4e00 && code <= 0x9fff) cjk += 1;
       else if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) latin += 1;
+      else if ("{}[]();=<>`\\|".includes(ch)) codeSymbols += 1;
     }
-    if (cjk === 0 && latin < 2) return false;
-    // Skip short single-token UI labels/breadcrumbs unless Chinese phrase
+    if (cjk === 0 && latin < 3) return false;
+    // Skip short single-token UI badges/acronyms like "OK", "ID", "v1"
     if (cjk === 0 && latin < 4 && !/\s/.test(text)) return false;
-    // Skip lines that look overwhelmingly like code/symbols
-    if (cjk === 0 && (latin / text.length) < 0.35) return false;
+    // Skip obvious code snippets (high brace/operator density with no CJK)
+    if (cjk === 0 && codeSymbols >= 4 && codeSymbols / text.length > 0.12) return false;
 
-    if (targetLang === "zh" && cjk > 0 && latin < 8 && isPrimarilyChineseText(text)) {
+    if (targetLang === "zh" && cjk > 0 && latin < 12 && isPrimarilyChineseText(text)) {
       return false;
     }
     if (targetLang === "en" && cjk === 0) {
       return false;
     }
     return true;
+  }
+
+  function isMacPlatform() {
+    const plat =
+      root.navigator?.userAgentData?.platform ||
+      root.navigator?.platform ||
+      root.navigator?.userAgent ||
+      "";
+    return /mac/i.test(String(plat));
+  }
+
+  function codeToDisplayKey(code) {
+    const s = String(code || "");
+    if (s.startsWith("Key")) return s.slice(3);
+    if (s.startsWith("Digit")) return s.slice(5);
+    if (s === "Space") return "Space";
+    if (s === "Backquote") return "`";
+    if (s === "Minus") return "-";
+    if (s === "Equal") return "=";
+    if (s === "Slash") return "/";
+    if (s === "Period") return ".";
+    if (s === "Comma") return ",";
+    return s;
+  }
+
+  function formatShortcut(sc, isMac = isMacPlatform()) {
+    if (!sc || !sc.code) return "";
+    const key = codeToDisplayKey(sc.code);
+    if (isMac) {
+      const parts = [];
+      if (sc.ctrlKey) parts.push("⌃");
+      if (sc.altKey) parts.push("⌥");
+      if (sc.shiftKey) parts.push("⇧");
+      if (sc.metaKey) parts.push("⌘");
+      parts.push(key);
+      return parts.join("");
+    }
+    const parts = [];
+    if (sc.ctrlKey) parts.push("Ctrl");
+    if (sc.altKey) parts.push("Alt");
+    if (sc.shiftKey) parts.push("Shift");
+    if (sc.metaKey) parts.push("Win");
+    parts.push(key);
+    return parts.join("+");
+  }
+
+  function matchesShortcut(ev, sc) {
+    if (!ev || !sc || !sc.code) return false;
+    return (
+      Boolean(ev.altKey) === Boolean(sc.altKey) &&
+      Boolean(ev.ctrlKey) === Boolean(sc.ctrlKey) &&
+      Boolean(ev.shiftKey) === Boolean(sc.shiftKey) &&
+      Boolean(ev.metaKey) === Boolean(sc.metaKey) &&
+      ev.code === sc.code
+    );
+  }
+
+  function shortcutFromKeyEvent(ev) {
+    if (!ev || !ev.code) return null;
+    const ignored = new Set([
+      "AltLeft", "AltRight", "ControlLeft", "ControlRight",
+      "ShiftLeft", "ShiftRight", "MetaLeft", "MetaRight",
+      "Escape", "Tab", "Enter", "Backspace", "CapsLock",
+    ]);
+    if (ignored.has(ev.code)) return null;
+    const isFn = /^F([1-9]|1[0-2])$/.test(ev.code);
+    if (!isFn && !ev.altKey && !ev.ctrlKey && !ev.metaKey) {
+      return null;
+    }
+    return {
+      altKey: Boolean(ev.altKey),
+      ctrlKey: Boolean(ev.ctrlKey),
+      shiftKey: Boolean(ev.shiftKey),
+      metaKey: Boolean(ev.metaKey),
+      code: ev.code,
+    };
   }
 
   function isHostBlocked(hostname, blockedSites) {
@@ -509,6 +588,10 @@
     normalizeSelectionText,
     isPrimarilyChineseText,
     isTranslatableParagraph,
+    isMacPlatform,
+    formatShortcut,
+    matchesShortcut,
+    shortcutFromKeyEvent,
     isHostBlocked,
     clampPopoverPosition,
     copyToClipboard,

@@ -1,13 +1,13 @@
 /**
- * Hy-dictionary Webpage Selection Popover (EXT-03).
+ * Hy-dictionary Webpage Content Script (EXT-03 + EXT-08).
  *
- * Security & Privacy Rules:
- * - Renders exclusively inside a CLOSED Shadow DOM (`attachShadow({ mode: "closed" })`).
- * - ZERO `innerHTML` anywhere — all dictionary, translation, and AI strings use `textContent`.
- * - ZERO direct `fetch()` calls — all bridge/standalone requests go through `background.js`.
- * - NEVER sends selected text over the network unless the user clicks the trigger icon,
- *   uses the shortcut/context menu, or explicitly enabled Instant mode in Options.
- * - NEVER invokes AI automatically (D-03); AI runs ONLY after clicking "Ask AI".
+ * - Closed Shadow DOM (`attachShadow({ mode: "closed" })`) for trigger, card, and "Aa" ball.
+ * - Zero `innerHTML` anywhere — all dictionary, translation, and AI text uses `textContent`.
+ * - Zero direct network calls — all requests route through `background.js`.
+ * - Classic Immersive-Translate style: smart DOM paragraph collector, "Aa" floating ball
+ *   (click = toggle page translation; double-click / right-click = mini settings popover;
+ *   minimize to slim edge tab vs confirm hide), multi-select triggers, custom editable
+ *   shortcuts (Option/Alt aware), and single-paragraph/sentence inline or popover translation.
  */
 (function () {
   "use strict";
@@ -24,6 +24,8 @@
     sendMessage,
     normalizeSelectionText,
     isTranslatableParagraph,
+    formatShortcut,
+    matchesShortcut,
     isHostBlocked,
     clampPopoverPosition,
     el,
@@ -34,14 +36,23 @@
 
   const ext = getExt();
 
+  const DEFAULT_SHORTCUTS = {
+    lookupSelection: { altKey: true, ctrlKey: false, shiftKey: false, metaKey: false, code: "KeyD" },
+    translatePage: { altKey: true, ctrlKey: false, shiftKey: false, metaKey: false, code: "KeyT" },
+    translateSelection: { altKey: true, ctrlKey: false, shiftKey: false, metaKey: false, code: "KeyS" },
+  };
+
   let publicConfig = {
     bridgeEnabled: true,
-    standaloneOnlineEnabled: false,
-    triggerMode: "icon",
+    standaloneOnlineEnabled: true,
+    triggers: { icon: true, shortcut: true, instant: false },
     blockedSites: [],
+    shortcuts: DEFAULT_SHORTCUTS,
+    immersiveFabState: "visible", // "visible" | "minimized" | "hidden"
     immersiveFabEnabled: true,
     immersiveDisplayMode: "bilingual",
     immersiveTargetLang: "auto",
+    selectionTranslateDisplay: "inline",
   };
 
   let host = null;
@@ -53,18 +64,33 @@
   let fabBtn = null;
   let fabLabel = null;
   let fabCount = null;
-  let fabModeBtn = null;
+  let fabPanel = null;
   let toastEl = null;
   let toastTimer = null;
 
   let pendingSelection = "";
   let pendingRect = null;
+  let lastPointerX = 0;
+  let lastPointerY = 0;
   let lookupSeq = 0;
   let aiSeq = 0;
+  let fabClickTimer = null;
+  let fabDismissedForTab = false;
 
-  // EXT-08: Immersive page translation state (per-tab)
-  const BLOCK_SELECTOR = "p, h1, h2, h3, h4, h5, h6, li, blockquote, dd, dt, figcaption, caption, td, th, summary";
-  const SKIP_ANCESTOR_SELECTOR = "pre, code, kbd, samp, script, style, noscript, svg, math, textarea, input, select, button, nav, footer, [contenteditable='true'], [translate='no'], .notranslate, .katex, .MathJax, [data-hy-dict-root], [data-hy-tr-block]";
+  // Smart recursive DOM paragraph collector constants
+  const SKIP_TAGS = new Set([
+    "SCRIPT", "STYLE", "NOSCRIPT", "SVG", "MATH", "CANVAS", "IFRAME",
+    "PRE", "CODE", "KBD", "SAMP", "TEXTAREA", "INPUT", "SELECT", "OPTION",
+    "TEMPLATE", "AUDIO", "VIDEO", "OBJECT", "EMBED", "IMG", "PICTURE", "BR", "HR",
+  ]);
+  const BLOCK_TAGS = new Set([
+    "P", "H1", "H2", "H3", "H4", "H5", "H6", "LI", "BLOCKQUOTE",
+    "DD", "DT", "FIGCAPTION", "CAPTION", "TD", "TH", "SUMMARY",
+    "DIV", "ARTICLE", "SECTION", "MAIN", "ASIDE",
+  ]);
+  const SKIP_ANCESTOR_SELECTOR =
+    "pre, code, kbd, samp, script, style, noscript, svg, math, textarea, input, select, [contenteditable='true'], [translate='no'], .notranslate, .katex, .MathJax, [data-hy-dict-root], [data-hy-tr-block]";
+
   const trCache = new Map();
   let pageTrActive = false;
   let pageTrSession = 0;
@@ -72,7 +98,6 @@
   let pageTrDone = 0;
   let pageTrTotal = 0;
   let pageTrInflight = 0;
-  let fabDismissedForTab = false;
   let intersectionObs = null;
   let mutationObs = null;
   let pendingQueue = [];
@@ -81,12 +106,16 @@
   const trackedNodes = new Set();
   let translatedNodes = new WeakSet();
   let queuedNodes = new WeakSet();
-  const savedOpacity = new WeakMap();
 
   async function refreshPublicConfig() {
     const resp = await sendMessage({ type: "HY_GET_PUBLIC_CONFIG" });
     if (resp?.ok && resp.config) {
-      publicConfig = { ...publicConfig, ...resp.config };
+      publicConfig = {
+        ...publicConfig,
+        ...resp.config,
+        triggers: { ...publicConfig.triggers, ...(resp.config.triggers || {}) },
+        shortcuts: { ...DEFAULT_SHORTCUTS, ...(resp.config.shortcuts || {}) },
+      };
       pageTrDisplayMode = publicConfig.immersiveDisplayMode || "bilingual";
       if (isCurrentSiteBlocked()) {
         stopPageTranslation();
@@ -96,6 +125,21 @@
       if (pageTrActive) {
         applyDisplayModeToAll();
       }
+    }
+  }
+
+  async function saveUiPrefs(patch) {
+    const resp = await sendMessage({ type: "HY_UPDATE_UI_PREFS", patch });
+    if (resp?.ok && resp.config) {
+      publicConfig = {
+        ...publicConfig,
+        ...resp.config,
+        triggers: { ...publicConfig.triggers, ...(resp.config.triggers || {}) },
+        shortcuts: { ...DEFAULT_SHORTCUTS, ...(resp.config.shortcuts || {}) },
+      };
+      pageTrDisplayMode = publicConfig.immersiveDisplayMode || "bilingual";
+      syncFabVisibility();
+      if (pageTrActive) applyDisplayModeToAll();
     }
   }
 
@@ -138,7 +182,6 @@
     host.style.height = "0";
     host.style.zIndex = "2147483647";
 
-    // Closed Shadow DOM prevents host page scripts from accessing popover UI or state.
     shadow = host.attachShadow({ mode: "closed" });
 
     const cssUrl = ext?.runtime?.getURL?.("src/content.css");
@@ -152,18 +195,18 @@
     layer = el(document, "div", "hy-layer");
     layer.setAttribute("data-theme", detectPageTheme());
 
+    // Selection lookup trigger button
     triggerBtn = el(document, "button", "hy-trigger hy-hidden");
     triggerBtn.type = "button";
-    triggerBtn.title = "Look up in Hy-dictionary (Alt+D)";
-    triggerBtn.setAttribute("aria-label", "Look up selection in Hy-dictionary");
+    triggerBtn.setAttribute("aria-label", "Look up selection");
     const iconUrl = ext?.runtime?.getURL?.("assets/icon-32.png");
     if (iconUrl) {
       const img = document.createElement("img");
       img.src = iconUrl;
-      img.alt = "Hy";
+      img.alt = "Aa";
       triggerBtn.appendChild(img);
     } else {
-      triggerBtn.textContent = "典";
+      triggerBtn.textContent = "Aa";
     }
     triggerBtn.addEventListener("mousedown", (ev) => {
       ev.preventDefault();
@@ -175,50 +218,23 @@
       const query = pendingSelection;
       const rect = pendingRect;
       hideTrigger();
-      if (query) {
-        openLookupCard(query, rect);
-      }
+      if (query) openLookupCard(query, rect, "auto");
     });
 
     cardEl = el(document, "div", "hy-card hy-hidden");
     cardEl.setAttribute("role", "dialog");
     cardEl.setAttribute("aria-label", "Hy-dictionary lookup");
 
-    // EXT-08: Floating translate ball (docked on right edge, vertically draggable)
+    // "Aa" Floating Translate Ball (click = translate/restore, double-click / right-click = mini settings)
     fabWrap = el(document, "div", "hy-fab-wrap hy-hidden");
-    const fabMenu = el(document, "div", "hy-fab-menu");
-    fabModeBtn = el(document, "button", "hy-btn hy-btn-xs", "双语");
-    fabModeBtn.type = "button";
-    fabModeBtn.title = "Switch Bilingual / Translation Only";
-    fabModeBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      pageTrDisplayMode = pageTrDisplayMode === "bilingual" ? "translated" : "bilingual";
-      syncFabUi();
-      applyDisplayModeToAll();
-    });
-
-    const fabHideBtn = el(document, "button", "hy-btn hy-btn-ghost hy-btn-xs", "✕");
-    fabHideBtn.type = "button";
-    fabHideBtn.title = "Hide floating button on this tab (Alt+T still works)";
-    fabHideBtn.setAttribute("aria-label", "Hide floating button");
-    fabHideBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      fabDismissedForTab = true;
-      syncFabVisibility();
-    });
-    fabMenu.appendChild(fabModeBtn);
-    fabMenu.appendChild(fabHideBtn);
-
     fabBtn = el(document, "button", "hy-fab");
     fabBtn.type = "button";
-    fabBtn.title = "Translate page EN ↔ ZH (Alt+T)";
-    fabBtn.setAttribute("aria-label", "Toggle bilingual page translation");
-    fabLabel = el(document, "span", "", "译");
+    fabBtn.setAttribute("aria-label", "Hy-dictionary translate page");
+    fabLabel = el(document, "span", "", "Aa");
     fabCount = el(document, "span", "hy-fab-count hy-hidden", "");
     fabBtn.appendChild(fabLabel);
     fabBtn.appendChild(fabCount);
 
-    // Vertical drag support without breaking click toggle
     let dragStartY = 0;
     let dragStartTop = 0;
     let dragged = false;
@@ -243,11 +259,38 @@
         dragged = false;
         return;
       }
-      togglePageTranslation();
+      if (publicConfig.immersiveFabState === "minimized") {
+        saveUiPrefs({ immersiveFabState: "visible" });
+        return;
+      }
+      // Disambiguate single-click (translate) vs double-click (mini settings)
+      if (fabClickTimer) {
+        clearTimeout(fabClickTimer);
+        fabClickTimer = null;
+        toggleFabPanel();
+        return;
+      }
+      fabClickTimer = setTimeout(() => {
+        fabClickTimer = null;
+        hideFabPanel();
+        togglePageTranslation();
+      }, 220);
+    });
+    fabBtn.addEventListener("contextmenu", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (fabClickTimer) {
+        clearTimeout(fabClickTimer);
+        fabClickTimer = null;
+      }
+      toggleFabPanel();
     });
 
-    fabWrap.appendChild(fabMenu);
     fabWrap.appendChild(fabBtn);
+
+    fabPanel = el(document, "div", "hy-fab-panel hy-hidden");
+    fabPanel.setAttribute("role", "dialog");
+    fabPanel.setAttribute("aria-label", "Floating ball settings");
 
     toastEl = el(document, "div", "hy-toast hy-hidden");
     toastEl.setAttribute("role", "status");
@@ -255,11 +298,142 @@
     layer.appendChild(triggerBtn);
     layer.appendChild(cardEl);
     layer.appendChild(fabWrap);
+    layer.appendChild(fabPanel);
     layer.appendChild(toastEl);
     shadow.appendChild(layer);
 
     (document.documentElement || document.body).appendChild(host);
     syncFabUi();
+  }
+
+  function hideFabPanel() {
+    if (fabPanel) fabPanel.classList.add("hy-hidden");
+  }
+
+  function renderFabPanel(confirmingHide = false) {
+    if (!fabPanel) return;
+    fabPanel.replaceChildren();
+
+    const head = el(document, "div", "hy-fab-panel-head");
+    head.appendChild(el(document, "span", "", "Hy-dictionary · 悬浮设置"));
+    const closeBtn = el(document, "button", "hy-btn hy-btn-ghost hy-btn-xs", "✕");
+    closeBtn.type = "button";
+    closeBtn.addEventListener("click", hideFabPanel);
+    head.appendChild(closeBtn);
+    fabPanel.appendChild(head);
+
+    // Display mode row
+    const dispRow = el(document, "div", "hy-fab-row");
+    dispRow.appendChild(el(document, "div", "hy-fab-row-label", "Display 显示方式"));
+    const dispSeg = el(document, "div", "hy-seg");
+    for (const opt of [
+      { id: "bilingual", label: "Bilingual 双语" },
+      { id: "translated", label: "Translated 仅译" },
+    ]) {
+      const b = el(
+        document,
+        "button",
+        `hy-btn${pageTrDisplayMode === opt.id ? " hy-seg-active" : ""}`,
+        opt.label
+      );
+      b.type = "button";
+      b.addEventListener("click", () => {
+        pageTrDisplayMode = opt.id;
+        saveUiPrefs({ immersiveDisplayMode: opt.id });
+        renderFabPanel(false);
+      });
+      dispSeg.appendChild(b);
+    }
+    dispRow.appendChild(dispSeg);
+    fabPanel.appendChild(dispRow);
+
+    // Target language row
+    const langRow = el(document, "div", "hy-fab-row");
+    langRow.appendChild(el(document, "div", "hy-fab-row-label", "Target 目标语言"));
+    const langSeg = el(document, "div", "hy-seg");
+    const curLang = publicConfig.immersiveTargetLang || "auto";
+    for (const opt of [
+      { id: "auto", label: "Auto 自动" },
+      { id: "zh", label: "中文" },
+      { id: "en", label: "EN" },
+    ]) {
+      const b = el(
+        document,
+        "button",
+        `hy-btn${curLang === opt.id ? " hy-seg-active" : ""}`,
+        opt.label
+      );
+      b.type = "button";
+      b.addEventListener("click", () => {
+        publicConfig.immersiveTargetLang = opt.id;
+        saveUiPrefs({ immersiveTargetLang: opt.id });
+        renderFabPanel(false);
+      });
+      langSeg.appendChild(b);
+    }
+    langRow.appendChild(langSeg);
+    fabPanel.appendChild(langRow);
+
+    fabPanel.appendChild(el(document, "div", "hy-fab-divider"));
+
+    // Minimize vs Double-confirm Hide
+    const actSeg = el(document, "div", "hy-seg");
+    const minBtn = el(document, "button", "hy-btn", "Shrink 收起至侧边");
+    minBtn.type = "button";
+    minBtn.addEventListener("click", () => {
+      hideFabPanel();
+      saveUiPrefs({ immersiveFabState: "minimized" });
+    });
+    const hideBtn = el(document, "button", "hy-btn", "Close 隐藏");
+    hideBtn.type = "button";
+    hideBtn.addEventListener("click", () => renderFabPanel(true));
+    actSeg.appendChild(minBtn);
+    actSeg.appendChild(hideBtn);
+    fabPanel.appendChild(actSeg);
+
+    if (confirmingHide) {
+      const box = el(document, "div", "hy-fab-confirm");
+      box.appendChild(el(document, "div", "", "确认隐藏悬浮球？（可在扩展弹窗顶部重新打开）"));
+      const row = el(document, "div", "hy-seg");
+      const siteBtn = el(document, "button", "hy-btn hy-btn-xs", "仅本页隐藏");
+      siteBtn.type = "button";
+      siteBtn.addEventListener("click", () => {
+        fabDismissedForTab = true;
+        hideFabPanel();
+        syncFabVisibility();
+      });
+      const allBtn = el(document, "button", "hy-btn hy-btn-primary hy-btn-xs", "全局隐藏");
+      allBtn.type = "button";
+      allBtn.addEventListener("click", () => {
+        hideFabPanel();
+        saveUiPrefs({ immersiveFabState: "hidden" });
+      });
+      row.appendChild(siteBtn);
+      row.appendChild(allBtn);
+      box.appendChild(row);
+      fabPanel.appendChild(box);
+    }
+
+    const optBtn = el(document, "button", "hy-btn hy-btn-ghost hy-btn-xs", "⚙ More Options 更多设置");
+    optBtn.type = "button";
+    optBtn.addEventListener("click", () => {
+      hideFabPanel();
+      openOptionsPage();
+    });
+    fabPanel.appendChild(optBtn);
+  }
+
+  function toggleFabPanel() {
+    ensureMounted();
+    if (!fabPanel.classList.contains("hy-hidden")) {
+      hideFabPanel();
+      return;
+    }
+    renderFabPanel(false);
+    const fabRect = fabWrap.getBoundingClientRect();
+    const top = Math.min(window.innerHeight - 270, Math.max(12, fabRect.top - 90));
+    fabPanel.style.top = `${Math.round(top)}px`;
+    fabPanel.classList.remove("hy-hidden");
   }
 
   function showToast(message, { showOptions = false, durationMs = 4500 } = {}) {
@@ -284,28 +458,32 @@
   }
 
   function syncFabVisibility() {
-    const shouldShow = Boolean(publicConfig.immersiveFabEnabled) && !fabDismissedForTab && !isCurrentSiteBlocked();
+    const state = publicConfig.immersiveFabState || "visible";
+    const shouldShow = state !== "hidden" && !fabDismissedForTab && !isCurrentSiteBlocked();
     if (shouldShow) {
       ensureMounted();
       fabWrap.classList.remove("hy-hidden");
       syncFabUi();
-    } else if (fabWrap) {
-      fabWrap.classList.add("hy-hidden");
+    } else {
+      hideFabPanel();
+      if (fabWrap) fabWrap.classList.add("hy-hidden");
     }
   }
 
   function syncFabUi() {
     if (!fabBtn) return;
+    const isMin = publicConfig.immersiveFabState === "minimized";
     fabBtn.classList.toggle("hy-fab-active", pageTrActive);
     fabBtn.classList.toggle("hy-fab-busy", pageTrActive && pageTrInflight > 0);
-    fabLabel.textContent = pageTrActive ? "原文" : "译";
-    fabBtn.title = pageTrActive
-      ? "Restore original page (Alt+T)"
-      : "Translate page EN ↔ ZH (Alt+T)";
-    if (fabModeBtn) {
-      fabModeBtn.textContent = pageTrDisplayMode === "bilingual" ? "双语" : "仅译";
-    }
-    if (pageTrActive && pageTrTotal > 0) {
+    fabBtn.classList.toggle("hy-fab-minimized", isMin);
+    fabLabel.textContent = "Aa";
+    const scLabel = formatShortcut(publicConfig.shortcuts?.translatePage || DEFAULT_SHORTCUTS.translatePage);
+    fabBtn.title = isMin
+      ? "Click to expand Aa"
+      : pageTrActive
+        ? `Restore original (${scLabel}) · Double-click for settings`
+        : `Translate page (${scLabel}) · Double-click for settings`;
+    if (pageTrActive && pageTrTotal > 0 && !isMin) {
       fabCount.textContent = `${pageTrDone}/${pageTrTotal}`;
       fabCount.classList.remove("hy-hidden");
     } else {
@@ -314,7 +492,6 @@
   }
 
   function extractCleanBlockText(node) {
-    // Exclude any previously injected translation block when reading original text.
     const clone = node.cloneNode(true);
     clone.querySelectorAll?.("[data-hy-tr-block]").forEach((n) => n.remove());
     return String(clone.textContent || "").replace(/\s+/g, " ").trim();
@@ -322,40 +499,93 @@
 
   function isElementVisible(node) {
     if (!node || node.getAttribute?.("aria-hidden") === "true") return false;
-    const rect = node.getBoundingClientRect?.();
-    if (!rect || (rect.width === 0 && rect.height === 0)) return false;
     try {
       const style = window.getComputedStyle(node);
-      if (style.display === "none" || style.visibility === "hidden") return false;
+      if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+        return false;
+      }
     } catch {
       // Ignore
     }
+    const rect = node.getBoundingClientRect?.();
+    if (!rect || (rect.width === 0 && rect.height === 0)) return false;
     return true;
   }
 
+  function isBlockLikeElement(node) {
+    if (!node || node.nodeType !== 1) return false;
+    if (BLOCK_TAGS.has(node.tagName)) return true;
+    try {
+      const d = window.getComputedStyle(node).display;
+      return (
+        d === "block" ||
+        d === "flex" ||
+        d === "grid" ||
+        d === "list-item" ||
+        d === "table-cell" ||
+        d === "flow-root"
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Smart recursive DOM block collector (classic Immersive Translate style).
+   * Handles semantic tags (<p>, <h1>-<h6>, <li>, <blockquote>, <td>) AND modern SPA
+   * leaf <div>/<article>/<section> text containers without duplicating nested wrappers.
+   */
   function collectPageBlocks(rootEl = document.body) {
     if (!rootEl) return [];
     const targetLang = publicConfig.immersiveTargetLang || "auto";
-    const rawCandidates = [...rootEl.querySelectorAll(BLOCK_SELECTOR)];
-    const valid = [];
+    const results = [];
+    const seenNodes = new Set();
 
-    for (const node of rawCandidates) {
-      if (translatedNodes.has(node) || queuedNodes.has(node)) continue;
-      if (node.closest?.(SKIP_ANCESTOR_SELECTOR)) continue;
-      if (!isElementVisible(node)) continue;
+    function walk(node) {
+      if (!node || node.nodeType !== 1) return;
+      if (SKIP_TAGS.has(node.tagName)) return;
+      if (node.hasAttribute?.("data-hy-dict-root") || node.hasAttribute?.("data-hy-tr-block")) return;
+      if (node.getAttribute?.("translate") === "no" || node.classList?.contains("notranslate")) return;
+      if (node.isContentEditable || node.getAttribute?.("contenteditable") === "true") return;
+      if (node.classList?.contains("katex") || node.classList?.contains("MathJax")) return;
+      if (node.getAttribute?.("aria-hidden") === "true") return;
 
-      // Avoid double-translating container elements that wrap inner translatable leaf blocks
-      const hasNestedBlock = node.querySelector?.("p, h1, h2, h3, h4, h5, h6, li, blockquote");
-      if (hasNestedBlock) {
-        const innerText = extractCleanBlockText(hasNestedBlock);
-        if (isTranslatableParagraph(innerText, targetLang)) continue;
+      const children = node.children ? [...node.children] : [];
+      const childBlocks = children.filter(
+        (c) => !SKIP_TAGS.has(c.tagName) && !c.hasAttribute?.("data-hy-tr-block") && isBlockLikeElement(c)
+      );
+
+      // If this element contains child block elements that themselves carry text, recurse into them
+      const hasMeaningfulChildBlock = childBlocks.some((c) => {
+        const t = extractCleanBlockText(c);
+        return t.length >= 2;
+      });
+
+      if (hasMeaningfulChildBlock) {
+        for (const c of children) {
+          walk(c);
+        }
+        return;
       }
 
+      // Leaf block candidate
+      if (!isBlockLikeElement(node) && node !== rootEl) return;
+      if (translatedNodes.has(node) || queuedNodes.has(node) || seenNodes.has(node)) return;
+      if (node.closest?.(SKIP_ANCESTOR_SELECTOR)) return;
+      if (!isElementVisible(node)) return;
+
       const text = extractCleanBlockText(node);
-      if (!isTranslatableParagraph(text, targetLang)) continue;
-      valid.push({ node, text });
+      if (!isTranslatableParagraph(text, targetLang)) return;
+
+      // Skip tiny chrome/navigation/button labels while keeping real headings/paragraphs
+      if (text.length < 22 && node.closest?.("nav, footer, button")) return;
+
+      seenNodes.add(node);
+      results.push({ node, text });
     }
-    return valid;
+
+    walk(rootEl);
+    return results;
   }
 
   function injectTranslationNode(targetNode, translatedText) {
@@ -383,19 +613,27 @@
     applyDisplayModeToNode(targetNode);
   }
 
+  function removeTranslationFromNode(targetNode) {
+    if (!targetNode?.isConnected) return;
+    targetNode.querySelectorAll?.(":scope > [data-hy-tr-block='1']").forEach((n) => n.remove());
+    targetNode.querySelectorAll?.("[data-hy-orig-hidden='1']").forEach((child) => {
+      child.style.display = "";
+      child.removeAttribute("data-hy-orig-hidden");
+    });
+    targetNode.removeAttribute("data-hy-mode");
+    trackedNodes.delete(targetNode);
+    translatedNodes.delete(targetNode);
+  }
+
   function applyDisplayModeToNode(targetNode) {
     if (!targetNode?.isConnected) return;
     const trEl = targetNode.querySelector?.(":scope > [data-hy-tr-block='1']");
     if (!trEl) return;
     if (pageTrDisplayMode === "translated") {
-      if (!savedOpacity.has(targetNode)) {
-        savedOpacity.set(targetNode, targetNode.style.color || "");
-      }
       trEl.style.borderLeft = "none";
       trEl.style.paddingLeft = "0";
       trEl.style.opacity = "1";
       trEl.style.fontSize = "1em";
-      // Dim original text subtly by wrapping non-tr child visibility via font-size/opacity without losing DOM
       for (const child of targetNode.childNodes) {
         if (child === trEl) continue;
         if (child.nodeType === 1) {
@@ -403,7 +641,6 @@
           child.style.display = "none";
         }
       }
-      // Also mute bare text nodes visually if present by setting parent font-size trick safely only when no nested trEl issue
       targetNode.setAttribute("data-hy-mode", "translated");
     } else {
       trEl.style.borderLeft = "2.5px solid #7e1322";
@@ -436,7 +673,6 @@
     if (!pageTrActive || session !== pageTrSession) return;
     if (pendingQueue.length === 0) return;
 
-    // Drain up to 6 paragraphs per batch for smooth progressive rendering
     const batch = pendingQueue.splice(0, 6);
     const toFetch = [];
     const byId = new Map();
@@ -481,7 +717,7 @@
         }
       }
       if (resp?.fatalError) {
-        const msg = resp.fatalError.message || "Page translation unavailable.";
+        const msg = resp.fatalError.message || "Translation unavailable";
         stopPageTranslation();
         showToast(msg, { showOptions: true, durationMs: 6500 });
         return;
@@ -509,13 +745,9 @@
               const node = entry.target;
               intersectionObs.unobserve(node);
               const text = extractCleanBlockText(node);
-              if (text) {
-                pendingQueue.push({ node, text });
-              }
+              if (text) pendingQueue.push({ node, text });
             }
-            if (pendingQueue.length > 0) {
-              scheduleQueueFlush(session);
-            }
+            if (pendingQueue.length > 0) scheduleQueueFlush(session);
           },
           { rootMargin: "320px 0px" }
         );
@@ -535,7 +767,7 @@
 
   function startPageTranslation() {
     if (isCurrentSiteBlocked()) {
-      showToast("This site is in your excluded list.", { showOptions: true });
+      showToast("Excluded site 本站已排除", { showOptions: true });
       return;
     }
     ensureMounted();
@@ -551,7 +783,7 @@
     if (blocks.length === 0) {
       pageTrActive = false;
       syncFabUi();
-      showToast("No translatable paragraphs detected on this page.", { durationMs: 3000 });
+      showToast("No translatable text found 未识别到可翻译正文", { durationMs: 3000 });
       return;
     }
 
@@ -608,12 +840,83 @@
   }
 
   function togglePageTranslation() {
-    if (pageTrActive) {
-      stopPageTranslation();
-    } else {
-      startPageTranslation();
-    }
+    if (pageTrActive) stopPageTranslation();
+    else startPageTranslation();
     return { active: pageTrActive, done: pageTrDone, total: pageTrTotal, displayMode: pageTrDisplayMode };
+  }
+
+  function findEnclosingBlock(startNode) {
+    let cur = startNode?.nodeType === 1 ? startNode : startNode?.parentElement;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      if (SKIP_TAGS.has(cur.tagName)) return null;
+      if (isBlockLikeElement(cur)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  /**
+   * Single-sentence / single-paragraph translation shortcut (default Option+S / Alt+S).
+   * Supports both "inline" (directly under the paragraph, toggleable) and "popover" display.
+   */
+  async function translateSelectionOrHoveredBlock() {
+    const sel = readCurrentSelection();
+    const display = publicConfig.selectionTranslateDisplay || "inline";
+
+    if (sel && display === "popover") {
+      openLookupCard(sel.text, sel.rect, "sentence");
+      return;
+    }
+
+    // Inline mode: locate block from selection or from current pointer hover
+    let block = null;
+    let queryText = "";
+    if (sel) {
+      const range = window.getSelection().getRangeAt(0);
+      block = findEnclosingBlock(range.commonAncestorContainer);
+      queryText = sel.text;
+    } else if (lastPointerX || lastPointerY) {
+      const hovered = document.elementFromPoint?.(lastPointerX, lastPointerY);
+      block = findEnclosingBlock(hovered);
+      if (block) queryText = extractCleanBlockText(block);
+    }
+
+    if (!block || !queryText) {
+      if (sel) openLookupCard(sel.text, sel.rect, "sentence");
+      return;
+    }
+
+    // Toggle off if this paragraph already has an inline translation
+    if (block.querySelector?.(":scope > [data-hy-tr-block='1']")) {
+      removeTranslationFromNode(block);
+      return;
+    }
+
+    const targetLang = publicConfig.immersiveTargetLang || "auto";
+    const cacheKey = `${targetLang}|${queryText}`;
+    if (trCache.has(cacheKey)) {
+      injectTranslationNode(block, trCache.get(cacheKey));
+      return;
+    }
+
+    injectTranslationNode(block, "Translating 翻译中…");
+    const resp = await sendMessage({
+      type: "HY_TRANSLATE",
+      query: queryText,
+      forceSentence: true,
+      targetLang,
+    });
+    const tr = resp?.result?.translation;
+    if (resp?.ok && tr?.status === "translated" && tr.translation) {
+      trCache.set(cacheKey, tr.translation);
+      injectTranslationNode(block, tr.translation);
+    } else {
+      removeTranslationFromNode(block);
+      showToast(resp?.result?.message || tr?.message || "Translation unavailable", {
+        showOptions: true,
+        durationMs: 4500,
+      });
+    }
   }
 
   function hideTrigger() {
@@ -632,6 +935,7 @@
   function hideAll() {
     hideTrigger();
     hideCard();
+    hideFabPanel();
     pendingSelection = "";
     pendingRect = null;
   }
@@ -641,6 +945,8 @@
     hideCard();
     pendingSelection = query;
     pendingRect = rect;
+    const scLabel = formatShortcut(publicConfig.shortcuts?.lookupSelection || DEFAULT_SHORTCUTS.lookupSelection);
+    triggerBtn.title = `Hy-dictionary (${scLabel})`;
     const pos = clampPopoverPosition(
       rect,
       { width: 34, height: 34 },
@@ -657,9 +963,10 @@
     sendMessage({ type: "HY_OPEN_OPTIONS" });
   }
 
-  async function openLookupCard(query, anchorRect) {
+  async function openLookupCard(query, anchorRect, mode = "auto") {
     ensureMounted();
     hideTrigger();
+    hideFabPanel();
 
     const seq = ++lookupSeq;
     aiSeq += 1;
@@ -682,7 +989,6 @@
     cardEl.style.top = `${pos.top}px`;
     cardEl.classList.remove("hy-hidden");
 
-    // Header
     const head = el(document, "div", "hy-card-head");
     const headLeft = el(document, "div", "hy-card-head-left");
     const dot = el(document, "span", "hy-brand-dot");
@@ -716,11 +1022,9 @@
     head.appendChild(headLeft);
     head.appendChild(actions);
 
-    // Scrollable Body
     const body = el(document, "div", "hy-card-body");
     body.appendChild(el(document, "div", "hy-status-line", "Looking up…"));
 
-    // Manual-only AI Bar (D-03: NEVER invoked automatically)
     const aiBar = el(document, "div", "hy-ai-bar");
     const aiControls = el(document, "div", "hy-ai-controls");
     const taskSelect = el(document, "select", "hy-ai-select");
@@ -740,7 +1044,7 @@
       askAiBtn.disabled = true;
       askAiBtn.textContent = "Thinking…";
       aiMount.classList.remove("hy-hidden");
-      aiMount.replaceChildren(el(document, "div", "hy-status-line", "Requesting manual AI supplement…"));
+      aiMount.replaceChildren(el(document, "div", "hy-status-line", "Requesting AI…"));
 
       const resp = await sendMessage({
         type: "HY_ASK_AI",
@@ -771,17 +1075,14 @@
     cardEl.appendChild(body);
     cardEl.appendChild(aiBar);
 
-    // Execute lookup via background service worker (never directly from content script)
-    const resp = await sendMessage({ type: "HY_LOOKUP", query, mode: "auto" });
+    const resp = await sendMessage({ type: "HY_LOOKUP", query, mode });
     if (seq !== lookupSeq) return;
 
     body.replaceChildren();
 
     if (!resp?.ok || !resp.result) {
       modePill.textContent = "Error";
-      body.appendChild(
-        el(document, "div", "hy-muted-msg", resp?.error || "Lookup failed.")
-      );
+      body.appendChild(el(document, "div", "hy-muted-msg", resp?.error || "Lookup failed."));
       body.appendChild(aiMount);
       return;
     }
@@ -793,15 +1094,8 @@
     openDeskBtn.classList.toggle("hy-hidden", !online);
 
     if (res.status === "auth_error" || res.status === "origin_forbidden") {
-      body.appendChild(
-        el(
-          document,
-          "div",
-          "hy-muted-msg",
-          res.message || "Desktop bridge authentication failed. Update your pairing token in Options."
-        )
-      );
-      const optBtn = el(document, "button", "hy-btn hy-btn-sm", "Open Extension Options");
+      body.appendChild(el(document, "div", "hy-muted-msg", res.message || "Authentication failed."));
+      const optBtn = el(document, "button", "hy-btn hy-btn-sm", "Options 设置");
       optBtn.type = "button";
       optBtn.addEventListener("click", openOptionsPage);
       body.appendChild(optBtn);
@@ -820,30 +1114,18 @@
     const hits = Array.isArray(res.hits) ? res.hits : [];
     if (hits.length > 0) {
       hits.forEach((hit, idx) => {
-        body.appendChild(
-          renderHitCard(document, hit, { collapsed: idx > 0, senseLimit: 3 })
-        );
+        body.appendChild(renderHitCard(document, hit, { collapsed: idx > 0, senseLimit: 3 }));
       });
     } else if (!res.translation) {
-      body.appendChild(
-        el(
-          document,
-          "div",
-          "hy-muted-msg",
-          res.message || `No dictionary result for “${query}”. You can click “Ask AI” below.`
-        )
-      );
+      body.appendChild(el(document, "div", "hy-muted-msg", res.message || `No result for “${query}”.`));
     }
 
     if (Array.isArray(res.source_errors) && res.source_errors.length > 0) {
-      body.appendChild(
-        el(document, "div", "hy-foot-meta", `Source errors: ${res.source_errors.join("; ")}`)
-      );
+      body.appendChild(el(document, "div", "hy-foot-meta", `Errors: ${res.source_errors.join("; ")}`));
     }
 
     body.appendChild(aiMount);
 
-    // Re-clamp once content has rendered so tall cards never clip off bottom edge.
     const measured = cardEl.getBoundingClientRect();
     const reclamped = clampPopoverPosition(
       rect,
@@ -880,6 +1162,11 @@
     return path.includes(host);
   }
 
+  document.addEventListener("mousemove", (ev) => {
+    lastPointerX = ev.clientX;
+    lastPointerY = ev.clientY;
+  }, { passive: true });
+
   document.addEventListener("mousedown", (ev) => {
     if (eventIsInsideHost(ev)) return;
     hideAll();
@@ -890,19 +1177,20 @@
     if (eventIsInsideHost(ev)) return;
     if (isCurrentSiteBlocked()) return;
     if (isEditableTarget(ev.target)) return;
-    if (publicConfig.triggerMode === "shortcut") return;
+
+    const triggers = publicConfig.triggers || { icon: true, shortcut: true, instant: false };
+    if (!triggers.icon && !triggers.instant) return;
 
     setTimeout(() => {
       const sel = readCurrentSelection();
       if (!sel) return;
-      if (publicConfig.triggerMode === "instant") {
-        // Only auto-query in instant mode when desktop bridge or standalone online is enabled.
+      if (triggers.instant) {
         if (publicConfig.bridgeEnabled || publicConfig.standaloneOnlineEnabled) {
-          openLookupCard(sel.text, sel.rect);
-        } else {
+          openLookupCard(sel.text, sel.rect, "auto");
+        } else if (triggers.icon) {
           showTrigger(sel.text, sel.rect);
         }
-      } else {
+      } else if (triggers.icon) {
         showTrigger(sel.text, sel.rect);
       }
     }, 10);
@@ -913,22 +1201,32 @@
       hideAll();
       return;
     }
-    // Alt+D (Option+D on macOS) triggers lookup for selected text even in shortcut mode.
-    if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && ev.code === "KeyD") {
-      if (isCurrentSiteBlocked()) return;
+    if (isCurrentSiteBlocked()) return;
+
+    const triggers = publicConfig.triggers || { icon: true, shortcut: true, instant: false };
+    const sc = publicConfig.shortcuts || DEFAULT_SHORTCUTS;
+
+    // 1. Lookup selection shortcut (default Option+D / Alt+D)
+    if (triggers.shortcut && matchesShortcut(ev, sc.lookupSelection)) {
       const sel = readCurrentSelection();
       if (sel) {
         ev.preventDefault();
-        openLookupCard(sel.text, sel.rect);
+        openLookupCard(sel.text, sel.rect, "auto");
       }
       return;
     }
-    // Alt+T (Option+T on macOS) toggles immersive EN <-> ZH full-page bilingual translation (EXT-08).
-    if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && ev.code === "KeyT") {
-      if (isCurrentSiteBlocked()) return;
-      if (isEditableTarget(ev.target)) return;
+
+    // 2. Full-page bilingual translation shortcut (default Option+T / Alt+T)
+    if (!isEditableTarget(ev.target) && matchesShortcut(ev, sc.translatePage)) {
       ev.preventDefault();
       togglePageTranslation();
+      return;
+    }
+
+    // 3. Single-sentence / single-paragraph translation shortcut (default Option+S / Alt+S)
+    if (!isEditableTarget(ev.target) && matchesShortcut(ev, sc.translateSelection)) {
+      ev.preventDefault();
+      translateSelectionOrHoveredBlock();
     }
   });
 
@@ -938,7 +1236,7 @@
         const q = normalizeSelectionText(message.query || "");
         if (q) {
           const sel = readCurrentSelection();
-          openLookupCard(q, sel?.rect || null);
+          openLookupCard(q, sel?.rect || null, "auto");
         }
         sendResponse?.({ ok: true });
         return false;
@@ -955,7 +1253,17 @@
           done: pageTrDone,
           total: pageTrTotal,
           displayMode: pageTrDisplayMode,
+          fabVisible: !fabDismissedForTab && publicConfig.immersiveFabState === "visible",
+          fabState: fabDismissedForTab ? "hidden" : publicConfig.immersiveFabState,
         });
+        return false;
+      }
+      if (message?.type === "HY_SHOW_FAB") {
+        fabDismissedForTab = false;
+        publicConfig.immersiveFabState = "visible";
+        publicConfig.immersiveFabEnabled = true;
+        syncFabVisibility();
+        sendResponse?.({ ok: true, fabState: "visible" });
         return false;
       }
       return false;

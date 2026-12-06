@@ -23,3 +23,7 @@ The user originally prioritized macOS development (2026-12-02) and expanded to W
 ## D-005 — Git history (resolved for Phase 0 baseline)
 
 Remote `main` was fetched over HTTPS on 2026-11-29 and contained only the initial `LICENSE` commit (`1df496c`). The Phase 0 branch is based on that commit and was pushed over HTTPS. SSH authentication failed. No force push; no claim that a PR exists until observed.
+
+## D-007 — Browser extension standalone translation & AI defaults (confirmed by user, 2026-12-06)
+
+While the desktop app remains offline-first (D-003), the user confirmed on 2026-12-06 that the **browser extension** should enable standalone online translation by default (`MyMemory (Free)`) and support multiple configurable/reorderable translation providers (`MyMemory`, `DeepL API`, `Custom HTTP`). Standalone AI stays behind an explicit opt-in toggle (default OFF) where users manually add and order OpenAI-compatible models, and choose one unified default standalone service across enabled providers and AI models for webpage/paragraph translation. Dictionary-entry AI supplements (`Ask AI`) remain strictly manual-only after explicit user action (D-03).
