@@ -102,13 +102,7 @@
 
   function renderFabToggleBtn() {
     if (!fabToggleBtn) return;
-    if (currentFabState === "hidden") {
-      fabToggleBtn.textContent = "Show Aa 显示悬浮球";
-    } else if (currentFabState === "minimized") {
-      fabToggleBtn.textContent = "Expand Aa 展开悬浮球";
-    } else {
-      fabToggleBtn.textContent = "Aa 悬浮球 ✓";
-    }
+    fabToggleBtn.textContent = currentFabState === "hidden" ? "悬浮球隐藏" : "悬浮球显示";
   }
 
   async function sendToActiveTab(payload) {
@@ -275,9 +269,9 @@
     }
   });
 
-  // One-click floating ball restore / minimize toggle right from Popup!
+  // One-click floating ball show / hide toggle right from Popup
   fabToggleBtn.addEventListener("click", async () => {
-    const nextState = currentFabState === "visible" ? "minimized" : "visible";
+    const nextState = currentFabState === "hidden" ? "visible" : "hidden";
     const res = await sendMessage({
       type: "HY_UPDATE_UI_PREFS",
       patch: { immersiveFabState: nextState },
@@ -290,9 +284,9 @@
     }
     if (nextState === "visible") {
       await sendToActiveTab({ type: "HY_SHOW_FAB" });
-      statusLine.textContent = "Aa floating ball shown 悬浮球已显示";
+      statusLine.textContent = "悬浮球已显示";
     } else {
-      statusLine.textContent = "Aa shrunk to edge 悬浮球已收起至侧边";
+      statusLine.textContent = "悬浮球已隐藏";
     }
     renderFabToggleBtn();
   });
