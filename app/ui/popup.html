@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hy-dictionary Quick Lookup</title>
+<link rel="stylesheet" href="popup.css">
+</head>
+<body>
+<header class="pop-header" data-tauri-drag-region>
+  <div class="pop-head-left" data-tauri-drag-region>
+    <img src="assets/logo-32.png" alt="" width="16" height="16" class="pop-logo">
+    <strong id="pop-title" data-tauri-drag-region>Quick Lookup</strong>
+  </div>
+  <div class="pop-head-actions">
+    <button id="pop-pin" type="button" class="pop-icon-btn" title="Pin window (keep open)" aria-pressed="false">📌</button>
+    <button id="pop-open-tab" type="button" class="pop-primary-btn" title="Open in Hy-dictionary (Enter)">Open in New Tab ↗</button>
+    <button id="pop-close" type="button" class="pop-icon-btn" title="Close (Esc)" aria-label="Close">✕</button>
+  </div>
+</header>
+
+<main id="pop-body" class="pop-body">
+  <div class="pop-muted">Copy any word or sentence to look up.</div>
+</main>
+
+<footer id="pop-foot" class="pop-foot">
+  <span id="pop-source"></span>
+  <span class="pop-keys">Enter: New Tab · Esc: Close</span>
+</footer>
+
+<script src="popup.js"></script>
+</body>
+</html>

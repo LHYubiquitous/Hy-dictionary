@@ -198,32 +198,143 @@ function autoGrowInput() {
   q.style.height = `${Math.min(200, Math.max(36, q.scrollHeight))}px`;
 }
 
-// Clipboard auto-lookup:
-// - Desktop: opt-in 500ms background Clipboard Watch (PRD §9.2)
+// Clipboard auto-lookup & Floating Popup:
+// - Desktop: native Rust Clipboard Watch + Floating Popup + Menu Bar Tray + Global Shortcuts (⌥⇧C / ⌥⇧D)
 // - Mobile (iOS/Android): opt-in Eudic-style foreground auto-paste when switching into the app
-//   (zero 500ms polling spam; on iOS 16+, set Settings -> Hy-dictionary -> Paste from Other Apps -> Allow)
 const MAX_CLIPBOARD_CHARS = 4000;
-let clipTimer = null;
 let clipBusy = false;
 let lastClipText = null;
-let clipEnabled = localStorage.getItem('hy_clipboard_watch') === '1';
+let mobileClipEnabled = localStorage.getItem('hy_clipboard_watch') === '1';
 
 const clipboardHintEl = document.getElementById('clipboard-hint');
+const clipEnabledInput = document.getElementById('clip-enabled');
+const clipTriggerSelect = document.getElementById('clip-trigger-mode');
+const clipActionSelect = document.getElementById('clip-action');
+const clipToggleScBtn = document.getElementById('clip-toggle-sc-btn');
+const clipToggleScStatus = document.getElementById('clip-toggle-sc-status');
+const clipOpenScBtn = document.getElementById('clip-open-sc-btn');
+const clipOpenScStatus = document.getElementById('clip-open-sc-status');
+const isMacPlatform = /Mac/i.test(navigator.platform || navigator.userAgent || '');
+
+let clipSettings = {
+  enabled: false,
+  trigger_mode: 'double',
+  action: 'popup',
+  double_window_ms: 650,
+  toggle_shortcut: 'Alt+Shift+C',
+  open_app_shortcut: 'Alt+Shift+D',
+};
+
+function formatShortcutLabel(sc) {
+  if (!sc) return 'Not set';
+  if (!isMacPlatform) return sc;
+  return sc
+    .replace(/Super\+/gi, '⌘')
+    .replace(/Command\+/gi, '⌘')
+    .replace(/Control\+/gi, '⌃')
+    .replace(/Ctrl\+/gi, '⌃')
+    .replace(/Alt\+/gi, '⌥')
+    .replace(/Option\+/gi, '⌥')
+    .replace(/Shift\+/gi, '⇧');
+}
+
+function eventToTauriShortcut(ev) {
+  const mods = [];
+  if (ev.metaKey) mods.push('Super');
+  if (ev.ctrlKey) mods.push('Control');
+  if (ev.altKey) mods.push('Alt');
+  if (ev.shiftKey) mods.push('Shift');
+  if (mods.length === 0) return null;
+  const code = ev.code || '';
+  if (['MetaLeft', 'MetaRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'ShiftLeft', 'ShiftRight'].includes(code)) {
+    return null;
+  }
+  let key = '';
+  if (/^Key([A-Z])$/.test(code)) key = code.slice(3);
+  else if (/^Digit([0-9])$/.test(code)) key = code.slice(5);
+  else if (code === 'Space') key = 'Space';
+  else if (/^F([1-9]|1[0-2])$/.test(code)) key = code;
+  else return null;
+  return `${mods.join('+')}+${key}`;
+}
+
+function bindShortcutRecorder(btn, field) {
+  if (!btn) return;
+  btn.addEventListener('click', () => {
+    btn.textContent = 'Press keys…';
+    const onKey = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (ev.key === 'Escape') {
+        cleanup();
+        syncClipboardBtn();
+        return;
+      }
+      const combo = eventToTauriShortcut(ev);
+      if (!combo) return;
+      cleanup();
+      persistClipboardSettings({ [field]: combo });
+    };
+    const cleanup = () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('blur', cleanup);
+    };
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('blur', cleanup);
+  });
+}
+
+function renderShortcutStatus(st) {
+  if (!st) return;
+  if (clipToggleScStatus) {
+    clipToggleScStatus.textContent = st.toggle_ok
+      ? 'Active ✓ (click button to change)'
+      : (st.toggle_error ? `Conflict: ${st.toggle_error} — click button to pick another` : 'Not registered');
+  }
+  if (clipOpenScStatus) {
+    clipOpenScStatus.textContent = st.open_ok
+      ? 'Active ✓ (shows/hides app & focuses search)'
+      : (st.open_error ? `Conflict: ${st.open_error} — click button to pick another` : 'Not registered');
+  }
+}
+
 function syncClipboardBtn() {
-  clipboardToggleBtn.classList.toggle('active', clipEnabled);
-  clipboardToggleBtn.setAttribute('aria-pressed', clipEnabled ? 'true' : 'false');
   if (!platformInfo.supports_clipboard_watch) {
+    clipboardToggleBtn.classList.toggle('active', mobileClipEnabled);
+    clipboardToggleBtn.setAttribute('aria-pressed', mobileClipEnabled ? 'true' : 'false');
     clipboardToggleBtn.setAttribute('aria-label', 'Auto Paste on Open');
-    clipboardToggleBtn.title = clipEnabled
+    clipboardToggleBtn.title = mobileClipEnabled
       ? 'Auto Paste on Return: ON'
       : 'Auto Paste on Return: OFF';
-    if (clipboardHintEl) clipboardHintEl.textContent = clipEnabled ? '自动粘贴 · 开' : '自动粘贴 · 关';
+    if (clipboardHintEl) clipboardHintEl.textContent = mobileClipEnabled ? '自动粘贴 · 开' : '自动粘贴 · 关';
     return;
   }
-  clipboardToggleBtn.setAttribute('aria-label', 'Clipboard Watch');
-  clipboardToggleBtn.title = clipEnabled ? '剪贴板读取：已开启（复制文本自动查询）' : '剪贴板读取：已关闭（点击开启复制即查）';
+  const on = Boolean(clipSettings.enabled);
+  const modeLabel = clipSettings.trigger_mode === 'single' ? 'Single Copy' : 'Double 2× ⌘C';
+  const scLabel = formatShortcutLabel(clipSettings.toggle_shortcut);
+  clipboardToggleBtn.classList.toggle('active', on);
+  clipboardToggleBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  clipboardToggleBtn.setAttribute('aria-label', 'Copy Popup');
+  clipboardToggleBtn.title = on
+    ? `Copy Popup: ON (${modeLabel}) · ${scLabel}`
+    : `Copy Popup: OFF (${modeLabel}) · ${scLabel}`;
   if (clipboardHintEl) {
-    clipboardHintEl.textContent = clipEnabled ? '监听中 · 开' : '复制即查 · 关';
+    clipboardHintEl.textContent = on ? '弹窗监听 · 开' : '复制弹窗 · 关';
+  }
+  if (clipEnabledInput) clipEnabledInput.checked = on;
+  if (clipTriggerSelect) clipTriggerSelect.value = clipSettings.trigger_mode || 'double';
+  if (clipActionSelect) clipActionSelect.value = clipSettings.action || 'popup';
+  if (clipToggleScBtn) clipToggleScBtn.textContent = formatShortcutLabel(clipSettings.toggle_shortcut);
+  if (clipOpenScBtn) clipOpenScBtn.textContent = formatShortcutLabel(clipSettings.open_app_shortcut);
+}
+
+async function persistClipboardSettings(patch) {
+  const next = { ...clipSettings, ...patch };
+  try {
+    clipSettings = await invoke('set_clipboard_settings', { settings: next });
+    syncClipboardBtn();
+  } catch (e) {
+    status.textContent = `Clipboard settings error: ${e}`;
   }
 }
 
@@ -238,8 +349,8 @@ async function readClipboardSafe() {
   }
 }
 
-async function pollClipboardOnce() {
-  if (!clipEnabled || clipBusy) return;
+async function pollMobileClipboardOnce() {
+  if (!mobileClipEnabled || clipBusy || platformInfo.supports_clipboard_watch) return;
   clipBusy = true;
   try {
     const txt = await readClipboardSafe();
@@ -254,33 +365,6 @@ async function pollClipboardOnce() {
   }
 }
 
-async function startClipboardWatch(triggerExistingIfEmpty = false) {
-  if (!platformInfo.supports_clipboard_watch) {
-    // Mobile: never start a 500ms polling loop; only check on explicit toggle & foreground return.
-    if (triggerExistingIfEmpty) {
-      await pollClipboardOnce();
-    }
-    return;
-  }
-  if (clipTimer) return;
-  try {
-    const current = await readClipboardSafe();
-    if (triggerExistingIfEmpty && current && current.length <= MAX_CLIPBOARD_CHARS && !q.value.trim()) {
-      lastClipText = current;
-      q.value = current;
-      autoGrowInput();
-      runSearch();
-    } else {
-      lastClipText = current;
-    }
-  } catch (_) {
-    lastClipText = '';
-  }
-  clipTimer = setInterval(pollClipboardOnce, 500);
-}
-function stopClipboardWatch() {
-  if (clipTimer) { clearInterval(clipTimer); clipTimer = null; }
-}
 async function checkPendingQuickLookup() {
   try {
     const pending = (await invoke('take_pending_lookup') || '').trim();
@@ -292,31 +376,76 @@ async function checkPendingQuickLookup() {
     runSearch();
   } catch (_) {}
 }
+
 const onAppForeground = () => {
   checkPendingQuickLookup();
-  if (clipEnabled) pollClipboardOnce();
+  if (!platformInfo.supports_clipboard_watch && mobileClipEnabled) {
+    pollMobileClipboardOnce();
+  }
 };
 window.addEventListener('focus', onAppForeground);
 window.addEventListener('pageshow', onAppForeground);
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) onAppForeground();
 });
+
 clipboardToggleBtn.addEventListener('click', () => {
-  clipEnabled = !clipEnabled;
-  localStorage.setItem('hy_clipboard_watch', clipEnabled ? '1' : '0');
-  syncClipboardBtn();
-  if (clipEnabled) {
-    if (platformInfo.is_mobile && platformInfo.os === 'ios') {
-      status.textContent = 'Auto-paste ON (tip: set iOS Settings → Hy-dictionary → Paste from Other Apps → Allow).';
+  if (!platformInfo.supports_clipboard_watch) {
+    mobileClipEnabled = !mobileClipEnabled;
+    localStorage.setItem('hy_clipboard_watch', mobileClipEnabled ? '1' : '0');
+    syncClipboardBtn();
+    if (mobileClipEnabled) {
+      if (platformInfo.is_mobile && platformInfo.os === 'ios') {
+        status.textContent = 'Auto-paste ON (tip: set iOS Settings → Hy-dictionary → Paste from Other Apps → Allow).';
+      }
+      pollMobileClipboardOnce();
+    } else if (platformInfo.is_mobile) {
+      status.textContent = 'Auto-paste OFF.';
     }
-    startClipboardWatch(true);
-  } else {
-    stopClipboardWatch();
-    if (platformInfo.is_mobile) status.textContent = 'Auto-paste OFF.';
+    return;
   }
+  persistClipboardSettings({ enabled: !clipSettings.enabled });
 });
+
+clipEnabledInput?.addEventListener('change', () => {
+  persistClipboardSettings({ enabled: clipEnabledInput.checked });
+});
+clipTriggerSelect?.addEventListener('change', () => {
+  persistClipboardSettings({ trigger_mode: clipTriggerSelect.value });
+});
+clipActionSelect?.addEventListener('change', () => {
+  persistClipboardSettings({ action: clipActionSelect.value });
+});
+bindShortcutRecorder(clipToggleScBtn, 'toggle_shortcut');
+bindShortcutRecorder(clipOpenScBtn, 'open_app_shortcut');
+
+if (window.__TAURI__?.event?.listen) {
+  window.__TAURI__.event.listen('clipboard-settings-changed', ({ payload }) => {
+    if (!payload) return;
+    clipSettings = payload;
+    syncClipboardBtn();
+  });
+  window.__TAURI__.event.listen('shortcut-status-changed', ({ payload }) => {
+    renderShortcutStatus(payload);
+  });
+  window.__TAURI__.event.listen('focus-search-input', () => {
+    q.focus();
+    q.select();
+  });
+  window.__TAURI__.event.listen('open-query-in-tab', ({ payload }) => {
+    const query = String(payload || '').trim();
+    if (query) openInNewTab(query);
+  });
+}
+
+invoke('get_clipboard_settings').then((cfg) => {
+  if (cfg) {
+    clipSettings = cfg;
+    syncClipboardBtn();
+  }
+}).catch(() => {});
+invoke('get_shortcut_status').then(renderShortcutStatus).catch(() => {});
 syncClipboardBtn();
-if (clipEnabled && platformInfo.supports_clipboard_watch) startClipboardWatch(false);
 
 // Settings modal + sidebar tabs
 const settingsPaneTitle = document.getElementById('settings-pane-title');

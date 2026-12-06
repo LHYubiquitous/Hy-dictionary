@@ -15,6 +15,7 @@ mod ai;
 #[cfg(desktop)]
 mod bridge;
 mod clipboard;
+mod clipboard_watch;
 mod doc_translate;
 mod history;
 mod http;
@@ -25,6 +26,7 @@ mod secrets;
 mod translate;
 mod vision;
 use ai::{AiConfig, AiConfigView, AiProfile, AiSupplementResponse};
+use clipboard_watch::ClipboardSettings;
 use doc_translate::{
     BlockTranslateResponse, DocBlock, DocBlockTranslation, LoadedDocument, LoadedPdfMeta,
     PdfTextItem,
@@ -42,6 +44,7 @@ struct Inner {
     settings_path: PathBuf,
     ai_settings_path: PathBuf,
     history_path: PathBuf,
+    clipboard_path: PathBuf,
     app_data_dir: PathBuf,
     index_dir: PathBuf,
     open: HashMap<u32, Result<Dictionary, String>>,
@@ -53,12 +56,22 @@ struct Inner {
     photo_cache: HashMap<String, PhotoTranslateResponse>,
     active_pdf: Option<(String, Vec<u8>)>,
     history: HistoryStore,
+    clipboard: ClipboardSettings,
+    popup_pinned: bool,
+    self_copy_guard: Option<(std::time::Instant, String)>,
 }
 
 struct AppState(Arc<Mutex<Inner>>);
 
 #[cfg(desktop)]
 struct BridgeState(Mutex<bridge::BridgeManager>);
+
+#[cfg(desktop)]
+struct TrayMenuState {
+    toggle_copy: tauri::menu::CheckMenuItem<tauri::Wry>,
+    mode_single: tauri::menu::CheckMenuItem<tauri::Wry>,
+    mode_double: tauri::menu::CheckMenuItem<tauri::Wry>,
+}
 
 #[derive(Serialize)]
 struct HitDto {
@@ -907,9 +920,17 @@ fn read_clipboard(app: tauri::AppHandle) -> Result<String, String> {
 }
 
 /// Writes plain text to the system clipboard (reliable fallback for Copy buttons
-/// across WKWebView, WebView2, WebKitGTK, iOS, and Android).
+/// across WKWebView, WebView2, WebKitGTK, iOS, and Android), and marks it as self-copied so
+/// Clipboard Watch never self-triggers.
 #[tauri::command]
-fn write_clipboard(text: String, app: tauri::AppHandle) -> Result<(), String> {
+fn write_clipboard(
+    text: String,
+    app: tauri::AppHandle,
+    state: tauri::State<AppState>,
+) -> Result<(), String> {
+    if let Ok(mut inner) = lock(&state) {
+        inner.self_copy_guard = Some((std::time::Instant::now(), text.trim().to_owned()));
+    }
     clipboard::write_text_for_app(&app, &text)
 }
 
@@ -918,6 +939,331 @@ fn write_clipboard(text: String, app: tauri::AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn take_pending_lookup() -> Option<String> {
     mobile_bridge::take_pending_lookup()
+}
+
+#[tauri::command]
+fn mark_self_copy(text: String, state: tauri::State<AppState>) -> Result<(), String> {
+    let mut inner = lock(&state)?;
+    inner.self_copy_guard = Some((std::time::Instant::now(), text.trim().to_owned()));
+    Ok(())
+}
+
+#[cfg(desktop)]
+#[derive(Debug, Clone, Default, Serialize)]
+struct ShortcutStatus {
+    toggle_ok: bool,
+    toggle_error: Option<String>,
+    open_ok: bool,
+    open_error: Option<String>,
+}
+
+#[cfg(desktop)]
+struct ShortcutStatusState(Mutex<ShortcutStatus>);
+
+#[cfg(desktop)]
+fn toggle_main_window(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let visible = w.is_visible().unwrap_or(false);
+        let focused = w.is_focused().unwrap_or(false);
+        if visible && focused {
+            let _ = w.hide();
+        } else {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+            let _ = w.emit("focus-search-input", ());
+        }
+    }
+}
+
+#[cfg(desktop)]
+fn apply_global_shortcuts(app: &tauri::AppHandle, settings: &ClipboardSettings) -> ShortcutStatus {
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+
+    let mut st = ShortcutStatus::default();
+
+    let toggle_sc = settings.toggle_shortcut.trim();
+    if !toggle_sc.is_empty() {
+        match gs.on_shortcut(toggle_sc, |app, _sc, event| {
+            if event.state == ShortcutState::Pressed {
+                let state = app.state::<AppState>();
+                let updated = {
+                    let Ok(mut inner) = state.0.lock() else { return };
+                    inner.clipboard.enabled = !inner.clipboard.enabled;
+                    let _ = inner.clipboard.save(&inner.clipboard_path);
+                    inner.clipboard.clone()
+                };
+                sync_tray_and_emit(app, &updated);
+            }
+        }) {
+            Ok(_) => st.toggle_ok = true,
+            Err(e) => {
+                eprintln!("toggle shortcut registration failed ({toggle_sc}): {e}");
+                st.toggle_error = Some(e.to_string());
+            }
+        }
+    }
+
+    let open_sc = settings.open_app_shortcut.trim();
+    if !open_sc.is_empty() {
+        match gs.on_shortcut(open_sc, |app, _sc, event| {
+            if event.state == ShortcutState::Pressed {
+                toggle_main_window(app);
+            }
+        }) {
+            Ok(_) => st.open_ok = true,
+            Err(e) => {
+                eprintln!("open-app shortcut registration failed ({open_sc}): {e}");
+                st.open_error = Some(e.to_string());
+            }
+        }
+    }
+
+    if let Some(holder) = app.try_state::<ShortcutStatusState>() {
+        if let Ok(mut guard) = holder.0.lock() {
+            *guard = st.clone();
+        }
+    }
+    st
+}
+
+#[cfg(desktop)]
+fn sync_tray_and_emit(app: &tauri::AppHandle, settings: &ClipboardSettings) {
+    if let Some(tray) = app.try_state::<TrayMenuState>() {
+        let _ = tray.toggle_copy.set_checked(settings.enabled);
+        let _ = tray
+            .mode_single
+            .set_checked(settings.trigger_mode == "single");
+        let _ = tray
+            .mode_double
+            .set_checked(settings.trigger_mode == "double");
+    }
+    if let Some(tray_icon) = app.tray_by_id("hy-tray") {
+        let title = if settings.enabled { "●" } else { "" };
+        let _ = tray_icon.set_title(Some(title));
+        let tip = if settings.enabled {
+            format!("Hy-dictionary · Copy Popup ON ({})", settings.trigger_mode)
+        } else {
+            "Hy-dictionary · Copy Popup OFF".to_owned()
+        };
+        let _ = tray_icon.set_tooltip(Some(&tip));
+    }
+    let _ = app.emit("clipboard-settings-changed", settings.clone());
+}
+
+#[cfg(not(desktop))]
+fn sync_tray_and_emit(app: &tauri::AppHandle, settings: &ClipboardSettings) {
+    let _ = app.emit("clipboard-settings-changed", settings.clone());
+}
+
+#[tauri::command]
+fn get_clipboard_settings(state: tauri::State<AppState>) -> Result<ClipboardSettings, String> {
+    let inner = lock(&state)?;
+    Ok(inner.clipboard.clone())
+}
+
+#[tauri::command]
+fn get_shortcut_status(app: tauri::AppHandle) -> serde_json::Value {
+    #[cfg(desktop)]
+    {
+        if let Some(holder) = app.try_state::<ShortcutStatusState>() {
+            if let Ok(guard) = holder.0.lock() {
+                return serde_json::to_value(&*guard).unwrap_or_default();
+            }
+        }
+    }
+    #[cfg(not(desktop))]
+    let _ = app;
+    serde_json::json!({
+        "toggle_ok": false,
+        "toggle_error": null,
+        "open_ok": false,
+        "open_error": null
+    })
+}
+
+#[tauri::command]
+fn set_clipboard_settings(
+    mut settings: ClipboardSettings,
+    app: tauri::AppHandle,
+    state: tauri::State<AppState>,
+) -> Result<ClipboardSettings, String> {
+    settings.double_window_ms = settings.double_window_ms.clamp(250, 1500);
+    if settings.trigger_mode != "single" && settings.trigger_mode != "double" {
+        settings.trigger_mode = "double".to_owned();
+    }
+    if settings.action != "popup" && settings.action != "main" {
+        settings.action = "popup".to_owned();
+    }
+    let (saved, shortcuts_changed) = {
+        let mut inner = lock(&state)?;
+        let sc_changed = inner.clipboard.toggle_shortcut != settings.toggle_shortcut
+            || inner.clipboard.open_app_shortcut != settings.open_app_shortcut;
+        settings.save(&inner.clipboard_path)?;
+        inner.clipboard = settings;
+        (inner.clipboard.clone(), sc_changed)
+    };
+    #[cfg(desktop)]
+    if shortcuts_changed {
+        let st = apply_global_shortcuts(&app, &saved);
+        let _ = app.emit("shortcut-status-changed", st);
+    }
+    #[cfg(not(desktop))]
+    let _ = shortcuts_changed;
+    sync_tray_and_emit(&app, &saved);
+    Ok(saved)
+}
+
+#[tauri::command]
+fn set_popup_pinned(pinned: bool, state: tauri::State<AppState>) -> Result<bool, String> {
+    let mut inner = lock(&state)?;
+    inner.popup_pinned = pinned;
+    Ok(pinned)
+}
+
+#[tauri::command]
+fn hide_popup(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(desktop)]
+    if let Some(win) = app.get_webview_window("popup") {
+        let _ = win.hide();
+    }
+    #[cfg(not(desktop))]
+    let _ = app;
+    Ok(())
+}
+
+#[tauri::command]
+fn open_in_main_tab(query: String, app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        if let Some(pop) = app.get_webview_window("popup") {
+            let _ = pop.hide();
+        }
+        if let Some(main_win) = app.get_webview_window("main") {
+            let _ = main_win.unminimize();
+            let _ = main_win.show();
+            let _ = main_win.set_focus();
+        }
+        app.emit("open-query-in-tab", query)
+            .map_err(|e| format!("failed to open in main tab: {e}"))?;
+    }
+    #[cfg(not(desktop))]
+    let _ = (query, app);
+    Ok(())
+}
+
+#[cfg(desktop)]
+fn show_popup_near_cursor(app: &tauri::AppHandle, query: String) {
+    let Some(pop) = app.get_webview_window("popup") else {
+        return;
+    };
+    let _ = pop.emit("popup-query", query);
+
+    // Position popup near cursor with multi-monitor clamping so it never clips off-screen.
+    if let Ok(cursor) = app.cursor_position() {
+        let pop_size = pop
+            .outer_size()
+            .unwrap_or(tauri::PhysicalSize { width: 800, height: 580 });
+        let scale = pop.scale_factor().unwrap_or(1.0);
+        let offset = (14.0 * scale) as i32;
+        let margin = (12.0 * scale) as i32;
+        let mut x = cursor.x as i32 + offset;
+        let mut y = cursor.y as i32 + offset;
+
+        if let Ok(monitors) = pop.available_monitors() {
+            if let Some(mon) = monitors.into_iter().find(|m| {
+                let p = m.position();
+                let s = m.size();
+                cursor.x >= p.x as f64
+                    && cursor.x < (p.x + s.width as i32) as f64
+                    && cursor.y >= p.y as f64
+                    && cursor.y < (p.y + s.height as i32) as f64
+            }) {
+                let mp = mon.position();
+                let ms = mon.size();
+                let max_x = mp.x + ms.width as i32 - pop_size.width as i32 - margin;
+                let max_y = mp.y + ms.height as i32 - pop_size.height as i32 - margin;
+                if x > max_x {
+                    x = (cursor.x as i32 - pop_size.width as i32 - offset).max(mp.x + margin);
+                }
+                if y > max_y {
+                    y = (cursor.y as i32 - pop_size.height as i32 - offset).max(mp.y + margin);
+                }
+                x = x.clamp(mp.x + margin, max_x.max(mp.x + margin));
+                y = y.clamp(mp.y + margin, max_y.max(mp.y + margin));
+            }
+        }
+        let _ = pop.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y }));
+    }
+    let _ = pop.show();
+    let _ = pop.set_focus();
+}
+
+#[cfg(desktop)]
+fn spawn_clipboard_watcher(app: tauri::AppHandle, inner: Arc<Mutex<Inner>>) {
+    std::thread::spawn(move || {
+        let mut last_seq = clipboard_watch::clipboard_change_count();
+        let mut detector = clipboard_watch::CopyTriggerDetector::default();
+        let mut was_enabled = false;
+
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            let (settings, self_guard) = {
+                let Ok(guard) = inner.lock() else { continue };
+                (guard.clipboard.clone(), guard.self_copy_guard.clone())
+            };
+
+            let seq = clipboard_watch::clipboard_change_count();
+            if !settings.enabled {
+                last_seq = seq;
+                if was_enabled {
+                    detector.reset();
+                    was_enabled = false;
+                }
+                continue;
+            }
+            if !was_enabled {
+                // Seed current sequence when freshly enabled so stale clipboard doesn't pop unexpectedly.
+                last_seq = seq;
+                detector.reset();
+                was_enabled = true;
+                continue;
+            }
+            if seq == last_seq {
+                continue;
+            }
+            last_seq = seq;
+
+            // Privacy guard: ignore copies from Hy-dictionary itself or password managers.
+            let frontmost = clipboard_watch::frontmost_app_id();
+            if clipboard_watch::is_blocked_frontmost_app(frontmost.as_deref()) {
+                detector.reset();
+                continue;
+            }
+
+            let Some(raw) = clipboard_watch::read_clipboard_native() else {
+                continue;
+            };
+            let trimmed = raw.trim();
+            if let Some((at, guard_text)) = &self_guard {
+                if at.elapsed() < std::time::Duration::from_secs(3) && guard_text == trimmed {
+                    continue;
+                }
+            }
+
+            if let Some(triggered_query) =
+                detector.on_copy_event(trimmed, &settings, std::time::Instant::now())
+            {
+                if settings.action == "main" {
+                    let _ = open_in_main_tab(triggered_query, app.clone());
+                } else {
+                    show_popup_near_cursor(&app, triggered_query);
+                }
+            }
+        }
+    });
 }
 
 #[tauri::command]
@@ -1599,6 +1945,7 @@ fn build_state(app_data_dir: PathBuf) -> AppState {
     let settings_path = app_data_dir.join("translation.json");
     let ai_settings_path = app_data_dir.join("ai.json");
     let history_path = app_data_dir.join("history.json");
+    let clipboard_path = app_data_dir.join("clipboard.json");
     let index_dir = app_data_dir.join("indexes");
     let (catalog, load_error) = match Catalog::load(&catalog_path) {
         Ok(c) => (c, None),
@@ -1616,12 +1963,14 @@ fn build_state(app_data_dir: PathBuf) -> AppState {
     let translation = load_translation_settings(&settings_path);
     let ai = ai::load_config(&ai_settings_path);
     let history = HistoryStore::load(&history_path);
+    let clipboard = ClipboardSettings::load(&clipboard_path);
     let mut inner = Inner {
         catalog,
         catalog_path,
         settings_path,
         ai_settings_path,
         history_path,
+        clipboard_path,
         app_data_dir,
         index_dir,
         open,
@@ -1633,6 +1982,9 @@ fn build_state(app_data_dir: PathBuf) -> AppState {
         photo_cache: HashMap::new(),
         active_pdf: None,
         history,
+        clipboard,
+        popup_pinned: false,
+        self_copy_guard: None,
     };
     if let Some(e) = load_error {
         // Do not overwrite an unreadable catalog; keep it untouched on disk.
@@ -1694,11 +2046,16 @@ fn serve_resource(state: &AppState, path: &str) -> Response<Vec<u8>> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(mobile_bridge::init())
+        .plugin(mobile_bridge::init());
+
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
+
+    let app = builder
         .register_uri_scheme_protocol("hyres", |ctx, req| {
             let state = ctx.app_handle().state::<AppState>();
             serve_resource(&state, req.uri().path())
@@ -1706,15 +2063,190 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             let app_state = build_state(dir.clone());
+            let inner_arc = Arc::clone(&app_state.0);
+            let initial_clip = inner_arc
+                .lock()
+                .map(|g| g.clipboard.clone())
+                .unwrap_or_default();
+
             #[cfg(desktop)]
             {
+                // 1. Local browser extension bridge
                 let backend = Arc::new(DesktopBridgeBackend {
-                    inner: Arc::clone(&app_state.0),
+                    inner: Arc::clone(&inner_arc),
                     app: Some(app.handle().clone()),
                 });
                 let bridge_mgr = bridge::BridgeManager::init(dir.join("bridge.json"), backend);
                 app.manage(BridgeState(Mutex::new(bridge_mgr)));
+
+                // 2. Pre-create hidden floating popup window (stays on all workspaces / fullscreen apps)
+                if let Ok(pop) = tauri::WebviewWindowBuilder::new(
+                    app,
+                    "popup",
+                    tauri::WebviewUrl::App("popup.html".into()),
+                )
+                .title("Hy-dictionary Quick Lookup")
+                .inner_size(400.0, 290.0)
+                .min_inner_size(300.0, 180.0)
+                .decorations(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .visible(false)
+                .visible_on_all_workspaces(true)
+                .shadow(true)
+                .resizable(true)
+                .build()
+                {
+                    let pop_handle = pop.clone();
+                    let state_for_pop = Arc::clone(&inner_arc);
+                    pop.on_window_event(move |event| match event {
+                        tauri::WindowEvent::CloseRequested { api, .. } => {
+                            api.prevent_close();
+                            let _ = pop_handle.hide();
+                        }
+                        tauri::WindowEvent::Focused(false) => {
+                            let pinned = state_for_pop
+                                .lock()
+                                .map(|g| g.popup_pinned)
+                                .unwrap_or(false);
+                            if !pinned {
+                                let _ = pop_handle.hide();
+                            }
+                        }
+                        _ => {}
+                    });
+                }
+
+                // 3. Keep main window resident in tray when red close button is clicked
+                if let Some(main_win) = app.get_webview_window("main") {
+                    let main_handle = main_win.clone();
+                    main_win.on_window_event(move |event| {
+                        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                            api.prevent_close();
+                            let _ = main_handle.hide();
+                        }
+                    });
+                }
+
+                // 4. Menu bar / System tray icon with instant toggles
+                use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+                use tauri::tray::TrayIconBuilder;
+                let toggle_copy = CheckMenuItem::with_id(
+                    app,
+                    "toggle_copy",
+                    "Copy Popup (⌥⇧C)",
+                    true,
+                    initial_clip.enabled,
+                    None::<&str>,
+                )?;
+                let mode_single = CheckMenuItem::with_id(
+                    app,
+                    "mode_single",
+                    "Trigger: Single Copy",
+                    true,
+                    initial_clip.trigger_mode == "single",
+                    None::<&str>,
+                )?;
+                let mode_double = CheckMenuItem::with_id(
+                    app,
+                    "mode_double",
+                    "Trigger: Double Copy (2× ⌘C)",
+                    true,
+                    initial_clip.trigger_mode == "double",
+                    None::<&str>,
+                )?;
+                let sep = PredefinedMenuItem::separator(app)?;
+                let show_main = MenuItem::with_id(
+                    app,
+                    "show_main",
+                    "Show Hy-dictionary (⌥⇧D)",
+                    true,
+                    None::<&str>,
+                )?;
+                let quit_item =
+                    MenuItem::with_id(app, "quit", "Quit Hy-dictionary", true, None::<&str>)?;
+
+                let tray_menu = Menu::with_items(
+                    app,
+                    &[
+                        &toggle_copy,
+                        &mode_single,
+                        &mode_double,
+                        &sep,
+                        &show_main,
+                        &quit_item,
+                    ],
+                )?;
+
+                app.manage(TrayMenuState {
+                    toggle_copy,
+                    mode_single,
+                    mode_double,
+                });
+
+                let mut tray_builder = TrayIconBuilder::with_id("hy-tray")
+                    .menu(&tray_menu)
+                    .tooltip("Hy-dictionary")
+                    .on_menu_event(|app, event| match event.id.as_ref() {
+                        "toggle_copy" => {
+                            let state = app.state::<AppState>();
+                            let updated = {
+                                let Ok(mut inner) = state.0.lock() else { return };
+                                inner.clipboard.enabled = !inner.clipboard.enabled;
+                                let _ = inner.clipboard.save(&inner.clipboard_path);
+                                inner.clipboard.clone()
+                            };
+                            sync_tray_and_emit(app, &updated);
+                        }
+                        "mode_single" => {
+                            let state = app.state::<AppState>();
+                            let updated = {
+                                let Ok(mut inner) = state.0.lock() else { return };
+                                inner.clipboard.trigger_mode = "single".to_owned();
+                                let _ = inner.clipboard.save(&inner.clipboard_path);
+                                inner.clipboard.clone()
+                            };
+                            sync_tray_and_emit(app, &updated);
+                        }
+                        "mode_double" => {
+                            let state = app.state::<AppState>();
+                            let updated = {
+                                let Ok(mut inner) = state.0.lock() else { return };
+                                inner.clipboard.trigger_mode = "double".to_owned();
+                                let _ = inner.clipboard.save(&inner.clipboard_path);
+                                inner.clipboard.clone()
+                            };
+                            sync_tray_and_emit(app, &updated);
+                        }
+                        "show_main" => {
+                            if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.unminimize();
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                            }
+                        }
+                        "quit" => {
+                            app.exit(0);
+                        }
+                        _ => {}
+                    });
+
+                if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png")) {
+                    tray_builder = tray_builder.icon(icon);
+                }
+                if initial_clip.enabled {
+                    tray_builder = tray_builder.title("●");
+                }
+                let _ = tray_builder.build(app);
+
+                // 5. Register both global shortcuts (Toggle Copy Popup + Show/Hide App)
+                app.manage(ShortcutStatusState(Mutex::new(ShortcutStatus::default())));
+                let _ = apply_global_shortcuts(app.handle(), &initial_clip);
+
+                // 6. Start background native clipboard watcher thread
+                spawn_clipboard_watcher(app.handle().clone(), Arc::clone(&inner_arc));
             }
+
             app.manage(app_state);
             Ok(())
         })
@@ -1756,6 +2288,13 @@ pub fn run() {
             read_clipboard,
             write_clipboard,
             take_pending_lookup,
+            mark_self_copy,
+            get_clipboard_settings,
+            set_clipboard_settings,
+            get_shortcut_status,
+            set_popup_pinned,
+            hide_popup,
+            open_in_main_tab,
             get_history,
             record_history,
             set_history_limit,
@@ -1780,17 +2319,31 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
-    app.run(|_app_handle, _event| {
+    app.run(|app_handle, event| {
         #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
-        if let tauri::RunEvent::Opened { urls } = _event {
+        if let tauri::RunEvent::Opened { urls } = &event {
             for url in urls {
                 if let Some(q) = mobile_bridge::parse_lookup_deep_link(url.as_str()) {
                     mobile_bridge::set_pending_lookup(q.clone());
-                    let _ = _app_handle.emit("hy-quick-lookup", q);
+                    let _ = app_handle.emit("hy-quick-lookup", q);
                     break;
                 }
             }
         }
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } = event
+        {
+            if let Some(w) = app_handle.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
+        let _ = (app_handle, event);
     });
 }
 
@@ -1834,6 +2387,7 @@ mod tests {
             settings_path: PathBuf::from("unused_settings.json"),
             ai_settings_path: PathBuf::from("unused_ai.json"),
             history_path: PathBuf::from("unused_history.json"),
+            clipboard_path: PathBuf::from("unused_clipboard.json"),
             app_data_dir: PathBuf::from("unused_dir"),
             index_dir: PathBuf::from("unused"),
             open,
@@ -1845,6 +2399,9 @@ mod tests {
             photo_cache: HashMap::new(),
             active_pdf: None,
             history: HistoryStore::default(),
+            clipboard: ClipboardSettings::default(),
+            popup_pinned: false,
+            self_copy_guard: None,
         };
         let res = execute_search(&inner, "run");
         assert!(res.hits.is_empty());

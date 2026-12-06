@@ -427,6 +427,51 @@
             </div>
           </div>
 
+          <div id="copy-popup-settings-group" class="settings-group desktop-only">
+            <div class="settings-group-title">Copy Popup &amp; Shortcut 复制弹窗</div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div>Enable Copy Popup</div>
+                <div class="settings-hint">Toggle anytime via menu bar tray icon, header 📋, or global shortcut.</div>
+              </div>
+              <input id="clip-enabled" type="checkbox">
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div>Trigger mode 触发方式</div>
+                <div class="settings-hint">Double Copy (2× ⌘C / Ctrl+C within 0.65s) avoids accidental popups.</div>
+              </div>
+              <select id="clip-trigger-mode" aria-label="Copy popup trigger mode">
+                <option value="double">Double Copy (2× ⌘C / Ctrl+C)</option>
+                <option value="single">Single Copy (every copy)</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div>Display behavior 弹窗方式</div>
+                <div class="settings-hint">Show floating popup near cursor, or jump straight into main window.</div>
+              </div>
+              <select id="clip-action" aria-label="Copy popup action">
+                <option value="popup">Floating Popup near cursor</option>
+                <option value="main">Open in Main Window</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div>Toggle Copy Popup 开关复制弹窗</div>
+                <div id="clip-toggle-sc-status" class="settings-hint">Click button, then press shortcut…</div>
+              </div>
+              <button id="clip-toggle-sc-btn" type="button" class="btn-sm" title="Click to record shortcut">⌥⇧C</button>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div>Show / Hide App 快捷打开/隐藏</div>
+                <div id="clip-open-sc-status" class="settings-hint">Brings Hy-dictionary to front and focuses search.</div>
+              </div>
+              <button id="clip-open-sc-btn" type="button" class="btn-sm" title="Click to record shortcut">⌥⇧D</button>
+            </div>
+          </div>
+
           <div class="settings-group">
             <div class="settings-group-title">Search History</div>
             <div class="setting-row">

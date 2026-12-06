@@ -36,3 +36,15 @@ Dictionary content, code, model weights and translations have separate rights. A
 ## Locked Mobile App dependency metadata, macOS, 2026-12-05
 
 `cargo metadata --format-version 1 --locked --offline --manifest-path app/src-tauri/Cargo.toml` inspected all 494 third-party crates in the updated `app/src-tauri/Cargo.lock` after adding `reqwest 0.13.5`, `rustls 0.23.48` (`ring 0.17.14`), `webpki-roots 1.0.12`, `tokio 1.54.1`, `tauri-plugin-fs 2.8.0`, and `tauri-plugin-clipboard-manager 2.5.0`. Zero GPL/AGPL-only or unlicensed crates are present. Notable non-MIT/Apache expressions in the full graph: `ring 0.17.14` (`Apache-2.0 AND ISC`), `rustls-webpki 0.103.17` / `untrusted 0.9.0` / `libloading 0.9.1` (`ISC`), `webpki-roots 1.0.12` / `webpki-root-certs 1.0.12` (`CDLA-Permissive-2.0`), and Tauri's pre-existing `cssparser`/`selectors`/`dtoa-short`/`option-ext` (`MPL-2.0`, file-level weak copyleft). Include full SBOM and `ring` / `CDLA-Permissive-2.0` / `MPL-2.0` notices before public release.
+
+## Desktop copy-popup & tray dependencies, macOS, 2026-12-06
+
+`cargo metadata --offline --manifest-path app/src-tauri/Cargo.toml --format-version 1` inspected the newly enabled desktop tray, global shortcut, and native clipboard crates:
+- `tauri-plugin-global-shortcut 2.4.1`: `Apache-2.0 OR MIT`
+- `global-hotkey 0.8.0`: `Apache-2.0 OR MIT`
+- `tray-icon 0.27.0`: `MIT OR Apache-2.0`
+- `image 0.25.10`: `MIT OR Apache-2.0`
+- `keyboard-types 0.7.0 / 0.8.3`: `MIT OR Apache-2.0`
+- `objc2-app-kit 0.3.2`: `Zlib OR Apache-2.0 OR MIT`
+- `objc2-foundation 0.3.2`: `MIT`
+All reported permissive license expressions compatible with redistribution.

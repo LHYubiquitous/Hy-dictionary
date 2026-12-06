@@ -821,7 +821,8 @@ body.is-mobile .tr-provider-switch {
 }
 body:not(.is-mobile) #photo-camera-btn { display: none; }
 body.is-mobile .settings-tab[data-tab="extension"],
-body.is-mobile .settings-panel[data-panel="extension"] { display: none !important; }
+body.is-mobile .settings-panel[data-panel="extension"],
+body.is-mobile .desktop-only { display: none !important; }
 body.is-mobile .pdf-page-input { font-size: 16px; min-height: 36px; width: 64px; }
 body.is-mobile .pdf-toolbar .btn-sm { min-height: 36px; padding: 6px 10px; }
 @media (max-width: 720px) {
