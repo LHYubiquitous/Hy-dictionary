@@ -4,16 +4,20 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v0.1.0)'
+        description: 'Release tag name (e.g. v0.1.1)'
         required: true
-        default: 'v0.1.0'
+        default: 'v0.1.1'
       title:
         description: 'Release title'
         required: true
-        default: 'Hy-dictionary v0.1.0 (macOS, Windows & Linux)'
+        default: 'Hy-dictionary v0.1.1 (Desktop + Browser Extension)'
       source_run_id:
         description: 'Completed Desktop CI run ID whose 3-OS artifacts will be published'
         required: true
+      extension_run_id:
+        description: 'Optional completed Browser Extension CI run ID whose Chromium ZIP will be published'
+        required: false
+        default: ''
       prerelease:
         description: 'Mark as pre-release'
         type: boolean
@@ -30,13 +34,17 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Download 3-OS artifacts from Desktop CI run
+      - name: Download 3-OS desktop & extension artifacts from CI runs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p release-raw release-assets
+          mkdir -p release-raw release-ext release-assets
           gh run download "${{ inputs.source_run_id }}" --dir release-raw
           find release-raw -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.dmg' \) -exec cp -v {} release-assets/ \;
+          if [ -n "${{ inputs.extension_run_id }}" ]; then
+            gh run download "${{ inputs.extension_run_id }}" --dir release-ext
+            find release-ext -type f -name 'hy-dictionary-chromium-*.zip' -exec cp -v {} release-assets/ \;
+          fi
           ls -lh release-assets
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
@@ -48,34 +56,28 @@ jobs:
           TAG="${{ inputs.tag }}"
           TITLE="${{ inputs.title }}"
           cat > release-notes.md <<'EOF'
-          ## Hy-dictionary v0.1.0 (macOS, Windows & Linux)
+          ## Hy-dictionary v0.1.1 (Desktop + Browser Extension)
 
-          ### Highlights
+          ### What's New in v0.1.1
 
-          - **Dictionary-first local lookup**: Import your own `.mdx` / `.mdd` / companion `.css` dictionaries with persistent key indexing, custom aliases, drag-to-reorder priority, and per-source Search / Display / Top N controls.
-          - **Structured / Rendered / Raw views**: POS-grouped bilingual structured cards, sandboxed original MDX HTML/CSS rendering (`hyres://` on macOS/Linux, `http://hyres.localhost` on Windows WebView2), and complete raw-source fallback.
-          - **Sentence translation & interactive lookup**: Compact sentence-by-sentence bilingual view preserving list markers & line breaks, click/drag phrase preview popover & in-app tabs.
-            - **Offline engines**: Argos Local (EN → ZH, one-click installer in `Settings → Translation` requiring Python 3.10–3.12, with automatic PyPI mirror fallback & `argos-net.com` CDN), Local LLM (Ollama / LM Studio), Custom Local Endpoint.
-            - **Online fallback (off by default)**: MyMemory, DeepL API (OS credential storage, auto Free/Pro & EN ↔ ZH), Reuse AI Profile, Custom HTTP.
-          - **Manual-only Streaming AI Supplement**: Multi-provider cards (Gemini, OpenAI, DeepSeek, Antigravity, Ollama, Custom), OS credential storage, real-time SSE streaming, per-tab background execution.
-          - **Cross-platform OS integration**:
-            - **macOS**: Keychain (`security`), `pbpaste`/`pbcopy` Clipboard Watch, `.dmg` bundle.
-            - **Windows**: Native Windows Credential Manager (`advapi32`), native Win32 `CF_UNICODETEXT` Clipboard Watch, automatic WinINet system-proxy detection for `curl.exe`, NSIS `.exe` & WiX `.msi` installers.
-            - **Linux**: FreeDesktop Secret Service (`secret-tool`), Wayland (`wl-clipboard`) / X11 (`xclip`/`xsel`) Clipboard Watch, `.deb` / `.rpm` / `.AppImage` bundles.
+          - **Hybrid Browser Extension (Chrome / Edge / Brave / Safari MV3)**:
+            - **Desktop Loopback Bridge (`127.0.0.1`)**: Opt-in local bridge with 64-hex Bearer token & strict extension-only `Origin` guard. When the desktop app is open, webpage lookups, full-page/paragraph translations, and manual `Ask AI` reuse your local `.mdx`/`.mdd` dictionaries, offline Argos/Ollama engines, and OS-stored API keys.
+            - **Classic Immersive Bilingual Page Translation**: Vertically draggable **`Aa`** floating ball (click = toggle full-page bilingual translation; double-click / right-click = compact mini-settings with shortcut cheat-sheet, `Shrink` to edge, and double-confirm hide), smart DOM walker supporting modern `<div>` SPA sites while skipping code/math/nav, and instant per-tab cache.
+            - **Multi-Select Triggers & Custom Shortcuts**: Freely combine `Icon`, `Shortcut`, and `Instant`; click-to-record shortcuts with OS-native symbols (`⌥D` / `⌥T` / `⌥S` on macOS, `Alt+D` / `Alt+T` / `Alt+S` on Windows/Linux); single-sentence/single-paragraph translation (`⌥S` / `Alt+S`, inline under paragraph or popover).
+            - **Standalone Mode**: Online translation enabled by default (`MyMemory (Free)`) with reorderable providers (`MyMemory`, `DeepL API`, `Custom HTTP`); opt-in multi-model **Standalone AI** with **`Fetch`** (`/models` + Ollama `/api/tags`) and unified default service picker. All Options fields auto-save cleanly.
+            - **Popup & Side Panel**: Compact Popup with `悬浮球显示 / 悬浮球隐藏`, `侧栏` Side Panel workspace (narrow-width stacked layout, bilingual segments, history chips, manual AI), and selection popover defaulting to the 1st dictionary (configurable in Options).
+          - **Desktop App Improvements**:
+            - **Bidirectional Offline Argos (EN ↔ ZH)**: Auto-detects direction and installs both `en_zh` and `zh_en` models (`Add ZH → EN` incremental upgrade for existing users).
+            - **Settings → Browser Extension**: Enable/disable loopback bridge, configure port, Show/Copy/Regenerate pairing token.
 
           ### Installation
 
-          - **Windows (x64)**: Run `Hy-dictionary_0.1.0_x64-setup.exe` (per-user installer, no admin required) or `Hy-dictionary_0.1.0_x64_en-US.msi`.
-          - **macOS (Apple Silicon / M1–M4)**: Open `Hy-dictionary_0.1.0_aarch64.dmg` and drag `Hy-dictionary.app` to `Applications`. (Unnotarized preview: if Gatekeeper warns, run `xattr -cr /Applications/Hy-dictionary.app` or allow in System Settings → Privacy & Security.)
-          - **Linux (x64)**: Install `.deb` (`sudo apt install ./Hy-dictionary_0.1.0_amd64.deb`), `.rpm`, or make `.AppImage` executable (`chmod +x *.AppImage`). Optional runtime tools: `libsecret-tools` (keyring) and `wl-clipboard` or `xclip` (Clipboard Watch).
+          - **Windows (x64)**: Run `Hy-dictionary_0.1.1_x64-setup.exe` (per-user installer, no admin required) or `Hy-dictionary_0.1.1_x64_en-US.msi`.
+          - **macOS (Apple Silicon / M1–M4)**: Open `Hy-dictionary_0.1.1_aarch64.dmg` and drag `Hy-dictionary.app` to `Applications`. (Unnotarized preview: if Gatekeeper warns, run `xattr -cr /Applications/Hy-dictionary.app` or allow in System Settings → Privacy & Security.)
+          - **Linux (x64)**: Install `.deb` (`sudo apt install ./Hy-dictionary_0.1.1_amd64.deb`), `.rpm`, or make `.AppImage` executable (`chmod +x *.AppImage`).
+          - **Browser Extension (Chrome / Edge / Brave)**: Download and unzip `hy-dictionary-chromium-v0.1.1.zip`, open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, and click **Load unpacked** pointing to the extracted folder.
 
           No copyrighted dictionaries are bundled. Open **⚙ Settings → Dictionaries → + Import .mdx…** to add your own local `.mdx`/`.mdd` files.
-
-          ### Platform Verification Status
-
-          - **macOS (arm64)**: Verified locally and on CI (`hy-core` 24/24, `app_lib` 11/11, UI check, `.dmg` & `.app` smoke tested).
-          - **Windows (x64)**: Verified on CI (`windows-latest`: `hy-core` 24/24, `app_lib` 11/11, UI check, `.exe`/`.msi`) and tested on a real Windows machine (install, launch, offline Argos EN→ZH runtime & model download).
-          - **Linux (x64)**: Verified on CI (`ubuntu-22.04`: `hy-core` 24/24, `app_lib` 11/11, UI check, `.deb`/`.rpm`/`.AppImage`). Interactive physical Linux desktop GUI smoke test remains open.
           EOF
 
           FLAGS=""
