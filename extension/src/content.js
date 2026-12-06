@@ -121,6 +121,8 @@
       if (isCurrentSiteBlocked()) {
         stopPageTranslation();
         hideAll();
+      } else if (!publicConfig.triggers?.icon) {
+        hideTrigger();
       }
       syncFabVisibility();
       if (pageTrActive) {
@@ -957,18 +959,25 @@
   }
 
   function showTrigger(query, rect) {
+    if (!publicConfig.triggers?.icon) return;
     ensureMounted();
     hideCard();
     pendingSelection = query;
     pendingRect = rect;
     const scLabel = formatShortcut(publicConfig.shortcuts?.lookupSelection || DEFAULT_SHORTCUTS.lookupSelection);
     triggerBtn.title = `Hy-dictionary (${scLabel})`;
+    // Place the compact 20px icon near the end of the selection so it doesn't cover the next line's start.
+    const anchor = {
+      left: (rect.endRight ?? rect.right ?? rect.left) + 4,
+      top: rect.endTop ?? rect.top,
+      bottom: (rect.endBottom ?? rect.bottom) + 2,
+    };
     const pos = clampPopoverPosition(
-      rect,
-      { width: 34, height: 34 },
+      anchor,
+      { width: 22, height: 22 },
       { width: window.innerWidth, height: window.innerHeight },
-      8,
-      6
+      6,
+      4
     );
     triggerBtn.style.left = `${pos.left}px`;
     triggerBtn.style.top = `${pos.top}px`;
@@ -1168,9 +1177,23 @@
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
     const text = normalizeSelectionText(sel.toString());
     if (!text) return null;
-    const rect = sel.getRangeAt(0).getBoundingClientRect();
-    if (!rect || (rect.width === 0 && rect.height === 0)) return null;
-    return { text, rect };
+    const range = sel.getRangeAt(0);
+    const box = range.getBoundingClientRect();
+    if (!box || (box.width === 0 && box.height === 0)) return null;
+    const rects = range.getClientRects?.();
+    const last = rects && rects.length > 0 ? rects[rects.length - 1] : box;
+    return {
+      text,
+      rect: {
+        left: box.left,
+        right: box.right,
+        top: box.top,
+        bottom: box.bottom,
+        endRight: last.right,
+        endTop: last.top,
+        endBottom: last.bottom,
+      },
+    };
   }
 
   function eventIsInsideHost(ev) {
