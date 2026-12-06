@@ -166,6 +166,7 @@ function renderTabs() {
 
 function openInNewTab(query) {
   hidePopover();
+  window.__hyPhotoDoc?.showDictionary?.();
   const id = nextTabId++;
   tabs.push(createTab(id, query.slice(0, 22), query));
   activeTabId = id;
@@ -206,6 +207,7 @@ let clipBusy = false;
 let lastClipText = null;
 let clipEnabled = localStorage.getItem('hy_clipboard_watch') === '1';
 
+const clipboardHintEl = document.getElementById('clipboard-hint');
 function syncClipboardBtn() {
   clipboardToggleBtn.classList.toggle('active', clipEnabled);
   clipboardToggleBtn.setAttribute('aria-pressed', clipEnabled ? 'true' : 'false');
@@ -214,10 +216,14 @@ function syncClipboardBtn() {
     clipboardToggleBtn.title = clipEnabled
       ? 'Auto Paste on Return: ON'
       : 'Auto Paste on Return: OFF';
+    if (clipboardHintEl) clipboardHintEl.textContent = clipEnabled ? '自动粘贴 · 开' : '自动粘贴 · 关';
     return;
   }
   clipboardToggleBtn.setAttribute('aria-label', 'Clipboard Watch');
-  clipboardToggleBtn.title = clipEnabled ? 'Clipboard Watch: ON' : 'Clipboard Watch: OFF';
+  clipboardToggleBtn.title = clipEnabled ? '剪贴板读取：已开启（复制文本自动查询）' : '剪贴板读取：已关闭（点击开启复制即查）';
+  if (clipboardHintEl) {
+    clipboardHintEl.textContent = clipEnabled ? '监听中 · 开' : '复制即查 · 关';
+  }
 }
 
 async function readClipboardSafe() {
@@ -321,6 +327,7 @@ const SETTINGS_TITLES = {
   display: 'Display',
   translation: 'Translation',
   ai: 'AI Providers',
+  extension: 'Browser Extension',
 };
 
 function switchSettingsTab(tabKey) {
@@ -559,6 +566,13 @@ historyToggleBtn.addEventListener('click', (ev) => {
   const willOpen = historyPopover.classList.contains('hidden');
   historyPopover.classList.toggle('hidden', !willOpen);
   if (willOpen) {
+    const rect = historyToggleBtn.getBoundingClientRect();
+    const popW = Math.min(360, window.innerWidth - 32);
+    const left = Math.min(window.innerWidth - popW - 16, Math.max(16, rect.left));
+    const top = Math.min(window.innerHeight - 180, Math.max(60, rect.bottom + 8));
+    historyPopover.style.left = `${left}px`;
+    historyPopover.style.right = 'auto';
+    historyPopover.style.top = `${top}px`;
     renderHistory();
     if (!platformInfo.is_mobile && window.innerWidth > 720) {
       historyFilter.focus();
@@ -659,6 +673,20 @@ document.addEventListener('touchmove', (ev) => {
     ev.preventDefault();
   }
 }, { passive: false });
+
+// Quick Action labels & hints toggle (default ON for discoverability; manually toggleable in Settings → Display)
+const showQuickHintsInput = document.getElementById('show-quick-hints');
+let showQuickHints = localStorage.getItem('hy_show_quick_hints') !== '0';
+function syncQuickHints() {
+  document.body.classList.toggle('hide-quick-hints', !showQuickHints);
+  showQuickHintsInput.checked = showQuickHints;
+}
+showQuickHintsInput.addEventListener('change', () => {
+  showQuickHints = showQuickHintsInput.checked;
+  localStorage.setItem('hy_show_quick_hints', showQuickHints ? '1' : '0');
+  syncQuickHints();
+});
+syncQuickHints();
 
 function resetAiResult(tab = activeTab()) {
   if (!tab.ai) tab.ai = { state: 'idle', reqId: 0, streamId: '', streamText: '', res: null, error: null };
@@ -906,7 +934,7 @@ async function showSelectionPreview(text, rect) {
 
 document.addEventListener('mouseup', (ev) => {
   if (popover.contains(ev.target) || settingsModal.contains(ev.target)) return;
-  const inSelectable = ev.target.closest?.('.sentence-tokens, .structured-body');
+  const inSelectable = ev.target.closest?.('.sentence-tokens, .structured-body, .photo-bilingual, .doc-bilingual, .pdf-text-layer');
   if (!inSelectable) {
     hidePopover();
     return;
@@ -1773,6 +1801,7 @@ async function runLookup(query, keepSentence = false, autoTranslateFallback = fa
 }
 
 async function runSearch() {
+  window.__hyPhotoDoc?.showDictionary?.();
   if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
   hidePopover();
   const query = q.value.trim();
@@ -1994,6 +2023,7 @@ function applyTrConfig(cfg, expandAndFocusId = null) {
   syncTrRows();
   syncActiveTrDropdown();
   renderTrProfileCards(expandAndFocusId);
+  window.__hyPhotoDoc?.onTranslationSettingsChanged?.();
 }
 
 function renderTrProfileCards(expandAndFocusId = null) {
@@ -2324,6 +2354,9 @@ document.getElementById('tr-add-profile').addEventListener('click', async () => 
 // Clean Card-Based AI Profiles Editor (Items #12, #13, #14)
 const PRESETS = {
   gemini: { name: 'Gemini (Google AI)', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai' },
+  zhipu_cn: { name: 'Zhipu AI (智谱 国内)', base_url: 'https://open.bigmodel.cn/api/paas/v4' },
+  zhipu: { name: 'Zhipu AI (智谱 国际)', base_url: 'https://api.z.ai/api/paas/v4' },
+  openrouter: { name: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1' },
   openai: { name: 'OpenAI', base_url: 'https://api.openai.com/v1' },
   deepseek: { name: 'DeepSeek', base_url: 'https://api.deepseek.com/v1' },
   antigravity: { name: 'Antigravity', base_url: 'http://127.0.0.1:8045/v1' },
@@ -2341,6 +2374,7 @@ function syncActiveProfileDropdown() {
     aiActiveSelect.append(opt);
   }
   aiActiveSelect.value = aiConfig.active_profile_id;
+  window.__hyPhotoDoc?.syncAiProfiles?.(aiConfig);
 }
 
 function renderAiProfileCards(expandAndFocusId = null) {
@@ -2695,14 +2729,19 @@ function renderOfflineModelStatus(st) {
     offlinePkgPill.textContent = 'Installed ✓';
     offlinePkgInstall.classList.add('hidden');
     offlinePkgRemove.classList.remove('hidden');
+  } else if (st.state === 'installed_partial') {
+    offlinePkgPill.textContent = 'Partial';
+    offlinePkgInstall.textContent = 'Add ZH → EN';
+    offlinePkgInstall.classList.remove('hidden');
+    offlinePkgRemove.classList.remove('hidden');
   } else if (st.state === 'installed_dev') {
     offlinePkgPill.textContent = 'Dev Local';
-    offlinePkgInstall.textContent = 'Install to App Data';
+    offlinePkgInstall.textContent = 'Install EN ↔ ZH';
     offlinePkgInstall.classList.remove('hidden');
     offlinePkgRemove.classList.add('hidden');
   } else {
     offlinePkgPill.textContent = 'Not Installed';
-    offlinePkgInstall.textContent = 'Download (~70 MB)';
+    offlinePkgInstall.textContent = 'Install EN ↔ ZH';
     offlinePkgInstall.classList.remove('hidden');
     offlinePkgRemove.classList.add('hidden');
   }
@@ -2712,7 +2751,78 @@ if (window.__TAURI__?.event?.listen) {
   window.__TAURI__.event.listen('offline-model-progress', ({ payload }) => {
     if (payload) offlinePkgDetail.textContent = String(payload);
   });
+  window.__TAURI__.event.listen('bridge-open-query', ({ payload }) => {
+    const query = String(payload || '').trim();
+    if (query) openInNewTab(query);
+  });
 }
+
+// Browser Extension Loopback Bridge (Settings -> Browser Extension)
+const bridgeStatusPill = document.getElementById('bridge-status-pill');
+const bridgeUrlHint = document.getElementById('bridge-url-hint');
+const bridgeEnabled = document.getElementById('bridge-enabled');
+const bridgePort = document.getElementById('bridge-port');
+const bridgeSave = document.getElementById('bridge-save');
+const bridgeTokenInput = document.getElementById('bridge-token');
+const bridgeTokenReveal = document.getElementById('bridge-token-reveal');
+const bridgeTokenCopy = document.getElementById('bridge-token-copy');
+const bridgeTokenRegen = document.getElementById('bridge-token-regen');
+const bridgeMsg = document.getElementById('bridge-msg');
+let currentBridgeToken = '';
+
+function renderBridgeStatus(st) {
+  if (!st) return;
+  bridgeEnabled.checked = Boolean(st.enabled);
+  if (st.port) bridgePort.value = String(st.port);
+  currentBridgeToken = st.token || '';
+  bridgeTokenInput.value = currentBridgeToken;
+  if (st.running) {
+    bridgeStatusPill.textContent = 'Running ✓';
+    bridgeUrlHint.textContent = `Listening on ${st.bind_url} (loopback only).`;
+  } else if (st.error) {
+    bridgeStatusPill.textContent = 'Error';
+    bridgeUrlHint.textContent = st.error;
+  } else {
+    bridgeStatusPill.textContent = 'Stopped';
+    bridgeUrlHint.textContent = 'Off by default; allows the browser extension to use offline MDX dictionaries and translation.';
+  }
+}
+
+async function saveBridgeConfig() {
+  const port = Math.min(65535, Math.max(1024, parseInt(bridgePort.value, 10) || 18423));
+  bridgePort.value = String(port);
+  try {
+    const st = await invoke('set_bridge_settings', { enabled: bridgeEnabled.checked, port });
+    renderBridgeStatus(st);
+    bridgeMsg.textContent = st.error ? `Error: ${st.error}` : 'Saved ✓';
+    if (!st.error) setTimeout(() => { bridgeMsg.textContent = ''; }, 1800);
+  } catch (e) {
+    bridgeMsg.textContent = `Error: ${e}`;
+  }
+}
+
+bridgeEnabled.addEventListener('change', saveBridgeConfig);
+bridgeSave.addEventListener('click', saveBridgeConfig);
+bridgeTokenReveal.addEventListener('click', () => {
+  const showing = bridgeTokenInput.type === 'text';
+  bridgeTokenInput.type = showing ? 'password' : 'text';
+  bridgeTokenReveal.textContent = showing ? 'Show' : 'Hide';
+});
+bridgeTokenCopy.addEventListener('click', async () => {
+  if (!currentBridgeToken) return;
+  const ok = await copyText(currentBridgeToken);
+  bridgeMsg.textContent = ok ? 'Token copied ✓' : 'Copy failed';
+  setTimeout(() => { bridgeMsg.textContent = ''; }, 1800);
+});
+bridgeTokenRegen.addEventListener('click', async () => {
+  try {
+    const st = await invoke('regenerate_bridge_token');
+    renderBridgeStatus(st);
+    bridgeMsg.textContent = 'Token regenerated ✓ (update extension Options)';
+  } catch (e) {
+    bridgeMsg.textContent = `Error: ${e}`;
+  }
+});
 
 offlinePkgInstall.addEventListener('click', async () => {
   offlinePkgInstall.disabled = true;
@@ -2788,12 +2898,14 @@ function applyPlatformInfo(info) {
     syncTrRows();
   }
   if (trConfig.online_profiles?.length) renderTrProfileCards();
+  window.__hyPhotoDoc?.syncPlatformInfo?.(info);
 }
 
 invoke('get_platform_info').then(applyPlatformInfo).catch(() => {});
 checkPendingQuickLookup();
 
 invoke('get_offline_model_status').then(renderOfflineModelStatus).catch(() => {});
+invoke('get_bridge_settings').then(renderBridgeStatus).catch(() => {});
 
 invoke('list_sources').then(renderSources).catch((e) => { status.textContent = `Error: ${e}`; });
 invoke('get_module_visibility').then((m) => {
@@ -2806,6 +2918,15 @@ invoke('get_module_visibility').then((m) => {
 invoke('get_ai_config').then((cfg) => { aiConfig = cfg; renderAiProfileCards(); }).catch(() => {});
 invoke('get_history').then((h) => { historyState = h; renderHistory(); }).catch(() => {});
 invoke('get_translation_settings').then((s) => applyTrConfig(s)).catch(() => {});
+window.__hyUi = {
+  invoke,
+  copyText,
+  appendClickableText,
+  showSelectionPreview,
+  hidePopover,
+  openSettings,
+  getAiConfig: () => aiConfig,
+};
 renderTabs();
 if (!platformInfo.is_mobile && window.innerWidth > 720) {
   q.focus();

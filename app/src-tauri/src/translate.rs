@@ -292,7 +292,7 @@ fn is_primarily_chinese(text: &str) -> bool {
     cjk > 0 && cjk * 2 >= alpha
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TranslatedSegment {
     /// Preserved leading indentation / list marker (e.g. `"- "`, `"1. "`, `"• "`).
     #[serde(default)]
@@ -536,39 +536,68 @@ pub struct OfflineModelStatus {
     pub detail: String,
 }
 
-#[cfg(desktop)]
-fn has_argos_package(root: &Path) -> bool {
+#[cfg_attr(mobile, allow(dead_code))]
+fn installed_argos_directions(root: &Path) -> (bool, bool) {
     let pkg_dir = root.join("argos-packages");
     if !pkg_dir.is_dir() {
-        return false;
+        return (false, false);
     }
-    std::fs::read_dir(&pkg_dir)
-        .ok()
-        .map(|mut rd| rd.any(|e| e.is_ok()))
-        .unwrap_or(false)
+    let mut has_en_zh = false;
+    let mut has_zh_en = false;
+    if let Ok(rd) = std::fs::read_dir(&pkg_dir) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if name.contains("en_zh") {
+                has_en_zh = true;
+            }
+            if name.contains("zh_en") {
+                has_zh_en = true;
+            }
+        }
+    }
+    (has_en_zh, has_zh_en)
 }
 
 #[cfg(desktop)]
 pub fn offline_model_status(app_data_dir: &Path) -> OfflineModelStatus {
     let app_py = venv_python(&app_data_dir.join("argos-venv"));
-    if app_py.is_file() && has_argos_package(app_data_dir) {
-        return OfflineModelStatus {
-            state: "installed_appdata",
-            path: Some(app_data_dir.display().to_string()),
-            detail: "Installed in App Data (Argos EN → ZH)".to_owned(),
-        };
+    if app_py.is_file() {
+        let (en_zh, zh_en) = installed_argos_directions(app_data_dir);
+        if en_zh && zh_en {
+            return OfflineModelStatus {
+                state: "installed_appdata",
+                path: Some(app_data_dir.display().to_string()),
+                detail: "Installed in App Data (Argos EN ↔ ZH bidirectional)".to_owned(),
+            };
+        }
+        if en_zh || zh_en {
+            let missing = if en_zh { "ZH → EN (~71 MB)" } else { "EN → ZH (~67 MB)" };
+            return OfflineModelStatus {
+                state: "installed_partial",
+                path: Some(app_data_dir.display().to_string()),
+                detail: format!("Available: {missing}"),
+            };
+        }
     }
     if let Some((_, root)) = find_local_argos(app_data_dir) {
+        let (en_zh, zh_en) = installed_argos_directions(&root);
+        let label = if en_zh && zh_en {
+            "EN ↔ ZH"
+        } else if en_zh {
+            "EN → ZH"
+        } else {
+            "ZH → EN"
+        };
         return OfflineModelStatus {
             state: "installed_dev",
             path: Some(root.display().to_string()),
-            detail: "Using workspace .tools (click Install to copy into App Data)".to_owned(),
+            detail: format!("Using workspace .tools ({label}; click Install to set up full EN ↔ ZH in App Data)"),
         };
     }
     OfflineModelStatus {
         state: "not_installed",
         path: None,
-        detail: "Not installed (~70 MB EN → ZH offline model)".to_owned(),
+        detail: "Not installed (~138 MB EN ↔ ZH bidirectional offline models)".to_owned(),
     }
 }
 
@@ -821,19 +850,24 @@ where
     let target_venv = app_data_dir.join("argos-venv");
     let target_pkgs = app_data_dir.join("argos-packages");
 
-    // Fast path: migrate existing local `.tools` Argos runtime + model into App Data
+    // Fast path: migrate existing local `.tools` Argos runtime + packages into App Data
     if let Some((_, dev_root)) = find_local_argos(app_data_dir) {
         if dev_root != app_data_dir {
             on_progress("Copying local offline model into App Data…");
-            let _ = std::fs::remove_dir_all(&target_pkgs);
-            let _ = std::fs::remove_dir_all(&target_venv);
-            crate::platform::copy_dir_recursive(&dev_root.join("argos-packages"), &target_pkgs)
-                .map_err(|e| format!("Failed to copy argos-packages into App Data: {e}"))?;
-            on_progress("Copying lightweight Python runtime into App Data…");
-            crate::platform::copy_dir_recursive(&dev_root.join("argos-venv"), &target_venv)
-                .map_err(|e| format!("Failed to copy argos-venv into App Data: {e}"))?;
-            on_progress("Offline model ready in App Data ✓");
-            return Ok(offline_model_status(app_data_dir));
+            if !target_pkgs.is_dir() {
+                crate::platform::copy_dir_recursive(&dev_root.join("argos-packages"), &target_pkgs)
+                    .map_err(|e| format!("Failed to copy argos-packages into App Data: {e}"))?;
+            }
+            if !venv_python(&target_venv).is_file() {
+                on_progress("Copying lightweight Python runtime into App Data…");
+                crate::platform::copy_dir_recursive(&dev_root.join("argos-venv"), &target_venv)
+                    .map_err(|e| format!("Failed to copy argos-venv into App Data: {e}"))?;
+            }
+            let (has_en_zh, has_zh_en) = installed_argos_directions(app_data_dir);
+            if has_en_zh && has_zh_en {
+                on_progress("Bidirectional EN ↔ ZH offline models ready in App Data ✓");
+                return Ok(offline_model_status(app_data_dir));
+            }
         }
     }
 
@@ -902,98 +936,149 @@ where
         on_progress("Reusing existing Python offline runtime…");
     }
 
-    on_progress("Downloading Argos EN → ZH model (~67 MB)…");
-    let model_file = app_data_dir.join("translate-en_zh-1_9.argosmodel");
-    // Official argospm-index primary host (`argos-net.com`) first, followed by legacy fallbacks.
-    let model_urls = [
-        (
-            "argos-net.com",
-            "https://argos-net.com/v1/translate-en_zh-1_9.argosmodel",
-        ),
-        (
-            "argosopentech.com",
-            "https://www.argosopentech.com/argospm/v1/translate-en_zh-1_9.argosmodel",
-        ),
-        (
-            "data.argosopentech.com",
-            "https://data.argosopentech.com/argospm/v1/translate-en_zh-1_9.argosmodel",
-        ),
+    std::fs::create_dir_all(&target_pkgs).map_err(|e| e.to_string())?;
+    let (has_en_zh, has_zh_en) = installed_argos_directions(app_data_dir);
+
+    struct ArgosModelSpec {
+        label: &'static str,
+        filename: &'static str,
+        size_hint: &'static str,
+        already_installed: bool,
+        smoke_text: &'static str,
+        from_code: &'static str,
+        to_code: &'static str,
+    }
+
+    let models = [
+        ArgosModelSpec {
+            label: "EN → ZH",
+            filename: "translate-en_zh-1_9.argosmodel",
+            size_hint: "~67 MB",
+            already_installed: has_en_zh,
+            smoke_text: "hello",
+            from_code: "en",
+            to_code: "zh",
+        },
+        ArgosModelSpec {
+            label: "ZH → EN",
+            filename: "translate-zh_en-1_9.argosmodel",
+            size_hint: "~71 MB",
+            already_installed: has_zh_en,
+            smoke_text: "你好",
+            from_code: "zh",
+            to_code: "en",
+        },
     ];
-    let mut downloaded = false;
-    let mut last_dl_err = String::new();
-    for (idx, (host, model_url)) in model_urls.iter().enumerate() {
-        if idx > 0 {
-            on_progress(&format!(
-                "Primary model host failed, retrying via {host}…"
+
+    for spec in models {
+        if spec.already_installed {
+            on_progress(&format!("Keeping existing Argos {} model…", spec.label));
+            continue;
+        }
+        on_progress(&format!(
+            "Downloading Argos {} model ({})…",
+            spec.label, spec.size_hint
+        ));
+        let model_file = app_data_dir.join(spec.filename);
+        let model_urls = [
+            (
+                "argos-net.com",
+                format!("https://argos-net.com/v1/{}", spec.filename),
+            ),
+            (
+                "argosopentech.com",
+                format!("https://www.argosopentech.com/argospm/v1/{}", spec.filename),
+            ),
+            (
+                "data.argosopentech.com",
+                format!("https://data.argosopentech.com/argospm/v1/{}", spec.filename),
+            ),
+        ];
+        let mut downloaded = false;
+        let mut last_dl_err = String::new();
+        for (idx, (host, model_url)) in model_urls.iter().enumerate() {
+            if idx > 0 {
+                on_progress(&format!(
+                    "Primary model host failed, retrying {} via {host}…",
+                    spec.label
+                ));
+            }
+            let dl_out = crate::platform::curl_command()
+                .args([
+                    "-fSL",
+                    "-C",
+                    "-",
+                    "--connect-timeout",
+                    "20",
+                    "--retry",
+                    "2",
+                    "--retry-delay",
+                    "2",
+                    "--max-time",
+                    "600",
+                    "-o",
+                    &model_file.to_string_lossy(),
+                    model_url,
+                ])
+                .output()
+                .map_err(|e| format!("Download failed: {e}"))?;
+            if dl_out.status.success() {
+                downloaded = true;
+                break;
+            }
+            let detail = String::from_utf8_lossy(&dl_out.stderr).trim().to_owned();
+            if let Some(tail) = detail.lines().rev().find(|l| !l.trim().is_empty()) {
+                last_dl_err = format!("{host}: {tail}");
+            }
+        }
+        if !downloaded {
+            let suffix = if last_dl_err.is_empty() {
+                String::new()
+            } else {
+                format!(" ({last_dl_err})")
+            };
+            return Err(format!(
+                "Failed to download Argos {} model{suffix}. Check network/proxy and retry; download resumes automatically.",
+                spec.label
             ));
         }
-        let dl_out = crate::platform::curl_command()
+
+        on_progress(&format!("Unpacking & verifying Argos {} model…", spec.label));
+        let verify_script = format!(
+            "{ARGOS_STUB_PRELUDE}\nimport argostranslate.package as p, argostranslate.translate as t\np.install_from_path(sys.argv[1])\nassert t.translate(sys.argv[2], sys.argv[3], sys.argv[4])\n"
+        );
+        let inst_out = crate::platform::command(&venv_py)
             .args([
-                "-fSL",
-                "-C",
-                "-",
-                "--connect-timeout",
-                "20",
-                "--retry",
-                "2",
-                "--retry-delay",
-                "2",
-                "--max-time",
-                "600",
-                "-o",
+                "-c",
+                &verify_script,
                 &model_file.to_string_lossy(),
-                model_url,
+                spec.smoke_text,
+                spec.from_code,
+                spec.to_code,
             ])
+            .env("XDG_DATA_HOME", app_data_dir.join("argos-data"))
+            .env("XDG_CONFIG_HOME", app_data_dir.join("argos-config"))
+            .env("XDG_CACHE_HOME", app_data_dir.join("argos-cache"))
+            .env("ARGOS_PACKAGES_DIR", &target_pkgs)
+            .env("ARGOS_CHUNK_TYPE", "MINISBD")
+            .env("ARGOS_STANZA_AVAILABLE", "0")
+            .env("ARGOS_DEVICE_TYPE", "cpu")
+            .env("PYTHONUTF8", "1")
+            .env("PYTHONIOENCODING", "utf-8")
             .output()
-            .map_err(|e| format!("Download failed: {e}"))?;
-        if dl_out.status.success() {
-            downloaded = true;
-            break;
+            .map_err(|e| format!("Install model failed: {e}"))?;
+        let _ = std::fs::remove_file(&model_file);
+        if !inst_out.status.success() {
+            let err = String::from_utf8_lossy(&inst_out.stderr).trim().to_owned();
+            return Err(format!(
+                "Failed to verify Argos {} model: {}",
+                spec.label,
+                err.lines().last().unwrap_or("unpack error")
+            ));
         }
-        let detail = String::from_utf8_lossy(&dl_out.stderr).trim().to_owned();
-        if let Some(tail) = detail.lines().rev().find(|l| !l.trim().is_empty()) {
-            last_dl_err = format!("{host}: {tail}");
-        }
-    }
-    if !downloaded {
-        let suffix = if last_dl_err.is_empty() {
-            String::new()
-        } else {
-            format!(" ({last_dl_err})")
-        };
-        return Err(format!(
-            "Failed to download Argos EN → ZH model{suffix}. Check network/proxy and retry; download resumes automatically."
-        ));
     }
 
-    on_progress("Unpacking & verifying offline model…");
-    std::fs::create_dir_all(&target_pkgs).map_err(|e| e.to_string())?;
-    let verify_script = format!(
-        "{ARGOS_STUB_PRELUDE}\nimport argostranslate.package as p, argostranslate.translate as t\np.install_from_path(sys.argv[1])\nassert t.translate('hello', 'en', 'zh')\n"
-    );
-    let inst_out = crate::platform::command(&venv_py)
-        .args(["-c", &verify_script, &model_file.to_string_lossy()])
-        .env("XDG_DATA_HOME", app_data_dir.join("argos-data"))
-        .env("XDG_CONFIG_HOME", app_data_dir.join("argos-config"))
-        .env("XDG_CACHE_HOME", app_data_dir.join("argos-cache"))
-        .env("ARGOS_PACKAGES_DIR", &target_pkgs)
-        .env("ARGOS_CHUNK_TYPE", "MINISBD")
-        .env("ARGOS_STANZA_AVAILABLE", "0")
-        .env("ARGOS_DEVICE_TYPE", "cpu")
-        .env("PYTHONUTF8", "1")
-        .env("PYTHONIOENCODING", "utf-8")
-        .output()
-        .map_err(|e| format!("Install model failed: {e}"))?;
-    let _ = std::fs::remove_file(&model_file);
-    if !inst_out.status.success() {
-        let err = String::from_utf8_lossy(&inst_out.stderr).trim().to_owned();
-        return Err(format!(
-            "Failed to verify Argos model: {}",
-            err.lines().last().unwrap_or("unpack error")
-        ));
-    }
-
-    on_progress("Offline model installed & verified ✓");
+    on_progress("Bidirectional EN ↔ ZH offline models installed & verified ✓");
     Ok(offline_model_status(app_data_dir))
 }
 
@@ -1053,9 +1138,27 @@ fn find_local_argos(app_data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
 
 #[cfg(desktop)]
 fn run_local_argos(py: &Path, root: &Path, text: &str) -> Result<TranslationResult, ()> {
+    let zh_to_en = is_primarily_chinese(text);
+    let (has_en_zh, has_zh_en) = installed_argos_directions(root);
+    if zh_to_en && !has_zh_en {
+        return Err(());
+    }
+    if !zh_to_en && !has_en_zh {
+        return Err(());
+    }
+    let (from_code, to_code, joiner) = if zh_to_en {
+        ("zh", "en", " ")
+    } else {
+        ("en", "zh", "")
+    };
+
     let body = r#"
 import json, re
 import argostranslate.translate
+
+FROM_CODE = sys.argv[1]
+TO_CODE = sys.argv[2]
+JOINER = sys.argv[3]
 
 ABBREVS = {
     "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "vs.", "etc.",
@@ -1064,7 +1167,11 @@ ABBREVS = {
 }
 
 def split_sentences(line):
-    # Offline, zero-latency abbreviation-aware sentence splitter.
+    if FROM_CODE == "zh":
+        parts = re.split(r'(?<=[。！？!?]["\'”’)\]]*)', line.strip())
+        sents = [p.strip() for p in parts if p.strip()]
+        return sents if sents else [line.strip()]
+    # Offline, zero-latency abbreviation-aware English sentence splitter.
     tokens = re.split(r'(\s+)', line.strip())
     sents = []
     buf = []
@@ -1112,7 +1219,7 @@ for raw_line in raw.split("\n"):
     sents = split_sentences(body)
     tr_parts = []
     for idx, sent in enumerate(sents):
-        tr = argostranslate.translate.translate(sent, "en", "zh").strip()
+        tr = argostranslate.translate.translate(sent, FROM_CODE, TO_CODE).strip()
         segments.append({
             "prefix": prefix if idx == 0 else "",
             "source": sent,
@@ -1120,14 +1227,14 @@ for raw_line in raw.split("\n"):
             "line_break": idx == 0,
         })
         tr_parts.append(tr)
-    formatted_lines.append(prefix + "".join(tr_parts))
+    formatted_lines.append(prefix + JOINER.join(tr_parts))
 
 full_tr = "\n".join(formatted_lines).strip()
 print(json.dumps({"translation": full_tr, "segments": segments}, ensure_ascii=True))
 "#;
     let script = format!("{ARGOS_STUB_PRELUDE}\n{body}");
     let mut child = crate::platform::command(py)
-        .args(["-c", &script])
+        .args(["-c", &script, from_code, to_code, joiner])
         .env("XDG_DATA_HOME", root.join("argos-data"))
         .env("XDG_CONFIG_HOME", root.join("argos-config"))
         .env("XDG_CACHE_HOME", root.join("argos-cache"))
@@ -1675,5 +1782,32 @@ mod tests {
                 assert!(pip.ends_with(Path::new("bin").join("pip")));
             }
         }
+    }
+
+    #[test]
+    fn detects_bidirectional_argos_packages_and_partial_status() {
+        let dir = std::env::temp_dir().join(format!("hy-argos-bi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let py = venv_python(&dir.join("argos-venv"));
+        std::fs::create_dir_all(py.parent().unwrap()).unwrap();
+        std::fs::write(&py, b"stub").unwrap();
+        let pkgs = dir.join("argos-packages");
+        std::fs::create_dir_all(pkgs.join("translate-en_zh-1_9")).unwrap();
+
+        assert_eq!(installed_argos_directions(&dir), (true, false));
+        let partial = offline_model_status(&dir);
+        assert_eq!(partial.state, "installed_partial");
+        assert!(partial.detail.contains("ZH → EN"));
+
+        std::fs::create_dir_all(pkgs.join("translate-zh_en-1_9")).unwrap();
+        assert_eq!(installed_argos_directions(&dir), (true, true));
+        let full = offline_model_status(&dir);
+        assert_eq!(full.state, "installed_appdata");
+        assert!(full.detail.contains("EN ↔ ZH"));
+
+        assert!(is_primarily_chinese("她决定退出这笔交易。"));
+        assert!(!is_primarily_chinese("She decided to back out of the deal."));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

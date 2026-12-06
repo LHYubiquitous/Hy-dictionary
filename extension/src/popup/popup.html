@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Hy-dictionary</title>
+  <link rel="stylesheet" href="../ui.css">
+</head>
+<body class="page-popup">
+  <header class="topbar">
+    <div class="topbar-brand">
+      <img src="../../assets/icon-32.png" alt="Hy-dictionary">
+      <span class="topbar-title">Hy-dictionary</span>
+    </div>
+    <div class="topbar-actions">
+      <button id="bridge-badge" type="button" class="bridge-badge" title="Refresh status">
+        <span id="bridge-dot" class="status-dot"></span>
+        <span id="bridge-label">Checking…</span>
+      </button>
+      <button id="open-sidepanel" type="button" class="hy-btn hy-btn-sm" title="Side Panel 侧边栏">侧栏</button>
+      <button id="open-options" type="button" class="hy-btn hy-btn-ghost hy-btn-sm" title="Options 设置" aria-label="Options">⚙</button>
+    </div>
+  </header>
+
+  <section class="search-bar">
+    <select id="query-mode" aria-label="Lookup mode">
+      <option value="auto">Auto 自动</option>
+      <option value="word">Word 查词</option>
+      <option value="sentence">Sentence 翻译</option>
+    </select>
+    <textarea id="query-input" rows="1" autofocus autocomplete="off" spellcheck="false" placeholder="Search 搜索…"></textarea>
+    <button id="search-btn" type="button" class="hy-btn hy-btn-primary">Go</button>
+  </section>
+
+  <section class="quick-bar">
+    <div class="quick-bar-group">
+      <button id="translate-page-btn" type="button" class="hy-btn hy-btn-primary hy-btn-xs">Translate 整页翻译</button>
+      <button id="fab-toggle-btn" type="button" class="hy-btn hy-btn-xs" title="Toggle floating ball 切换悬浮球显示/隐藏">悬浮球显示</button>
+    </div>
+    <button id="site-toggle" type="button" class="hy-btn hy-btn-xs site-toggle-btn hy-hidden"></button>
+  </section>
+
+  <main class="main-scroll">
+    <div id="status-line" class="status-banner">Ready 就绪</div>
+    <div id="desktop-bar" class="hy-hidden">
+      <button id="open-desktop" type="button" class="hy-btn hy-btn-sm">Open in Desktop ↗</button>
+    </div>
+    <div id="results" class="results-stack"></div>
+
+    <section id="ai-panel" class="ai-panel hy-hidden">
+      <div class="ai-panel-head">
+        <span class="hy-section-title">AI Supplement AI 补充</span>
+        <div class="input-inline">
+          <select id="ai-task" class="form-control" style="height: 26px; padding: 2px 6px; font-size: 11.5px;" aria-label="AI Task">
+            <option value="term">Term 术语</option>
+            <option value="context">Context 语境</option>
+            <option value="synonyms">Synonyms 同义</option>
+            <option value="etymology">Etymology 词源</option>
+            <option value="sentence">Sentence 句子</option>
+            <option value="slang">Slang 俚语</option>
+          </select>
+          <button id="ask-ai-btn" type="button" class="hy-btn hy-btn-primary hy-btn-sm">Ask AI</button>
+        </div>
+      </div>
+      <div id="ai-result" class="hy-hidden"></div>
+    </section>
+  </main>
+
+  <script src="../shared.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

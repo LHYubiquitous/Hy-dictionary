@@ -11,17 +11,57 @@
 <body>
 <nav id="tab-bar" class="tab-bar" aria-label="Open tabs"></nav>
 <header>
-  <select id="query-mode" aria-label="Query mode">
-    <option value="auto">Auto</option>
-    <option value="word">Word</option>
-    <option value="sentence">Sentence</option>
-  </select>
-  <textarea id="q" rows="1" autofocus autocomplete="off" spellcheck="false" placeholder="Search a word, phrase, or sentence…"></textarea>
-  <button id="go" type="button" class="btn-primary">Enter</button>
-  <button id="clear" type="button">Clear</button>
-  <button id="history-toggle" type="button" class="icon-btn" aria-label="Search History" title="Search History">🕒</button>
-  <button id="clipboard-toggle" type="button" class="icon-btn" aria-label="Clipboard Watch" aria-pressed="false" title="Clipboard Watch: OFF">📋</button>
-  <button id="settings-open" type="button" class="icon-btn" aria-label="Settings" title="Settings">⚙</button>
+  <div class="header-search-row">
+    <select id="query-mode" aria-label="Query mode">
+      <option value="auto">Auto</option>
+      <option value="word">Word</option>
+      <option value="sentence">Sentence</option>
+    </select>
+    <textarea id="q" rows="1" autofocus autocomplete="off" spellcheck="false" placeholder="Search a word, phrase, or sentence…"></textarea>
+    <button id="go" type="button" class="btn-primary">Enter</button>
+    <button id="clear" type="button">Clear</button>
+  </div>
+  <div class="header-actions-row" aria-label="Quick tools">
+    <div class="header-actions-group">
+      <button id="photo-open" type="button" class="quick-action-btn" aria-label="Photo Translate" aria-pressed="false" title="照片导入翻译：粘贴截图、选图或拍照识别">
+        <span class="quick-icon" aria-hidden="true">📷</span>
+        <span class="quick-copy">
+          <span class="quick-label">照片导入</span>
+          <span class="quick-hint">截图 / 选图</span>
+        </span>
+      </button>
+      <button id="doc-open" type="button" class="quick-action-btn" aria-label="Document Translate" aria-pressed="false" title="文档导入翻译：导入 PDF / MD / TXT / HTML 句句对译">
+        <span class="quick-icon" aria-hidden="true">📄</span>
+        <span class="quick-copy">
+          <span class="quick-label">文档导入</span>
+          <span class="quick-hint">PDF / MD / TXT</span>
+        </span>
+      </button>
+      <button id="history-toggle" type="button" class="quick-action-btn" aria-label="Search History" title="查看历史：最近查词记录与筛选">
+        <span class="quick-icon" aria-hidden="true">🕒</span>
+        <span class="quick-copy">
+          <span class="quick-label">查看历史</span>
+          <span class="quick-hint">查词记录</span>
+        </span>
+      </button>
+    </div>
+    <div class="header-actions-group header-actions-right">
+      <button id="clipboard-toggle" type="button" class="quick-action-btn" aria-label="Clipboard Watch" aria-pressed="false" title="剪贴板读取：开启后复制文本自动查询">
+        <span class="quick-icon" aria-hidden="true">📋</span>
+        <span class="quick-copy">
+          <span class="quick-label">剪贴板读取</span>
+          <span id="clipboard-hint" class="quick-hint">复制即查 · 关</span>
+        </span>
+      </button>
+      <button id="settings-open" type="button" class="quick-action-btn" aria-label="Settings" title="设置：词典、显示、翻译引擎与 AI 配置">
+        <span class="quick-icon" aria-hidden="true">⚙</span>
+        <span class="quick-copy">
+          <span class="quick-label">设置</span>
+          <span class="quick-hint">词典 / 翻译 / AI</span>
+        </span>
+      </button>
+    </div>
+  </div>
 </header>
 
 <div id="history-popover" class="history-popover hidden" role="dialog" aria-label="Search history">
@@ -36,7 +76,7 @@
   <div id="history-list" class="history-list"></div>
 </div>
 
-<div class="page-wrap">
+<div id="dict-view" class="page-wrap">
   <section id="sentence-box" class="hidden"></section>
   <p id="status" role="status"></p>
   <main id="results"></main>
@@ -61,6 +101,172 @@
   </section>
 </div>
 
+<!-- Phase A: Photo / Screenshot Translate Workspace -->
+<section id="photo-view" class="workspace-wrap hidden" aria-label="Photo Translate">
+  <div class="ws-toolbar">
+    <div class="ws-toolbar-left">
+      <button id="photo-back" type="button" class="btn-sm">← Dictionary</button>
+      <h2 class="ws-title">Photo Translate</h2>
+      <span id="photo-engine-badge" class="ws-badge">Vision AI · Manual</span>
+    </div>
+    <div class="ws-toolbar-right">
+      <select id="photo-engine" aria-label="Photo recognition engine">
+        <option value="apple-vision">Apple Vision (离线免费 OCR)</option>
+        <option value="vlm">Vision AI Profile (大模型)</option>
+      </select>
+      <select id="photo-profile" aria-label="Vision AI Profile"></select>
+      <select id="photo-lang" aria-label="Target language">
+        <option value="auto">Auto (EN ↔ ZH)</option>
+        <option value="zh">→ 简体中文</option>
+        <option value="en">→ English</option>
+      </select>
+      <button id="photo-run" type="button" class="btn-primary" disabled>Recognize &amp; Translate</button>
+    </div>
+  </div>
+
+  <div class="photo-grid">
+    <div class="photo-pane">
+      <div id="photo-dropzone" class="photo-dropzone" tabindex="0">
+        <input id="photo-file-input" type="file" accept="image/*" capture="environment" class="hidden">
+        <div id="photo-empty" class="photo-empty">
+          <div class="photo-empty-icon">📷</div>
+          <div class="photo-empty-title">Paste screenshot (⌘/Ctrl+V), drop image, or pick photo</div>
+          <div class="photo-empty-hint">JPEG / PNG / WebP · Apple Vision runs 100% offline on macOS (zero API key); Vision AI runs only when you click Recognize &amp; Translate.</div>
+          <button id="photo-pick-btn" type="button" class="btn-primary">Choose / Take Photo</button>
+        </div>
+        <div id="photo-stage" class="photo-stage hidden">
+          <img id="photo-preview" class="photo-preview" alt="Selected photo preview">
+          <div id="photo-overlay-layer" class="photo-overlay-layer hidden"></div>
+        </div>
+      </div>
+      <div id="photo-meta-bar" class="photo-meta-bar hidden">
+        <span id="photo-meta-text" class="settings-hint"></span>
+        <div class="ws-inline-actions">
+          <button id="photo-overlay-toggle" type="button" class="btn-sm hidden" aria-pressed="true">Overlay: ON</button>
+          <button id="photo-replace-btn" type="button" class="btn-sm">Replace</button>
+          <button id="photo-clear-btn" type="button" class="btn-sm">Clear</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="photo-pane photo-output-pane">
+      <div class="ws-pane-head">
+        <div id="photo-mode-toggle" class="tr-seg-toggle" role="tablist">
+          <button type="button" class="tr-seg-btn active" data-photo-mode="bilingual">Bilingual</button>
+          <button type="button" class="tr-seg-btn" data-photo-mode="source">Source</button>
+          <button type="button" class="tr-seg-btn" data-photo-mode="translation">Translation</button>
+        </div>
+        <div class="ws-inline-actions">
+          <button id="photo-copy-src" type="button" class="btn-sm" disabled>Copy Source</button>
+          <button id="photo-copy-bi" type="button" class="btn-sm" disabled>Copy Bilingual</button>
+        </div>
+      </div>
+      <div id="photo-status" class="ws-status" role="status">Select or paste an image, then click Recognize &amp; Translate.</div>
+      <div id="photo-output" class="photo-bilingual"></div>
+      <div id="photo-foot" class="tr-foot hidden"></div>
+    </div>
+  </div>
+</section>
+
+<!-- Phase A & B: Document Import & Layout-Preserving Bilingual Translation Workspace -->
+<section id="doc-view" class="workspace-wrap hidden" aria-label="Document Translate">
+  <div class="ws-toolbar">
+    <div class="ws-toolbar-left">
+      <button id="doc-back" type="button" class="btn-sm">← Dictionary</button>
+      <h2 class="ws-title">Document Translate</h2>
+      <span class="ws-badge">.pdf · .md · .txt · .html</span>
+    </div>
+    <div class="ws-toolbar-right">
+      <input id="doc-file-input" type="file" accept=".pdf,.md,.markdown,.txt,.html,.htm,application/pdf,text/plain,text/markdown,text/html" class="hidden">
+      <button id="doc-import-btn" type="button">+ Import File…</button>
+      <div id="doc-mode-toggle" class="tr-seg-toggle" role="tablist">
+        <button type="button" class="tr-seg-btn active" data-doc-mode="bilingual">Bilingual</button>
+        <button type="button" class="tr-seg-btn" data-doc-mode="original">Original</button>
+        <button type="button" class="tr-seg-btn" data-doc-mode="translation">Translation</button>
+      </div>
+      <button id="doc-translate-all" type="button" class="btn-primary" disabled>Translate All</button>
+      <button id="doc-stop" type="button" class="hidden">Stop</button>
+    </div>
+  </div>
+
+  <div id="doc-meta-bar" class="doc-meta-bar hidden">
+    <div class="doc-meta-left">
+      <strong id="doc-title"></strong>
+      <span id="doc-format-pill" class="status-pill"></span>
+      <span id="doc-progress-text" class="settings-hint"></span>
+    </div>
+    <div class="ws-inline-actions">
+      <button id="doc-clear-cache" type="button" class="btn-sm">Clear Cache</button>
+      <button id="doc-export-md" type="button" class="btn-sm">Export .md</button>
+      <button id="doc-export-html" type="button" class="btn-sm">Export .html</button>
+    </div>
+  </div>
+
+  <div id="doc-progress-wrap" class="doc-progress-wrap hidden">
+    <div id="doc-progress-fill" class="doc-progress-fill"></div>
+  </div>
+
+  <div id="doc-error-bar" class="doc-error-bar hidden">
+    <span id="doc-error-text"></span>
+    <button id="doc-open-tr-settings" type="button" class="btn-sm">Translation Settings</button>
+  </div>
+
+  <div id="doc-dropzone" class="doc-empty">
+    <div class="photo-empty-icon">📄</div>
+    <div class="photo-empty-title">Import or drop a PDF, Markdown (.md), TXT, or HTML file</div>
+    <div class="photo-empty-hint">Text-based PDFs open in a synchronized split-view reader (original layout + sentence-by-sentence bilingual panel). MD/TXT/HTML preserve headings, lists, tables, and code blocks.</div>
+    <button id="doc-empty-import-btn" type="button" class="btn-primary">Choose File</button>
+  </div>
+
+  <article id="doc-reader" class="doc-bilingual hidden"></article>
+
+  <!-- Phase B: Text-Based PDF Sync Split-View Bilingual Reader -->
+  <div id="pdf-reader-shell" class="pdf-shell hidden">
+    <div class="pdf-toolbar">
+      <div class="pdf-toolbar-group">
+        <button id="pdf-prev" type="button" class="btn-sm" title="Previous page (←)">◀</button>
+        <input id="pdf-page-input" type="number" class="num-input pdf-page-input" min="1" value="1" aria-label="Page number">
+        <span id="pdf-page-total" class="settings-hint">/ 0</span>
+        <button id="pdf-next" type="button" class="btn-sm" title="Next page (→)">▶</button>
+      </div>
+      <div class="pdf-toolbar-group">
+        <button id="pdf-zoom-out" type="button" class="btn-sm" title="Zoom out">−</button>
+        <span id="pdf-zoom-label" class="settings-hint pdf-zoom-label">100%</span>
+        <button id="pdf-zoom-in" type="button" class="btn-sm" title="Zoom in">+</button>
+        <button id="pdf-zoom-fit" type="button" class="btn-sm" title="Fit pane width">Fit</button>
+      </div>
+      <div id="pdf-layout-toggle" class="tr-seg-toggle" role="tablist">
+        <button type="button" class="tr-seg-btn active" data-pdf-layout="split">Split 双栏</button>
+        <button type="button" class="tr-seg-btn" data-pdf-layout="pdf">PDF 原文</button>
+        <button type="button" class="tr-seg-btn" data-pdf-layout="bilingual">Bilingual 对译</button>
+      </div>
+      <div class="pdf-toolbar-group">
+        <label class="pdf-auto-toggle" title="Automatically translate each page when turning pages (opt-in)">
+          <input id="pdf-auto-page" type="checkbox"> <span>翻页自动翻译</span>
+        </label>
+        <button id="pdf-translate-page" type="button" class="btn-primary btn-sm">翻译当前页</button>
+        <button id="pdf-stop" type="button" class="btn-sm hidden">Stop</button>
+      </div>
+    </div>
+
+    <div id="pdf-split" class="pdf-split">
+      <div id="pdf-canvas-pane" class="pdf-pane pdf-canvas-pane">
+        <div id="pdf-canvas-stage" class="pdf-canvas-stage">
+          <canvas id="pdf-canvas"></canvas>
+          <div id="pdf-text-layer" class="pdf-text-layer"></div>
+        </div>
+      </div>
+      <div id="pdf-bi-pane" class="pdf-pane pdf-bi-pane">
+        <div class="pdf-bi-head">
+          <span id="pdf-page-status" class="settings-hint">Ready</span>
+          <button id="pdf-send-photo" type="button" class="btn-sm" title="Send current rendered page image to Photo Translate (useful for scanned pages or figures)">📷 截当前页识图</button>
+        </div>
+        <div id="pdf-bi-list" class="doc-bilingual pdf-bi-list"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
 <div id="preview-popover" class="popover hidden" role="dialog" aria-label="Selection preview">
   <div class="pop-head">
     <strong id="pop-query"></strong>
@@ -79,7 +285,7 @@
         <img src="assets/logo-128.png" alt="App icon" width="28" height="28" class="brand-logo">
         <div class="settings-brand-text">
           <div class="settings-brand-name">Hy-dictionary</div>
-          <div class="settings-brand-ver">v0.1.0</div>
+          <div class="settings-brand-ver">v0.1.1</div>
         </div>
       </div>
       <div class="settings-nav-title">Settings</div>
@@ -95,6 +301,9 @@
       </button>
       <button type="button" class="settings-tab" data-tab="ai" role="tab" aria-selected="false">
         <span>AI Providers</span>
+      </button>
+      <button type="button" class="settings-tab" data-tab="extension" role="tab" aria-selected="false">
+        <span>Browser Extension</span>
       </button>
     </aside>
 
@@ -207,6 +416,17 @@
           </div>
 
           <div class="settings-group">
+            <div class="settings-group-title">Quick Actions</div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div>Show text labels &amp; hints 显示快捷入口文字引导</div>
+                <div class="settings-hint">Display labels and short tips on Photo, Document, History, Clipboard, and Settings buttons. Turn off for compact icon-only buttons.</div>
+              </div>
+              <input id="show-quick-hints" type="checkbox" checked>
+            </div>
+          </div>
+
+          <div class="settings-group">
             <div class="settings-group-title">Search History</div>
             <div class="setting-row">
               <div class="setting-label">
@@ -232,7 +452,7 @@
                 <div class="settings-hint">Runs locally on-device first.</div>
               </div>
               <select id="tr-offline-engine" aria-label="Offline translation engine">
-                <option value="argos-local">Argos Local (EN → ZH)</option>
+                <option value="argos-local">Argos Local (EN ↔ ZH)</option>
                 <option value="ollama-local">Local LLM (Ollama / LM Studio)</option>
                 <option value="custom-local">Custom Local Engine</option>
               </select>
@@ -312,11 +532,14 @@
             </div>
             <div class="ai-add-bar">
               <select id="ai-preset-select" aria-label="Provider preset">
-                <option value="gemini">Gemini (Google AI)</option>
+                <option value="gemini">Gemini (Google AI · Free Tier)</option>
+                <option value="zhipu_cn">Zhipu AI (智谱 国内 · GLM-4V-Flash Free)</option>
+                <option value="zhipu">Zhipu AI (智谱 国际 · Z.ai Free)</option>
+                <option value="openrouter">OpenRouter (Free Vision Models)</option>
                 <option value="openai">OpenAI</option>
                 <option value="deepseek">DeepSeek</option>
                 <option value="antigravity">Antigravity</option>
-                <option value="ollama">Ollama</option>
+                <option value="ollama">Ollama (Local Offline)</option>
                 <option value="custom">Custom</option>
               </select>
               <button id="ai-add-profile" type="button" class="btn-primary">+ Add Provider</button>
@@ -324,11 +547,55 @@
           </div>
           <div id="ai-profiles-list" class="ai-profiles-list"></div>
         </section>
+
+        <!-- Tab 5: Browser Extension -->
+        <section class="settings-panel hidden" data-panel="extension">
+          <div class="settings-group">
+            <div class="settings-group-title">Local Loopback Bridge <span id="bridge-status-pill" class="status-pill" style="margin-left:6px;">Stopped</span></div>
+            <div class="settings-hint" style="margin-bottom: 10px;">
+              Binds strictly to <code>127.0.0.1</code> and accepts only extension origins with your pairing token.
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div>Enable desktop bridge</div>
+                <div id="bridge-url-hint" class="settings-hint">Off by default; allows the browser extension to use offline MDX dictionaries and translation.</div>
+              </div>
+              <input id="bridge-enabled" type="checkbox">
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div>Loopback port</div>
+                <div class="settings-hint">Default 18423 (range 1024–65535).</div>
+              </div>
+              <div class="history-limit-ctrl">
+                <input id="bridge-port" type="number" class="num-input" min="1024" max="65535" value="18423" style="width: 88px;">
+                <button id="bridge-save" type="button" class="btn-primary">Save</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div>Pairing token</div>
+                <div class="settings-hint">Paste into the Hy-dictionary browser extension Options page.</div>
+              </div>
+              <div class="history-limit-ctrl">
+                <input id="bridge-token" class="tr-url-input" style="width: 175px; font-family: monospace;" type="password" readonly autocomplete="off">
+                <button id="bridge-token-reveal" type="button">Show</button>
+                <button id="bridge-token-copy" type="button" class="btn-primary">Copy Token</button>
+                <button id="bridge-token-regen" type="button">Regenerate</button>
+              </div>
+            </div>
+            <div class="group-footer">
+              <span id="bridge-msg" class="settings-hint"></span>
+            </div>
+          </div>
+        </section>
       </div>
     </div>
   </div>
 </div>
 
 <script src="app.js"></script>
+<script src="photo_doc.js"></script>
+<script src="pdf_reader.js"></script>
 </body>
 </html>

@@ -1,8 +1,20 @@
 # Hy-dictionary
 
-An offline-first, dictionary-first, AI-optional desktop dictionary and translator built with **Tauri 2 + Rust (`hy-core` / `mdictlib`) + Web UI** for **macOS, Windows, and Linux**.
+**English** | [简体中文](README.zh-CN.md)
 
-Start with [PRD.md](PRD.md), [STATUS.md](STATUS.md), [DECISIONS.md](DECISIONS.md), and [ROADMAP.md](ROADMAP.md). The detailed baseline specification is in [CrossPlatform_Dictionary_PRD_v0.2.md](CrossPlatform_Dictionary_PRD_v0.2.md).
+## Overview & Motivation
+
+**Hy-dictionary** is a cross-platform desktop dictionary and translator built with **Tauri 2 + Rust (`hy-core` / `mdictlib`)** for **macOS, Windows, and Linux**.
+
+It was created to meet a focused language-learning need: a clean, fast desktop dictionary capable of looking up **both words and full sentences across their multiple senses** for systematic study of vocabulary, phrases, and syntax.
+
+- **Unified lookup for words, phrases, and sentences**: performs English lemmatization (`went` → `go`), prioritizes exact phrase entries (`back out of`), and renders multi-line passages as **sentence-by-sentence bilingual cards** with click/drag selection preview and multi-tab lookup (`Open in Tab ↗`).
+- **Structured primary UI with complete original fallback**: imports user-owned `.mdx`/`.mdd`/`.css` dictionaries with millisecond persistent indexing, POS-grouped bilingual cards (`Structured`), sandboxed original styling (`Rendered`), and unmodified source (`Raw`).
+- **Offline-first & manual-only AI**: local dictionaries and local translation (Argos / Ollama) run first; online translation starts disabled; streaming **Ask AI** executes only on explicit user action (continuing in the background across tabs), with credentials stored in native OS secret storage.
+
+Download prebuilt installers from **[GitHub Releases (v0.1.0)](https://github.com/LHYubiquitous/Hy-dictionary/releases/tag/v0.1.0)** (Windows `.exe`/`.msi`, macOS `.dmg`, Linux `.deb`/`.rpm`/`.AppImage`), or see [README.zh-CN.md](README.zh-CN.md) for a step-by-step Chinese setup guide.
+
+Project docs: [PRD.md](PRD.md) · [STATUS.md](STATUS.md) · [DECISIONS.md](DECISIONS.md) · [ROADMAP.md](ROADMAP.md) · [Browser Extension Plan](docs/PLAN_BROWSER_EXTENSION.md) · [Mobile Plan](docs/PLAN_MOBILE.md).
 
 ## Platform Support & Prerequisites
 

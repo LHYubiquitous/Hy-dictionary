@@ -1,0 +1,603 @@
+/**
+ * Shared classic-script utilities & safe DOM renderers for Hy-dictionary extension.
+ * Loaded by content scripts, popup, side panel, and options page without a bundler.
+ *
+ * Security rule: ALL dictionary, translation, and AI text is rendered strictly via
+ * `textContent` — ZERO `innerHTML` anywhere in this module.
+ */
+(function (root) {
+  "use strict";
+
+  const AI_TASKS = [
+    { id: "term", label: "Term 术语" },
+    { id: "context", label: "Context 语境" },
+    { id: "synonyms", label: "Synonyms 同义" },
+    { id: "etymology", label: "Etymology 词源" },
+    { id: "sentence", label: "Sentence 句子" },
+    { id: "slang", label: "Slang 俚语" },
+  ];
+
+  function getExt() {
+    return root.browser ?? root.chrome ?? null;
+  }
+
+  function sendMessage(payload) {
+    const ext = getExt();
+    if (!ext?.runtime?.sendMessage) {
+      return Promise.resolve({ ok: false, error: "Extension runtime unavailable" });
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (val) => {
+        if (!settled) {
+          settled = true;
+          resolve(val);
+        }
+      };
+      try {
+        if (root.browser?.runtime?.sendMessage) {
+          const p = root.browser.runtime.sendMessage(payload);
+          if (p && typeof p.then === "function") {
+            p.then(done, (err) => done({ ok: false, error: err?.message || String(err) }));
+            return;
+          }
+        }
+        ext.runtime.sendMessage(payload, (resp) => {
+          const lastErr = ext.runtime?.lastError;
+          if (lastErr) {
+            done({ ok: false, error: lastErr.message || String(lastErr) });
+          } else {
+            done(resp ?? { ok: false, error: "No response from background service worker" });
+          }
+        });
+      } catch (err) {
+        done({ ok: false, error: err?.message || String(err) });
+      }
+    });
+  }
+
+  function normalizeSelectionText(raw, maxLen = 1500) {
+    const text = String(raw || "")
+      .replace(/\r\n?/g, "\n")
+      .replace(/[ \t]+/g, " ")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+    if (!text) return "";
+    if (text.length > maxLen) return "";
+    return text;
+  }
+
+  function isPrimarilyChineseText(text) {
+    let cjk = 0;
+    let alpha = 0;
+    for (const ch of String(text || "")) {
+      const code = ch.codePointAt(0);
+      if (code >= 0x4e00 && code <= 0x9fff) cjk += 1;
+      else if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) alpha += 1;
+    }
+    return cjk > 0 && cjk * 2 >= alpha;
+  }
+
+  /**
+   * Filters prose paragraphs suitable for immersive EN<->ZH page translation.
+   * Rejects pure numbers, URLs, file paths, and pure code/symbol lines while supporting
+   * modern SPA text blocks across both English and Chinese sites.
+   */
+  function isTranslatableParagraph(raw, targetLang = "auto") {
+    const text = String(raw || "").replace(/\s+/g, " ").trim();
+    if (text.length < 2 || text.length > 4000) return false;
+    // Skip pure URLs, emails, or filesystem paths
+    if (/^(https?:\/\/\S+|\S+@\S+\.\S+|\/[\w./-]+)$/i.test(text)) return false;
+
+    let cjk = 0;
+    let latin = 0;
+    let codeSymbols = 0;
+    for (const ch of text) {
+      const code = ch.codePointAt(0);
+      if (code >= 0x4e00 && code <= 0x9fff) cjk += 1;
+      else if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) latin += 1;
+      else if ("{}[]();=<>`\\|".includes(ch)) codeSymbols += 1;
+    }
+    if (cjk === 0 && latin < 3) return false;
+    // Skip short single-token UI badges/acronyms like "OK", "ID", "v1"
+    if (cjk === 0 && latin < 4 && !/\s/.test(text)) return false;
+    // Skip obvious code snippets (high brace/operator density with no CJK)
+    if (cjk === 0 && codeSymbols >= 4 && codeSymbols / text.length > 0.12) return false;
+
+    if (targetLang === "zh" && cjk > 0 && latin < 12 && isPrimarilyChineseText(text)) {
+      return false;
+    }
+    if (targetLang === "en" && cjk === 0) {
+      return false;
+    }
+    return true;
+  }
+
+  function isMacPlatform() {
+    const plat =
+      root.navigator?.userAgentData?.platform ||
+      root.navigator?.platform ||
+      root.navigator?.userAgent ||
+      "";
+    return /mac/i.test(String(plat));
+  }
+
+  function codeToDisplayKey(code) {
+    const s = String(code || "");
+    if (s.startsWith("Key")) return s.slice(3);
+    if (s.startsWith("Digit")) return s.slice(5);
+    if (s === "Space") return "Space";
+    if (s === "Backquote") return "`";
+    if (s === "Minus") return "-";
+    if (s === "Equal") return "=";
+    if (s === "Slash") return "/";
+    if (s === "Period") return ".";
+    if (s === "Comma") return ",";
+    return s;
+  }
+
+  function formatShortcut(sc, isMac = isMacPlatform()) {
+    if (!sc || !sc.code) return "";
+    const key = codeToDisplayKey(sc.code);
+    if (isMac) {
+      const parts = [];
+      if (sc.ctrlKey) parts.push("⌃");
+      if (sc.altKey) parts.push("⌥");
+      if (sc.shiftKey) parts.push("⇧");
+      if (sc.metaKey) parts.push("⌘");
+      parts.push(key);
+      return parts.join("");
+    }
+    const parts = [];
+    if (sc.ctrlKey) parts.push("Ctrl");
+    if (sc.altKey) parts.push("Alt");
+    if (sc.shiftKey) parts.push("Shift");
+    if (sc.metaKey) parts.push("Win");
+    parts.push(key);
+    return parts.join("+");
+  }
+
+  function matchesShortcut(ev, sc) {
+    if (!ev || !sc || !sc.code) return false;
+    return (
+      Boolean(ev.altKey) === Boolean(sc.altKey) &&
+      Boolean(ev.ctrlKey) === Boolean(sc.ctrlKey) &&
+      Boolean(ev.shiftKey) === Boolean(sc.shiftKey) &&
+      Boolean(ev.metaKey) === Boolean(sc.metaKey) &&
+      ev.code === sc.code
+    );
+  }
+
+  function shortcutFromKeyEvent(ev) {
+    if (!ev || !ev.code) return null;
+    const ignored = new Set([
+      "AltLeft", "AltRight", "ControlLeft", "ControlRight",
+      "ShiftLeft", "ShiftRight", "MetaLeft", "MetaRight",
+      "Escape", "Tab", "Enter", "Backspace", "CapsLock",
+    ]);
+    if (ignored.has(ev.code)) return null;
+    const isFn = /^F([1-9]|1[0-2])$/.test(ev.code);
+    if (!isFn && !ev.altKey && !ev.ctrlKey && !ev.metaKey) {
+      return null;
+    }
+    return {
+      altKey: Boolean(ev.altKey),
+      ctrlKey: Boolean(ev.ctrlKey),
+      shiftKey: Boolean(ev.shiftKey),
+      metaKey: Boolean(ev.metaKey),
+      code: ev.code,
+    };
+  }
+
+  function isHostBlocked(hostname, blockedSites) {
+    const host = String(hostname || "").trim().toLowerCase().replace(/\.$/, "");
+    if (!host || !Array.isArray(blockedSites) || blockedSites.length === 0) return false;
+    for (const rawRule of blockedSites) {
+      let rule = String(rawRule || "").trim().toLowerCase();
+      if (!rule) continue;
+      // Allow users to paste full URLs or wildcards like *.example.com
+      rule = rule.replace(/^https?:\/\//, "").split("/")[0].split(":")[0];
+      rule = rule.replace(/^\*\./, "").replace(/^\./, "").replace(/\.$/, "");
+      if (!rule) continue;
+      if (host === rule || host.endsWith(`.${rule}`)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function clampPopoverPosition(anchorRect, boxSize, viewport, margin = 10, gap = 8) {
+    const vw = Math.max(200, Number(viewport?.width || 1024));
+    const vh = Math.max(200, Number(viewport?.height || 768));
+    const bw = Math.min(Number(boxSize?.width || 360), vw - margin * 2);
+    const bh = Math.min(Number(boxSize?.height || 260), vh - margin * 2);
+
+    const aLeft = Number(anchorRect?.left ?? margin);
+    const aTop = Number(anchorRect?.top ?? margin);
+    const aBottom = Number(anchorRect?.bottom ?? aTop + 20);
+
+    let left = aLeft;
+    if (left + bw + margin > vw) {
+      left = vw - bw - margin;
+    }
+    if (left < margin) {
+      left = margin;
+    }
+
+    let top = aBottom + gap;
+    if (top + bh + margin > vh) {
+      const above = aTop - bh - gap;
+      if (above >= margin) {
+        top = above;
+      } else {
+        top = Math.max(margin, vh - bh - margin);
+      }
+    }
+    if (top < margin) {
+      top = margin;
+    }
+
+    return { left: Math.round(left), top: Math.round(top) };
+  }
+
+  async function copyToClipboard(text) {
+    const value = String(text || "");
+    if (!value) return false;
+    try {
+      if (root.navigator?.clipboard?.writeText) {
+        await root.navigator.clipboard.writeText(value);
+        return true;
+      }
+    } catch {
+      // Fall through to execCommand fallback
+    }
+    try {
+      const doc = root.document;
+      if (!doc?.body) return false;
+      const ta = doc.createElement("textarea");
+      ta.value = value;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.left = "-9999px";
+      ta.style.opacity = "0";
+      doc.body.appendChild(ta);
+      ta.select();
+      const ok = doc.execCommand("copy");
+      ta.remove();
+      return Boolean(ok);
+    } catch {
+      return false;
+    }
+  }
+
+  function el(doc, tag, className, text) {
+    const node = doc.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function renderTranslationBlock(doc, tr, opts = {}) {
+    if (!tr) return null;
+    const wrap = el(doc, "section", "hy-tr-card");
+
+    const head = el(doc, "div", "hy-section-head");
+    head.appendChild(el(doc, "span", "hy-section-title", "Translation"));
+    if (tr.translation) {
+      const copyBtn = el(doc, "button", "hy-btn hy-btn-ghost hy-btn-xs", "Copy");
+      copyBtn.type = "button";
+      copyBtn.addEventListener("click", async () => {
+        const ok = await copyToClipboard(tr.translation);
+        copyBtn.textContent = ok ? "Copied ✓" : "Copy failed";
+        setTimeout(() => {
+          copyBtn.textContent = "Copy";
+        }, 1400);
+      });
+      head.appendChild(copyBtn);
+    }
+    wrap.appendChild(head);
+
+    if (tr.status === "translated") {
+      const segments = Array.isArray(tr.segments) ? tr.segments : [];
+      if (segments.length > 1 && opts.bilingual !== false) {
+        const list = el(doc, "div", "hy-bi-list");
+        for (const seg of segments) {
+          const item = el(doc, "div", `hy-bi-item${seg.line_break ? " hy-line-start" : ""}`);
+          const srcText = `${seg.prefix || ""}${seg.source || ""}`;
+          item.appendChild(el(doc, "div", "hy-bi-src", srcText));
+          item.appendChild(el(doc, "div", "hy-bi-zh", seg.translation || ""));
+          list.appendChild(item);
+        }
+        wrap.appendChild(list);
+      } else {
+        wrap.appendChild(el(doc, "div", "hy-tr-text", tr.translation || ""));
+      }
+    } else {
+      const msg = el(
+        doc,
+        "div",
+        "hy-muted-msg",
+        tr.message || `Translation unavailable (${tr.status || "error"}).`
+      );
+      wrap.appendChild(msg);
+      if (opts.onOpenOptions && (tr.status === "online_disabled" || tr.status === "not_configured")) {
+        const optBtn = el(doc, "button", "hy-btn hy-btn-sm hy-mt-6", "Open Extension Options");
+        optBtn.type = "button";
+        optBtn.addEventListener("click", () => opts.onOpenOptions());
+        wrap.appendChild(optBtn);
+      }
+    }
+
+    const prov = [tr.provenance || "translation", tr.provider || "none", tr.network || "offline"]
+      .filter(Boolean)
+      .join(" · ");
+    wrap.appendChild(el(doc, "div", "hy-foot-meta", prov));
+    return wrap;
+  }
+
+  function renderStructuredContent(doc, structured, initialLimit) {
+    const container = el(doc, "div", "hy-structured");
+
+    // Phonetics row
+    const phonetics = Array.isArray(structured?.phonetics) ? structured.phonetics : [];
+    if (phonetics.length > 0) {
+      const phRow = el(doc, "div", "hy-phonetics");
+      for (const ph of phonetics) {
+        const pill = el(doc, "span", "hy-phonetic-pill");
+        const label = ph.label ? `${ph.label} ` : "";
+        pill.textContent = `${label}${ph.ipa || ""}`.trim();
+        phRow.appendChild(pill);
+      }
+      container.appendChild(phRow);
+    }
+
+    const groups = Array.isArray(structured?.groups) ? structured.groups : [];
+    for (const grp of groups) {
+      const grpEl = el(doc, "div", "hy-pos-group");
+      const senses = Array.isArray(grp.senses) ? grp.senses : [];
+      if (grp.pos || senses.length > 0) {
+        const grpHead = el(doc, "div", "hy-pos-head");
+        if (grp.pos) grpHead.appendChild(el(doc, "span", "hy-pos-badge", grp.pos));
+        grpHead.appendChild(
+          el(doc, "span", "hy-pos-count", `${senses.length} sense${senses.length === 1 ? "" : "s"}`)
+        );
+        grpEl.appendChild(grpHead);
+      }
+
+      const list = el(doc, "ol", "hy-sense-list");
+      const hiddenItems = [];
+      const limit = initialLimit > 0 ? initialLimit : senses.length;
+
+      senses.forEach((sense, idx) => {
+        const li = el(doc, "li", "hy-sense-item");
+        if (idx >= limit) {
+          li.classList.add("hy-hidden");
+          hiddenItems.push(li);
+        }
+        if (sense.definition_en) {
+          li.appendChild(el(doc, "div", "hy-def-en", sense.definition_en));
+        }
+        if (sense.definition_zh) {
+          li.appendChild(el(doc, "div", "hy-def-zh", sense.definition_zh));
+        }
+        const examples = Array.isArray(sense.examples) ? sense.examples : [];
+        if (examples.length > 0) {
+          const exList = el(doc, "div", "hy-examples");
+          for (const ex of examples.slice(0, 2)) {
+            const exRow = el(doc, "div", "hy-example");
+            if (ex.en) exRow.appendChild(el(doc, "div", "hy-ex-en", ex.en));
+            if (ex.zh) exRow.appendChild(el(doc, "div", "hy-ex-zh", ex.zh));
+            exList.appendChild(exRow);
+          }
+          li.appendChild(exList);
+        }
+        list.appendChild(li);
+      });
+
+      grpEl.appendChild(list);
+
+      if (hiddenItems.length > 0) {
+        const moreBtn = el(
+          doc,
+          "button",
+          "hy-btn hy-btn-ghost hy-btn-xs hy-more-btn",
+          `Show all ${senses.length} senses (+${hiddenItems.length})`
+        );
+        moreBtn.type = "button";
+        let expanded = false;
+        moreBtn.addEventListener("click", () => {
+          expanded = !expanded;
+          for (const li of hiddenItems) {
+            li.classList.toggle("hy-hidden", !expanded);
+          }
+          moreBtn.textContent = expanded
+            ? "Collapse extra senses"
+            : `Show all ${senses.length} senses (+${hiddenItems.length})`;
+        });
+        grpEl.appendChild(moreBtn);
+      }
+
+      container.appendChild(grpEl);
+    }
+
+    // Optional compact extras: synonyms, phrases, etymology
+    const synonyms = Array.isArray(structured?.synonyms) ? structured.synonyms : [];
+    if (synonyms.length > 0) {
+      const box = el(doc, "div", "hy-extra-row");
+      box.appendChild(el(doc, "span", "hy-extra-label", "Synonyms: "));
+      box.appendChild(el(doc, "span", "hy-extra-val", synonyms.slice(0, 8).join(", ")));
+      container.appendChild(box);
+    }
+    const phrases = Array.isArray(structured?.phrases) ? structured.phrases : [];
+    if (phrases.length > 0) {
+      const box = el(doc, "div", "hy-extra-row");
+      box.appendChild(el(doc, "span", "hy-extra-label", "Phrases: "));
+      box.appendChild(el(doc, "span", "hy-extra-val", phrases.slice(0, 6).join(" · ")));
+      container.appendChild(box);
+    }
+    const etymology = Array.isArray(structured?.etymology) ? structured.etymology : [];
+    if (etymology.length > 0) {
+      const box = el(doc, "div", "hy-extra-row");
+      box.appendChild(el(doc, "span", "hy-extra-label", "Origin: "));
+      box.appendChild(el(doc, "span", "hy-extra-val", etymology[0]));
+      container.appendChild(box);
+    }
+
+    return container;
+  }
+
+  function renderHitCard(doc, hit, opts = {}) {
+    const startsCollapsed = Boolean(opts.collapsed);
+    const senseLimit = opts.senseLimit ?? 3;
+    const hasStructured = hit?.structured?.status === "structured" && (hit.structured.total_senses || 0) > 0;
+    let viewMode = hasStructured ? "structured" : "raw";
+
+    const card = el(doc, "article", `hy-hit-card${startsCollapsed ? " hy-collapsed" : ""}`);
+
+    const head = el(doc, "div", "hy-hit-head");
+    const headLeft = el(doc, "div", "hy-hit-head-left");
+    const chev = el(doc, "span", "hy-chev", startsCollapsed ? "▸" : "▾");
+    const hw = el(doc, "strong", "hy-headword", hit.headword || "");
+    headLeft.appendChild(chev);
+    headLeft.appendChild(hw);
+
+    const headRight = el(doc, "div", "hy-hit-head-right");
+    headRight.appendChild(el(doc, "span", "hy-source-pill", hit.source_name || "Dictionary"));
+    if (hasStructured) {
+      const rawBtn = el(doc, "button", "hy-btn hy-btn-ghost hy-btn-xs", "Raw");
+      rawBtn.type = "button";
+      rawBtn.title = "Toggle complete raw entry text";
+      rawBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        viewMode = viewMode === "structured" ? "raw" : "structured";
+        rawBtn.textContent = viewMode === "structured" ? "Raw" : "Structured";
+        renderBody();
+      });
+      headRight.appendChild(rawBtn);
+    }
+    head.appendChild(headLeft);
+    head.appendChild(headRight);
+
+    const body = el(doc, "div", `hy-hit-body${startsCollapsed ? " hy-hidden" : ""}`);
+
+    function renderBody() {
+      body.replaceChildren();
+      if (viewMode === "structured" && hasStructured) {
+        body.appendChild(renderStructuredContent(doc, hit.structured, senseLimit));
+      } else {
+        const pre = el(doc, "pre", "hy-raw-pre", hit.raw || "");
+        body.appendChild(pre);
+      }
+
+      const meta = [hit.source_name || "Dictionary"];
+      if (hit.match_kind === "inflection" && hit.matched_via) {
+        meta.push(`inflection → ${hit.matched_via}`);
+      } else if (hit.match_kind === "phrase_fallback" && hit.matched_via) {
+        meta.push(`phrase → ${hit.matched_via}`);
+      }
+      if (hit.redirect === "followed" && hit.redirected_from) {
+        meta.push(`from ${hit.redirected_from}`);
+      } else if (hit.redirect && hit.redirect !== "none") {
+        meta.push(`redirect: ${hit.redirect}`);
+      }
+      if (!hasStructured) {
+        meta.push("raw fallback");
+      }
+      body.appendChild(el(doc, "div", "hy-foot-meta", meta.join(" · ")));
+    }
+
+    renderBody();
+
+    head.addEventListener("click", () => {
+      const collapsed = card.classList.toggle("hy-collapsed");
+      body.classList.toggle("hy-hidden", collapsed);
+      chev.textContent = collapsed ? "▸" : "▾";
+    });
+
+    card.appendChild(head);
+    card.appendChild(body);
+    return card;
+  }
+
+  function renderAiBlock(doc, res) {
+    const box = el(doc, "section", "hy-ai-output");
+    const badgeRow = el(doc, "div", "hy-section-head");
+    badgeRow.appendChild(el(doc, "span", "hy-ai-badge", "AI Supplement · Not dictionary text"));
+
+    const sections = Array.isArray(res?.output?.sections) ? res.output.sections : [];
+    if (res?.status === "ok" && sections.length > 0) {
+      const copyBtn = el(doc, "button", "hy-btn hy-btn-ghost hy-btn-xs", "Copy");
+      copyBtn.type = "button";
+      copyBtn.addEventListener("click", async () => {
+        const plain = sections
+          .map((s) => {
+            const lines = [s.title ? `## ${s.title}` : "", s.summary || ""];
+            for (const it of s.items || []) lines.push(`- ${it}`);
+            if (s.notes) lines.push(s.notes);
+            return lines.filter(Boolean).join("\n");
+          })
+          .join("\n\n");
+        const ok = await copyToClipboard(plain);
+        copyBtn.textContent = ok ? "Copied ✓" : "Copy failed";
+        setTimeout(() => {
+          copyBtn.textContent = "Copy";
+        }, 1400);
+      });
+      badgeRow.appendChild(copyBtn);
+    }
+    box.appendChild(badgeRow);
+
+    if (res?.status === "ok" && sections.length > 0) {
+      for (const sec of sections) {
+        const secEl = el(doc, "div", "hy-ai-sec");
+        if (sec.title) secEl.appendChild(el(doc, "div", "hy-ai-sec-title", sec.title));
+        if (sec.summary) secEl.appendChild(el(doc, "div", "hy-ai-sec-summary", sec.summary));
+        if (Array.isArray(sec.items) && sec.items.length > 0) {
+          const ul = el(doc, "ul", "hy-ai-sec-list");
+          for (const item of sec.items) {
+            ul.appendChild(el(doc, "li", "", item));
+          }
+          secEl.appendChild(ul);
+        }
+        if (sec.notes) secEl.appendChild(el(doc, "div", "hy-ai-sec-notes", sec.notes));
+        box.appendChild(secEl);
+      }
+    } else {
+      box.appendChild(
+        el(
+          doc,
+          "div",
+          "hy-muted-msg",
+          res?.message || `AI supplement unavailable (${res?.status || "error"}).`
+        )
+      );
+    }
+
+    const metaParts = [res?.mode === "bridge" ? "desktop bridge" : "standalone"];
+    if (res?.profile_name) metaParts.push(res.profile_name);
+    if (res?.model) metaParts.push(res.model);
+    if (res?.cached) metaParts.push("cached");
+    box.appendChild(el(doc, "div", "hy-foot-meta", metaParts.join(" · ")));
+    return box;
+  }
+
+  root.__HY_SHARED__ = Object.freeze({
+    AI_TASKS,
+    getExt,
+    sendMessage,
+    normalizeSelectionText,
+    isPrimarilyChineseText,
+    isTranslatableParagraph,
+    isMacPlatform,
+    formatShortcut,
+    matchesShortcut,
+    shortcutFromKeyEvent,
+    isHostBlocked,
+    clampPopoverPosition,
+    copyToClipboard,
+    el,
+    renderTranslationBlock,
+    renderHitCard,
+    renderAiBlock,
+  });
+})(globalThis);

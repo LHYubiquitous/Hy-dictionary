@@ -7,12 +7,15 @@ use hy_core::{Dictionary, Hit, LookupError, MatchKind, RedirectStatus};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::http::{Response, StatusCode};
 use tauri::{Emitter, Manager};
 
 mod ai;
+#[cfg(desktop)]
+mod bridge;
 mod clipboard;
+mod doc_translate;
 mod history;
 mod http;
 mod mobile_bridge;
@@ -20,12 +23,18 @@ mod mobile_import;
 mod platform;
 mod secrets;
 mod translate;
+mod vision;
 use ai::{AiConfig, AiConfigView, AiProfile, AiSupplementResponse};
+use doc_translate::{
+    BlockTranslateResponse, DocBlock, DocBlockTranslation, LoadedDocument, LoadedPdfMeta,
+    PdfTextItem,
+};
 use history::HistoryStore;
 use translate::{
     OfflineModelStatus, OnlineTranslationProfile, TranslationResult, TranslationSettings,
     TranslationSettingsView,
 };
+use vision::PhotoTranslateResponse;
 
 struct Inner {
     catalog: Catalog,
@@ -41,10 +50,15 @@ struct Inner {
     tr_cache: HashMap<String, TranslationResult>,
     ai: AiConfig,
     ai_cache: HashMap<String, AiSupplementResponse>,
+    photo_cache: HashMap<String, PhotoTranslateResponse>,
+    active_pdf: Option<(String, Vec<u8>)>,
     history: HistoryStore,
 }
 
-struct AppState(Mutex<Inner>);
+struct AppState(Arc<Mutex<Inner>>);
+
+#[cfg(desktop)]
+struct BridgeState(Mutex<bridge::BridgeManager>);
 
 #[derive(Serialize)]
 struct HitDto {
@@ -636,6 +650,7 @@ fn save_ai_profile(
     }
     ai::save_config(&inner.ai_settings_path, &inner.ai)?;
     inner.ai_cache.clear();
+    inner.photo_cache.clear();
     Ok(ai::config_view(&inner.ai))
 }
 
@@ -670,6 +685,7 @@ fn delete_ai_profile(id: String, state: tauri::State<AppState>) -> Result<AiConf
     }
     ai::save_config(&inner.ai_settings_path, &inner.ai)?;
     inner.ai_cache.clear();
+    inner.photo_cache.clear();
     Ok(ai::config_view(&inner.ai))
 }
 
@@ -865,6 +881,8 @@ struct PlatformInfo {
     supports_argos_local: bool,
     supports_clipboard_watch: bool,
     secret_storage: &'static str,
+    has_native_ocr: bool,
+    native_ocr_label: &'static str,
 }
 
 #[tauri::command]
@@ -876,6 +894,8 @@ fn get_platform_info() -> PlatformInfo {
         supports_argos_local: !is_mobile,
         supports_clipboard_watch: !is_mobile,
         secret_storage: secrets::storage_label(),
+        has_native_ocr: vision::has_native_ocr(),
+        native_ocr_label: vision::native_ocr_label(),
     }
 }
 
@@ -948,10 +968,516 @@ fn clear_history(state: tauri::State<AppState>) -> Result<HistoryStore, String> 
     Ok(inner.history.clone())
 }
 
+#[cfg(desktop)]
+struct DesktopBridgeBackend {
+    inner: Arc<Mutex<Inner>>,
+    app: Option<tauri::AppHandle>,
+}
+
+#[cfg(desktop)]
+impl bridge::BridgeBackend for DesktopBridgeBackend {
+    fn source_count(&self) -> usize {
+        self.inner
+            .lock()
+            .map(|g| g.catalog.sources().len())
+            .unwrap_or(0)
+    }
+
+    fn search(&self, query: &str) -> serde_json::Value {
+        match self.inner.lock() {
+            Ok(inner) => {
+                let res = execute_search(&inner, query);
+                serde_json::to_value(res).unwrap_or_else(|_| serde_json::json!({ "hits": [], "hidden_hits": 0, "source_errors": ["serialization failed"] }))
+            }
+            Err(_) => serde_json::json!({ "hits": [], "hidden_hits": 0, "source_errors": ["state poisoned"] }),
+        }
+    }
+
+    fn translate(&self, query: &str, force_sentence: bool) -> serde_json::Value {
+        let is_sent = if force_sentence {
+            true
+        } else {
+            sentence::is_sentence_query(query)
+        };
+        if !is_sent {
+            return serde_json::to_value(SentenceAnalysis {
+                is_sentence: false,
+                tokens: Vec::new(),
+                translation: None,
+            })
+            .unwrap_or_default();
+        }
+        let snapshot = {
+            let Ok(inner) = self.inner.lock() else {
+                return serde_json::json!({ "error": "state poisoned" });
+            };
+            let tokens = sentence::tokenize_sentence(query, |_| false);
+            let cached = inner.tr_cache.get(query.trim()).cloned();
+            let pid = if inner.translation.online_ai_profile_id.trim().is_empty() {
+                inner.ai.active_profile_id.as_str()
+            } else {
+                inner.translation.online_ai_profile_id.trim()
+            };
+            let ai_profile = inner
+                .ai
+                .profiles
+                .iter()
+                .find(|p| p.id == pid)
+                .or_else(|| inner.ai.profiles.first())
+                .cloned();
+            (
+                tokens,
+                inner.translation.clone(),
+                inner.app_data_dir.clone(),
+                ai_profile,
+                cached,
+            )
+        };
+        let (tokens, translation_settings, app_data_dir, ai_profile, cached) = snapshot;
+        let translation = if let Some(hit) = cached {
+            hit
+        } else {
+            let res = translate::translate_sentence_with_ai(
+                query,
+                &translation_settings,
+                &app_data_dir,
+                ai_profile.as_ref(),
+            );
+            if res.status == "translated" {
+                if let Ok(mut inner) = self.inner.lock() {
+                    inner.tr_cache.insert(query.trim().to_owned(), res.clone());
+                }
+            }
+            res
+        };
+        serde_json::to_value(SentenceAnalysis {
+            is_sentence: true,
+            tokens,
+            translation: Some(translation),
+        })
+        .unwrap_or_default()
+    }
+
+    fn ai_supplement(
+        &self,
+        tasks: Vec<String>,
+        query: String,
+        context: Option<String>,
+        profile_id: Option<String>,
+    ) -> Result<serde_json::Value, String> {
+        let (profile, cache_key, cached) = {
+            let inner = self
+                .inner
+                .lock()
+                .map_err(|_| "state poisoned".to_owned())?;
+            let pid = profile_id
+                .as_deref()
+                .unwrap_or(&inner.ai.active_profile_id);
+            let profile = inner
+                .ai
+                .profiles
+                .iter()
+                .find(|p| p.id == pid)
+                .or_else(|| inner.ai.profiles.first())
+                .cloned()
+                .ok_or_else(|| "No AI profile configured".to_owned())?;
+            let mut sorted_tasks = tasks.clone();
+            sorted_tasks.sort();
+            let key = format!(
+                "{}|{}|{}|{}|{}",
+                profile.id,
+                profile.model,
+                sorted_tasks.join(","),
+                query.trim(),
+                context.as_deref().unwrap_or("").trim()
+            );
+            let cached = inner.ai_cache.get(&key).cloned();
+            (profile, key, cached)
+        };
+        if let Some(mut hit) = cached {
+            hit.cached = true;
+            return serde_json::to_value(hit).map_err(|e| e.to_string());
+        }
+        let res = ai::run_supplement(&tasks, &query, context.as_deref(), &profile);
+        if res.status == "ok" {
+            if let Ok(mut inner) = self.inner.lock() {
+                inner.ai_cache.insert(cache_key, res.clone());
+            }
+        }
+        serde_json::to_value(res).map_err(|e| e.to_string())
+    }
+
+    fn open_in_desktop(&self, query: &str) -> Result<(), String> {
+        if let Some(app) = &self.app {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+            app.emit("bridge-open-query", query.to_owned())
+                .map_err(|e| format!("failed to emit open event: {e}"))?;
+        }
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn get_bridge_settings(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(desktop)]
+    {
+        let state = app.state::<BridgeState>();
+        let mgr = state
+            .0
+            .lock()
+            .map_err(|_| "bridge state poisoned".to_owned())?;
+        serde_json::to_value(mgr.status()).map_err(|e| e.to_string())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        Ok(serde_json::json!({
+            "enabled": false,
+            "port": 18423,
+            "token": "",
+            "running": false,
+            "bind_url": "",
+            "error": "Desktop only"
+        }))
+    }
+}
+
+#[tauri::command]
+fn set_bridge_settings(
+    enabled: bool,
+    port: u16,
+    app: tauri::AppHandle,
+) -> Result<serde_json::Value, String> {
+    #[cfg(desktop)]
+    {
+        let state = app.state::<BridgeState>();
+        let mut mgr = state
+            .0
+            .lock()
+            .map_err(|_| "bridge state poisoned".to_owned())?;
+        let status = mgr.update(enabled, port)?;
+        serde_json::to_value(status).map_err(|e| e.to_string())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (enabled, port, app);
+        Err("Browser extension bridge is desktop-only.".to_owned())
+    }
+}
+
+#[tauri::command]
+fn regenerate_bridge_token(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(desktop)]
+    {
+        let state = app.state::<BridgeState>();
+        let mut mgr = state
+            .0
+            .lock()
+            .map_err(|_| "bridge state poisoned".to_owned())?;
+        let status = mgr.regenerate_token()?;
+        serde_json::to_value(status).map_err(|e| e.to_string())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        Err("Browser extension bridge is desktop-only.".to_owned())
+    }
+}
+
 #[tauri::command]
 fn search(query: String, state: tauri::State<AppState>) -> Result<SearchResponse, String> {
     let inner = lock(&state)?;
     Ok(execute_search(&inner, &query))
+}
+
+fn active_translation_ai_profile(inner: &Inner) -> Option<AiProfile> {
+    let pid = if inner.translation.online_ai_profile_id.trim().is_empty() {
+        inner.ai.active_profile_id.as_str()
+    } else {
+        inner.translation.online_ai_profile_id.trim()
+    };
+    inner
+        .ai
+        .profiles
+        .iter()
+        .find(|p| p.id == pid)
+        .or_else(|| inner.ai.profiles.first())
+        .cloned()
+}
+
+/// Phase A manual-only Photo translation (`PD-01`, D-03).
+/// Supports `engine = "apple-vision"` (macOS native offline OCR + translation engine)
+/// and `engine = "vlm"` (OpenAI-compatible Vision AI profile).
+#[tauri::command]
+async fn translate_photo(
+    image_data_url: String,
+    target_lang: Option<String>,
+    profile_id: Option<String>,
+    engine: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<PhotoTranslateResponse, String> {
+    let lang = target_lang.unwrap_or_else(|| "auto".to_owned());
+    let chosen_engine = engine.unwrap_or_else(|| {
+        if vision::has_native_ocr() {
+            "apple-vision".to_owned()
+        } else {
+            "vlm".to_owned()
+        }
+    });
+
+    if chosen_engine == "apple-vision" || chosen_engine == "native-ocr" {
+        let (tr_settings, app_data_dir, tr_ai_profile, key, cached) = {
+            let inner = lock(&state)?;
+            let ai_p = active_translation_ai_profile(&inner);
+            let sig = doc_translate::engine_signature(&inner.translation, ai_p.as_ref());
+            let key = vision::cache_key("apple-vision", &sig, &lang, &image_data_url);
+            let cached = inner.photo_cache.get(&key).cloned();
+            (
+                inner.translation.clone(),
+                inner.app_data_dir.clone(),
+                ai_p,
+                key,
+                cached,
+            )
+        };
+        if let Some(mut hit) = cached {
+            hit.cached = true;
+            return Ok(hit);
+        }
+        let res = tauri::async_runtime::spawn_blocking(move || {
+            vision::run_native_ocr_translate(
+                &image_data_url,
+                &tr_settings,
+                &app_data_dir,
+                tr_ai_profile.as_ref(),
+            )
+        })
+        .await
+        .map_err(|e| format!("Apple Vision OCR task failed: {e}"))?;
+        if res.status == "ok" {
+            if let Ok(mut inner) = lock(&state) {
+                if inner.photo_cache.len() >= 24 {
+                    inner.photo_cache.clear();
+                }
+                inner.photo_cache.insert(key, res.clone());
+            }
+        }
+        return Ok(res);
+    }
+
+    let (profile, key, cached) = {
+        let inner = lock(&state)?;
+        let pid = profile_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&inner.ai.active_profile_id);
+        let profile = inner
+            .ai
+            .profiles
+            .iter()
+            .find(|p| p.id == pid)
+            .or_else(|| inner.ai.profiles.first())
+            .cloned()
+            .ok_or_else(|| "No AI profile configured".to_owned())?;
+        let sig = format!("{}|{}", profile.id, profile.model.trim());
+        let key = vision::cache_key("vlm", &sig, &lang, &image_data_url);
+        let cached = inner.photo_cache.get(&key).cloned();
+        (profile, key, cached)
+    };
+    if let Some(mut hit) = cached {
+        hit.cached = true;
+        return Ok(hit);
+    }
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        vision::run_photo_translate(&image_data_url, &lang, &profile)
+    })
+    .await
+    .map_err(|e| format!("Photo translation task failed: {e}"))?;
+    if res.status == "ok" {
+        if let Ok(mut inner) = lock(&state) {
+            if inner.photo_cache.len() >= 24 {
+                inner.photo_cache.clear();
+            }
+            inner.photo_cache.insert(key, res.clone());
+        }
+    }
+    Ok(res)
+}
+
+/// Loads and parses a local Markdown / TXT / HTML file into layout-preserving blocks (`PD-02`).
+#[tauri::command]
+async fn load_text_document(
+    path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<LoadedDocument, String> {
+    let (app_data_dir, engine_sig) = {
+        let inner = lock(&state)?;
+        let ai_profile = active_translation_ai_profile(&inner);
+        let sig = doc_translate::engine_signature(&inner.translation, ai_profile.as_ref());
+        (inner.app_data_dir.clone(), sig)
+    };
+    let file_path = PathBuf::from(path);
+    tauri::async_runtime::spawn_blocking(move || {
+        doc_translate::load_document_from_path(&file_path, &app_data_dir, &engine_sig)
+    })
+    .await
+    .map_err(|e| format!("Load document task failed: {e}"))?
+}
+
+/// Parses document text provided directly by WebView drag-drop / mobile `<input type="file">`.
+#[tauri::command]
+async fn parse_text_document(
+    title: String,
+    content: String,
+    format: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<LoadedDocument, String> {
+    let (app_data_dir, engine_sig) = {
+        let inner = lock(&state)?;
+        let ai_profile = active_translation_ai_profile(&inner);
+        let sig = doc_translate::engine_signature(&inner.translation, ai_profile.as_ref());
+        (inner.app_data_dir.clone(), sig)
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let fmt = if matches!(format.as_str(), "markdown" | "txt" | "html") {
+            format.as_str()
+        } else {
+            doc_translate::detect_format(&title)?
+        };
+        doc_translate::parse_document_content(&title, &content, fmt, &app_data_dir, &engine_sig, None)
+    })
+    .await
+    .map_err(|e| format!("Parse document task failed: {e}"))?
+}
+
+/// Translates a single document block sentence-by-sentence with persistent per-document caching.
+#[tauri::command]
+async fn translate_document_block(
+    doc_hash: String,
+    block: DocBlock,
+    bypass_cache: Option<bool>,
+    state: tauri::State<'_, AppState>,
+) -> Result<BlockTranslateResponse, String> {
+    let (settings, app_data_dir, ai_profile) = {
+        let inner = lock(&state)?;
+        (
+            inner.translation.clone(),
+            inner.app_data_dir.clone(),
+            active_translation_ai_profile(&inner),
+        )
+    };
+    let bypass = bypass_cache.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        doc_translate::translate_doc_block(
+            &doc_hash,
+            &block,
+            &settings,
+            &app_data_dir,
+            ai_profile.as_ref(),
+            bypass,
+        )
+    })
+    .await
+    .map_err(|e| format!("Translate block task failed: {e}"))
+}
+
+#[tauri::command]
+fn clear_document_cache(doc_hash: String, state: tauri::State<AppState>) -> Result<(), String> {
+    let inner = lock(&state)?;
+    doc_translate::clear_doc_cache(&inner.app_data_dir, &doc_hash)
+}
+
+/// Phase B: loads a local text-based PDF into memory and serves it via `hyres://localhost/pdf/<hash>`
+/// (or `http://hyres.localhost/pdf/<hash>` on Windows/Android) with hydrated disk translation cache.
+#[tauri::command]
+async fn load_pdf_document(
+    path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<LoadedPdfMeta, String> {
+    let (app_data_dir, engine_sig) = {
+        let inner = lock(&state)?;
+        let ai_profile = active_translation_ai_profile(&inner);
+        let sig = doc_translate::engine_signature(&inner.translation, ai_profile.as_ref());
+        (inner.app_data_dir.clone(), sig)
+    };
+    let file_path = PathBuf::from(path);
+    let (meta, bytes) = tauri::async_runtime::spawn_blocking(move || {
+        doc_translate::load_pdf_from_path(&file_path, &app_data_dir, &engine_sig)
+    })
+    .await
+    .map_err(|e| format!("Load PDF task failed: {e}"))??;
+
+    let mut inner = lock(&state)?;
+    inner.active_pdf = Some((meta.doc_hash.clone(), bytes));
+    Ok(meta)
+}
+
+/// Returns the active PDF's raw bytes over Tauri 2 binary IPC (`ArrayBuffer`, zero base64/JSON bloat),
+/// avoiding custom-URI-scheme limitations inside WKWebView Web Workers.
+#[tauri::command]
+fn get_active_pdf_bytes(
+    doc_hash: String,
+    state: tauri::State<AppState>,
+) -> Result<tauri::ipc::Response, String> {
+    let inner = lock(&state)?;
+    if let Some((hash, bytes)) = &inner.active_pdf {
+        if hash == &doc_hash {
+            return Ok(tauri::ipc::Response::new(bytes.clone()));
+        }
+    }
+    Err("PDF bytes not loaded.".to_owned())
+}
+
+/// Hydrates cached translations for a PDF opened directly in WebView (drag-drop / mobile picker).
+#[tauri::command]
+fn hydrate_pdf_cache(
+    doc_hash: String,
+    state: tauri::State<AppState>,
+) -> Result<HashMap<String, DocBlockTranslation>, String> {
+    let inner = lock(&state)?;
+    let ai_profile = active_translation_ai_profile(&inner);
+    let sig = doc_translate::engine_signature(&inner.translation, ai_profile.as_ref());
+    Ok(doc_translate::hydrate_cache_for_engine(
+        &inner.app_data_dir,
+        &doc_hash,
+        &sig,
+    ))
+}
+
+/// Reconstructs clean reading-order structural blocks (1-col / 2-col, hyphen repair, heading detection)
+/// from raw positioned `PDF.js` text items for a single page.
+#[tauri::command]
+fn reconstruct_pdf_page(
+    items: Vec<PdfTextItem>,
+    page_width: f32,
+    page_height: f32,
+    page_num: usize,
+) -> Vec<DocBlock> {
+    doc_translate::reconstruct_pdf_page_blocks(items, page_width, page_height, page_num)
+}
+
+#[tauri::command]
+fn export_document_bilingual(
+    title: String,
+    format: String,
+    blocks: Vec<DocBlock>,
+    translations: HashMap<String, DocBlockTranslation>,
+    save_path: Option<String>,
+) -> Result<String, String> {
+    let content = match format.to_ascii_lowercase().as_str() {
+        "html" | "htm" => doc_translate::export_bilingual_html(&title, &blocks, &translations),
+        "md" | "markdown" => doc_translate::export_bilingual_markdown(&blocks, &translations),
+        other => return Err(format!("Unsupported export format: {other}")),
+    };
+    if let Some(p) = save_path.filter(|s| !s.trim().is_empty()) {
+        doc_translate::write_export_file(std::path::Path::new(&p), &content)?;
+        return Ok(p);
+    }
+    Ok(content)
 }
 
 fn load_translation_settings(path: &std::path::Path) -> TranslationSettings {
@@ -999,6 +1525,8 @@ fn build_state(app_data_dir: PathBuf) -> AppState {
         tr_cache: HashMap::new(),
         ai,
         ai_cache: HashMap::new(),
+        photo_cache: HashMap::new(),
+        active_pdf: None,
         history,
     };
     if let Some(e) = load_error {
@@ -1013,7 +1541,7 @@ fn build_state(app_data_dir: PathBuf) -> AppState {
             }
         }
     }
-    AppState(Mutex::new(inner))
+    AppState(Arc::new(Mutex::new(inner)))
 }
 
 fn serve_resource(state: &AppState, path: &str) -> Response<Vec<u8>> {
@@ -1029,6 +1557,21 @@ fn serve_resource(state: &AppState, path: &str) -> Response<Vec<u8>> {
     let Some((id_str, key)) = trimmed.split_once('/') else {
         return reply(StatusCode::BAD_REQUEST, "text/plain", b"bad resource path".to_vec());
     };
+    if id_str == "pdf" {
+        let Ok(guard) = state.0.lock() else {
+            return reply(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "text/plain",
+                b"state poisoned".to_vec(),
+            );
+        };
+        if let Some((hash, bytes)) = &guard.active_pdf {
+            if hash == key {
+                return reply(StatusCode::OK, "application/pdf", bytes.clone());
+            }
+        }
+        return reply(StatusCode::NOT_FOUND, "text/plain", b"pdf not loaded".to_vec());
+    }
     let Ok(source_id) = id_str.parse::<u32>() else {
         return reply(StatusCode::BAD_REQUEST, "text/plain", b"bad source id".to_vec());
     };
@@ -1057,7 +1600,17 @@ pub fn run() {
         })
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
-            app.manage(build_state(dir));
+            let app_state = build_state(dir.clone());
+            #[cfg(desktop)]
+            {
+                let backend = Arc::new(DesktopBridgeBackend {
+                    inner: Arc::clone(&app_state.0),
+                    app: Some(app.handle().clone()),
+                });
+                let bridge_mgr = bridge::BridgeManager::init(dir.join("bridge.json"), backend);
+                app.manage(BridgeState(Mutex::new(bridge_mgr)));
+            }
+            app.manage(app_state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1104,6 +1657,19 @@ pub fn run() {
             remove_history_item,
             clear_history,
             analyze_sentence,
+            get_bridge_settings,
+            set_bridge_settings,
+            regenerate_bridge_token,
+            translate_photo,
+            load_text_document,
+            parse_text_document,
+            translate_document_block,
+            clear_document_cache,
+            load_pdf_document,
+            get_active_pdf_bytes,
+            hydrate_pdf_cache,
+            reconstruct_pdf_page,
+            export_document_bilingual,
             search
         ])
         .build(tauri::generate_context!())
@@ -1171,10 +1737,80 @@ mod tests {
             tr_cache: HashMap::new(),
             ai: AiConfig::default(),
             ai_cache: HashMap::new(),
+            photo_cache: HashMap::new(),
+            active_pdf: None,
             history: HistoryStore::default(),
         };
         let res = execute_search(&inner, "run");
         assert!(res.hits.is_empty());
         assert_eq!(res.source_errors, vec!["broken: corrupt".to_owned()]);
+    }
+
+    #[cfg(desktop)]
+    #[test]
+    fn desktop_bridge_backend_executes_real_search_and_translate() {
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+
+        let dir = std::env::temp_dir().join(format!("hy-desktop-bridge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = build_state(dir.clone());
+        let backend = Arc::new(DesktopBridgeBackend {
+            inner: Arc::clone(&state.0),
+            app: None,
+        });
+        let token = bridge::generate_token().expect("token");
+        let mut srv =
+            bridge::BridgeServer::start(0, token.clone(), backend).expect("start bridge");
+        let port = srv.port();
+
+        let post = |path: &str, body: &str| -> (u16, serde_json::Value) {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let req = format!(
+                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: chrome-extension://integrationtest\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            s.write_all(req.as_bytes()).unwrap();
+            let mut raw = Vec::new();
+            s.read_to_end(&mut raw).unwrap();
+            let text = String::from_utf8(raw).unwrap();
+            let (head, b) = text.split_once("\r\n\r\n").unwrap();
+            let code: u16 = head
+                .lines()
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse()
+                .unwrap();
+            (code, serde_json::from_str(b).unwrap())
+        };
+
+        let (code, search_res) = post("/v1/search", r#"{"query":"run"}"#);
+        assert_eq!(code, 200);
+        assert!(search_res["hits"].is_array());
+        assert_eq!(search_res["hidden_hits"], 0);
+
+        // Online translation is disabled by default (D-003); offline-first must not fail with 500.
+        let (code, tr_res) = post(
+            "/v1/translate",
+            r#"{"query":"She decided to back out of the deal.","force_sentence":true}"#,
+        );
+        assert_eq!(code, 200);
+        assert_eq!(tr_res["is_sentence"], true);
+        assert!(tr_res["translation"]["provenance"] == "translation");
+
+        // Manual AI with default unconfigured profile must safely return not_configured without hitting network.
+        let (code, ai_res) = post(
+            "/v1/ai",
+            r#"{"tasks":["term"],"query":"run","context":null,"profile_id":null}"#,
+        );
+        assert_eq!(code, 200);
+        assert_eq!(ai_res["status"], "not_configured");
+        assert_eq!(ai_res["provenance"], "ai-supplement");
+
+        srv.stop();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

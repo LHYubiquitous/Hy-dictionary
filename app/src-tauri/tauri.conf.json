@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Hy-dictionary",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "identifier": "dev.hy.dictionary",
   "build": {
     "frontendDist": "../ui",
@@ -21,7 +21,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline' hyres: http://hyres.localhost; img-src 'self' hyres: http://hyres.localhost data:; media-src 'self' hyres: http://hyres.localhost; font-src 'self' hyres: http://hyres.localhost data:; frame-src 'self' data: blob:; object-src 'none'"
+      "csp": "default-src 'self'; connect-src 'self' hyres: http://hyres.localhost; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' hyres: http://hyres.localhost; img-src 'self' hyres: http://hyres.localhost data: blob:; media-src 'self' hyres: http://hyres.localhost; font-src 'self' hyres: http://hyres.localhost data:; frame-src 'self' data: blob:; object-src 'none'"
     }
   },
   "bundle": {

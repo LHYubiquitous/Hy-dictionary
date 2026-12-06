@@ -192,7 +192,7 @@ pub fn read_api_key(profile_id: &str) -> Option<String> {
     crate::secrets::read_secret(KEYCHAIN_SERVICE, &acct)
 }
 
-fn is_local_endpoint(url: &str) -> bool {
+pub(crate) fn is_local_endpoint(url: &str) -> bool {
     crate::http::is_local_or_lan_endpoint(url)
 }
 

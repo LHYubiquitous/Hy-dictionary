@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Hy-dictionary Options</title>
+  <link rel="stylesheet" href="../ui.css">
+</head>
+<body class="page-options">
+  <div class="options-wrap">
+    <header class="options-header">
+      <div class="options-brand">
+        <img src="../../assets/icon-128.png" alt="Hy-dictionary">
+        <div>
+          <h1>Hy-dictionary Extension</h1>
+        </div>
+      </div>
+    </header>
+
+    <!-- Section 1: Desktop Bridge -->
+    <section class="card-group">
+      <div class="card-group-head">
+        <h2>Desktop Bridge 桌面桥接</h2>
+        <button id="test-bridge" type="button" class="hy-btn hy-btn-primary hy-btn-sm">Test Connection 测试连接</button>
+      </div>
+
+      <div class="form-row">
+        <div class="form-label">
+          <div class="form-label-title">Enable desktop bridge 启用桌面桥接</div>
+        </div>
+        <input id="bridge-enabled" type="checkbox">
+      </div>
+
+      <div class="form-row">
+        <div class="form-label">
+          <div class="form-label-title">Bridge URL 桥接地址</div>
+        </div>
+        <input id="bridge-url" type="url" class="form-control input-wide mono" placeholder="http://127.0.0.1:18423">
+      </div>
+
+      <div class="form-row">
+        <div class="form-label">
+          <div class="form-label-title">Pairing token 配对密钥</div>
+          <div class="hint">Desktop → Settings → Browser Extension</div>
+        </div>
+        <div class="input-inline">
+          <input id="bridge-token" type="password" class="form-control input-wide mono" autocomplete="off" placeholder="64-char hex token">
+          <button id="bridge-token-toggle" type="button" class="hy-btn hy-btn-sm">Show</button>
+        </div>
+      </div>
+
+      <div id="bridge-test-status" class="notice-box hy-hidden" role="status"></div>
+    </section>
+
+    <!-- Section 2: Standalone Mode (Multi-provider + Opt-in Multi-model AI + Default Service) -->
+    <section class="card-group">
+      <div class="card-group-head">
+        <h2>Standalone 独立模式</h2>
+      </div>
+
+      <div class="form-row">
+        <div class="form-label">
+          <div class="form-label-title">Default service 默认服务</div>
+        </div>
+        <select id="standalone-default-service" class="form-control input-wide" aria-label="Default standalone service"></select>
+      </div>
+
+      <div class="form-row">
+        <div class="form-label">
+          <div class="form-label-title">Online translation 在线翻译</div>
+        </div>
+        <input id="standalone-online" type="checkbox">
+      </div>
+
+      <div class="sub-section-head">
+        <span class="form-label-title">Translation Providers 翻译服务（可排序）</span>
+      </div>
+      <div id="providers-list" class="list-stack"></div>
+
+      <div class="sub-section-head">
+        <div class="form-label">
+          <div class="form-label-title">Standalone AI 独立 AI 模型</div>
+        </div>
+        <input id="standalone-ai-enabled" type="checkbox">
+      </div>
+
+      <div id="ai-models-section" class="list-stack hy-hidden">
+        <div class="form-row">
+          <select id="ai-preset" class="form-control" aria-label="AI preset">
+            <option value="gemini">Gemini (Google AI)</option>
+            <option value="openai">OpenAI</option>
+            <option value="deepseek">DeepSeek</option>
+            <option value="ollama">Ollama (Local)</option>
+            <option value="custom">Custom</option>
+          </select>
+          <button id="add-ai-model" type="button" class="hy-btn hy-btn-primary hy-btn-sm">+ Add Model 添加模型</button>
+        </div>
+        <div id="ai-models-list" class="list-stack"></div>
+      </div>
+    </section>
+
+    <!-- Section 3: Selection Triggers, Editable Shortcuts & Excluded Sites -->
+    <section class="card-group">
+      <div class="card-group-head">
+        <h2>Selection &amp; Shortcuts 划词与快捷键</h2>
+      </div>
+
+      <div class="form-row-col">
+        <div class="form-label-title">Trigger modes 触发方式（可多选）</div>
+        <div class="trigger-grid">
+          <label class="trigger-option">
+            <div class="trigger-option-head">
+              <input id="trigger-icon" type="checkbox">
+              <span>Icon 图标点击</span>
+            </div>
+          </label>
+          <label class="trigger-option">
+            <div class="trigger-option-head">
+              <input id="trigger-shortcut" type="checkbox">
+              <span>Shortcut 快捷键</span>
+            </div>
+          </label>
+          <label class="trigger-option">
+            <div class="trigger-option-head">
+              <input id="trigger-instant" type="checkbox">
+              <span>Instant 即时弹窗</span>
+            </div>
+          </label>
+        </div>
+      </div>
+
+      <div class="sub-section-head">
+        <span class="form-label-title">Keyboard Shortcuts 快捷键（点击录制）</span>
+        <button id="reset-shortcuts" type="button" class="hy-btn hy-btn-xs">Reset Shortcuts</button>
+      </div>
+
+      <div class="form-row">
+        <div class="form-label-title">Lookup selection 划词查词</div>
+        <button id="sc-lookup" type="button" class="hy-btn shortcut-btn"></button>
+      </div>
+
+      <div class="form-row">
+        <div class="form-label-title">Translate full page 整页双语</div>
+        <button id="sc-page" type="button" class="hy-btn shortcut-btn"></button>
+      </div>
+
+      <div class="form-row">
+        <div class="form-label-title">Translate sentence / paragraph 单句/单段翻译</div>
+        <button id="sc-selection" type="button" class="hy-btn shortcut-btn"></button>
+      </div>
+
+      <div class="form-row">
+        <div class="form-label-title">Single-paragraph display 单段译文方式</div>
+        <select id="selection-tr-display" class="form-control input-wide" aria-label="Single paragraph translation display">
+          <option value="inline">Inline 段下双语</option>
+          <option value="popover">Popover 悬浮弹窗</option>
+        </select>
+      </div>
+
+      <div class="form-row">
+        <div class="form-label-title">Popup dictionaries 划词弹窗显示词典数</div>
+        <select id="popover-max-hits" class="form-control input-wide" aria-label="Max dictionary hits in selection popover">
+          <option value="1">1 — First only 仅第一本</option>
+          <option value="2">2</option>
+          <option value="3">3</option>
+          <option value="5">5</option>
+          <option value="0">All 全部</option>
+        </select>
+      </div>
+
+      <div class="form-row-col">
+        <label class="form-label-title" for="blocked-sites">Excluded sites 排除站点</label>
+        <textarea id="blocked-sites" class="form-control" spellcheck="false" placeholder="example.com&#10;*.internal.corp"></textarea>
+      </div>
+    </section>
+
+    <!-- Section 4: Page Translation -->
+    <section class="card-group">
+      <div class="card-group-head">
+        <h2>Page Translation 整页双语</h2>
+      </div>
+
+      <div class="form-row">
+        <div class="form-label-title">Floating ball 悬浮球 (Aa)</div>
+        <select id="immersive-fab-state" class="form-control input-wide" aria-label="Floating ball state">
+          <option value="visible">Visible 显示</option>
+          <option value="minimized">Minimized 收起至侧边</option>
+          <option value="hidden">Hidden 隐藏</option>
+        </select>
+      </div>
+
+      <div class="form-row">
+        <div class="form-label-title">Display style 显示方式</div>
+        <select id="immersive-display" class="form-control input-wide" aria-label="Immersive display style">
+          <option value="bilingual">Bilingual 双语对照</option>
+          <option value="translated">Translation Only 仅译文</option>
+        </select>
+      </div>
+
+      <div class="form-row">
+        <div class="form-label-title">Target language 目标语言</div>
+        <select id="immersive-target" class="form-control input-wide" aria-label="Immersive target language">
+          <option value="auto">Auto 自动 (EN ↔ ZH)</option>
+          <option value="zh">Chinese 中文</option>
+          <option value="en">English 英文</option>
+        </select>
+      </div>
+    </section>
+
+    <footer class="options-footer">
+      <span id="save-status" class="hint" role="status"></span>
+      <div class="options-footer-actions">
+        <button id="reset-btn" type="button" class="hy-btn">Reset 重置</button>
+      </div>
+    </footer>
+  </div>
+
+  <script src="../shared.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>
