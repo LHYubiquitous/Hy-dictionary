@@ -183,10 +183,14 @@ let clipBusy = false;
 let lastClipText = null;
 let clipEnabled = localStorage.getItem('hy_clipboard_watch') === '1';
 
+const clipboardHintEl = document.getElementById('clipboard-hint');
 function syncClipboardBtn() {
   clipboardToggleBtn.classList.toggle('active', clipEnabled);
   clipboardToggleBtn.setAttribute('aria-pressed', clipEnabled ? 'true' : 'false');
-  clipboardToggleBtn.title = clipEnabled ? 'Clipboard Watch: ON' : 'Clipboard Watch: OFF';
+  clipboardToggleBtn.title = clipEnabled ? '剪贴板读取：已开启（复制文本自动查询）' : '剪贴板读取：已关闭（点击开启复制即查）';
+  if (clipboardHintEl) {
+    clipboardHintEl.textContent = clipEnabled ? '监听中 · 开' : '复制即查 · 关';
+  }
 }
 
 async function pollClipboardOnce() {

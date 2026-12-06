@@ -73,7 +73,13 @@ header {
   display: flex; align-items: flex-start; gap: 8px; width: 100%;
 }
 .header-actions-row {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; width: 100%;
+}
+.header-actions-group {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+}
+.header-actions-right {
+  margin-left: auto;
 }
 .quick-action-btn {
   height: auto;
