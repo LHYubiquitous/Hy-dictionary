@@ -35,6 +35,7 @@
   const scPageBtn = document.getElementById("sc-page");
   const scSelectionBtn = document.getElementById("sc-selection");
   const selectionTrDisplay = document.getElementById("selection-tr-display");
+  const popoverMaxHits = document.getElementById("popover-max-hits");
   const blockedSites = document.getElementById("blocked-sites");
 
   const immersiveFabState = document.getElementById("immersive-fab-state");
@@ -79,6 +80,7 @@
     immersiveDisplayMode: "bilingual",
     immersiveTargetLang: "auto",
     selectionTranslateDisplay: "inline",
+    popoverMaxHits: 1,
   };
 
   let providersState = structuredClone(DEFAULT_FORM.standaloneProviders);
@@ -357,6 +359,7 @@
     renderShortcuts();
 
     selectionTrDisplay.value = s.selectionTranslateDisplay || "inline";
+    popoverMaxHits.value = String(s.popoverMaxHits ?? 1);
     blockedSites.value = Array.isArray(s.blockedSites) ? s.blockedSites.join("\n") : "";
     immersiveFabState.value = s.immersiveFabState || "visible";
     immersiveDisplay.value = s.immersiveDisplayMode || "bilingual";
@@ -385,6 +388,7 @@
       },
       shortcuts: structuredClone(shortcutsState),
       selectionTranslateDisplay: selectionTrDisplay.value || "inline",
+      popoverMaxHits: Number(popoverMaxHits.value ?? 1),
       blockedSites: sites,
       immersiveFabState: fabState,
       immersiveFabEnabled: fabState !== "hidden",

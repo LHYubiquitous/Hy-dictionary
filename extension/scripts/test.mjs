@@ -921,5 +921,8 @@ test("OS-aware shortcuts, multi-select triggers, provider priority order, and HY
   assert.equal(updated.ok, true);
   assert.equal(updated.config.immersiveFabState, "minimized");
   assert.equal(updated.config.immersiveDisplayMode, "translated");
+  assert.equal(updated.config.popoverMaxHits, 1);
+  assert.equal(normalizeSettings({ popoverMaxHits: 0 }).popoverMaxHits, 0);
+  assert.equal(normalizeSettings({ popoverMaxHits: 3 }).popoverMaxHits, 3);
   assert.equal("bridgeToken" in updated.config, false);
 });

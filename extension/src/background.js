@@ -55,6 +55,7 @@ export function pickPublicConfig(settings) {
     immersiveDisplayMode: s.immersiveDisplayMode,
     immersiveTargetLang: s.immersiveTargetLang,
     selectionTranslateDisplay: s.selectionTranslateDisplay,
+    popoverMaxHits: s.popoverMaxHits,
   };
 }
 

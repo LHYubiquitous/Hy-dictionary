@@ -57,6 +57,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   immersiveDisplayMode: "bilingual", // "bilingual" | "translated"
   immersiveTargetLang: "auto", // "auto" | "zh" | "en"
   selectionTranslateDisplay: "inline", // "inline" | "popover"
+  popoverMaxHits: 1, // 1 = first dict only (no collapsed cards); 0 = all dicts
 });
 
 function normalizeShortcut(raw, fallback) {
@@ -235,6 +236,10 @@ export function normalizeSettings(raw = {}) {
     selectionTranslateDisplay: ["inline", "popover"].includes(src.selectionTranslateDisplay)
       ? src.selectionTranslateDisplay
       : "inline",
+    popoverMaxHits:
+      src.popoverMaxHits === undefined || src.popoverMaxHits === null
+        ? 1
+        : Math.max(0, Math.min(20, Math.trunc(Number(src.popoverMaxHits) || 0))),
   };
 }
 

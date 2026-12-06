@@ -672,6 +672,41 @@
   border-bottom: 1px solid var(--hy-border);
 }
 
+.hy-fab-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 5px 6px;
+  border-radius: 8px;
+  background: var(--hy-surface);
+  border: 1px solid var(--hy-border);
+}
+
+.hy-fab-sc-item {
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.hy-fab-sc-label {
+  color: var(--hy-text-muted);
+}
+
+.hy-fab-kbd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 650;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--hy-bg);
+  border: 1px solid var(--hy-border);
+  color: var(--hy-text);
+}
+
 .hy-fab-row {
   display: flex;
   flex-direction: column;
