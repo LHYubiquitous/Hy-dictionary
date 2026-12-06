@@ -9,19 +9,41 @@
 <body>
 <nav id="tab-bar" class="tab-bar" aria-label="Open tabs"></nav>
 <header>
-  <select id="query-mode" aria-label="Query mode">
-    <option value="auto">Auto</option>
-    <option value="word">Word</option>
-    <option value="sentence">Sentence</option>
-  </select>
-  <textarea id="q" rows="1" autofocus autocomplete="off" spellcheck="false" placeholder="Search a word, phrase, or sentence…"></textarea>
-  <button id="go" type="button" class="btn-primary">Enter</button>
-  <button id="clear" type="button">Clear</button>
-  <button id="photo-open" type="button" class="icon-btn" aria-label="Photo Translate" aria-pressed="false" title="Photo Translate">📷</button>
-  <button id="doc-open" type="button" class="icon-btn" aria-label="Document Translate" aria-pressed="false" title="Document Translate (.md / .txt / .html)">📄</button>
-  <button id="history-toggle" type="button" class="icon-btn" aria-label="Search History" title="Search History">🕒</button>
-  <button id="clipboard-toggle" type="button" class="icon-btn" aria-label="Clipboard Watch" aria-pressed="false" title="Clipboard Watch: OFF">📋</button>
-  <button id="settings-open" type="button" class="icon-btn" aria-label="Settings" title="Settings">⚙</button>
+  <div class="header-search-row">
+    <select id="query-mode" aria-label="Query mode">
+      <option value="auto">Auto</option>
+      <option value="word">Word</option>
+      <option value="sentence">Sentence</option>
+    </select>
+    <textarea id="q" rows="1" autofocus autocomplete="off" spellcheck="false" placeholder="Search a word, phrase, or sentence…"></textarea>
+    <button id="go" type="button" class="btn-primary">Enter</button>
+    <button id="clear" type="button">Clear</button>
+    <button id="clipboard-toggle" type="button" class="icon-btn" aria-label="Clipboard Watch" aria-pressed="false" title="Clipboard Watch: OFF">📋</button>
+    <button id="settings-open" type="button" class="icon-btn" aria-label="Settings" title="Settings">⚙</button>
+  </div>
+  <div class="header-actions-row" aria-label="Quick tools">
+    <button id="photo-open" type="button" class="quick-action-btn" aria-label="Photo Translate" aria-pressed="false" title="照片导入翻译：粘贴截图、选图或拍照识别">
+      <span class="quick-icon" aria-hidden="true">📷</span>
+      <span class="quick-copy">
+        <span class="quick-label">照片导入</span>
+        <span class="quick-hint">粘贴截图 / 选图翻译</span>
+      </span>
+    </button>
+    <button id="doc-open" type="button" class="quick-action-btn" aria-label="Document Translate" aria-pressed="false" title="文档导入翻译：导入 .md / .txt / .html 句句对译">
+      <span class="quick-icon" aria-hidden="true">📄</span>
+      <span class="quick-copy">
+        <span class="quick-label">文档导入</span>
+        <span class="quick-hint">MD / TXT / HTML 对译</span>
+      </span>
+    </button>
+    <button id="history-toggle" type="button" class="quick-action-btn" aria-label="Search History" title="查看历史：最近查词记录与筛选">
+      <span class="quick-icon" aria-hidden="true">🕒</span>
+      <span class="quick-copy">
+        <span class="quick-label">查看历史</span>
+        <span class="quick-hint">最近查词记录</span>
+      </span>
+    </button>
+  </div>
 </header>
 
 <div id="history-popover" class="history-popover hidden" role="dialog" aria-label="Search history">
@@ -297,6 +319,17 @@
               <label class="mod-toggle"><input type="checkbox" data-mod="examples" checked> <span>Examples 例句</span></label>
               <label class="mod-toggle"><input type="checkbox" data-mod="etymology" checked> <span>Etymology 词源</span></label>
               <label class="mod-toggle"><input type="checkbox" data-mod="phrases" checked> <span>Phrases 短语</span></label>
+            </div>
+          </div>
+
+          <div class="settings-group">
+            <div class="settings-group-title">Quick Actions</div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div>Show text labels &amp; hints 显示快捷入口文字引导</div>
+                <div class="settings-hint">Display labels and short tips next to Photo, Document, and History buttons. Turn off for compact icon-only buttons.</div>
+              </div>
+              <input id="show-quick-hints" type="checkbox" checked>
             </div>
           </div>
 

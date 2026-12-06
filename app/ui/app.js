@@ -388,6 +388,13 @@ historyToggleBtn.addEventListener('click', (ev) => {
   const willOpen = historyPopover.classList.contains('hidden');
   historyPopover.classList.toggle('hidden', !willOpen);
   if (willOpen) {
+    const rect = historyToggleBtn.getBoundingClientRect();
+    const popW = Math.min(360, window.innerWidth - 32);
+    const left = Math.min(window.innerWidth - popW - 16, Math.max(16, rect.left));
+    const top = Math.min(window.innerHeight - 180, Math.max(60, rect.bottom + 8));
+    historyPopover.style.left = `${left}px`;
+    historyPopover.style.right = 'auto';
+    historyPopover.style.top = `${top}px`;
     renderHistory();
     historyFilter.focus();
   }
@@ -445,11 +452,39 @@ document.querySelectorAll('#view-mode-picker .view-card').forEach((card) => {
     defaultView = card.dataset.view;
     localStorage.setItem('hy_default_view', defaultView);
     syncViewModePicker();
+
+// Quick Action labels & hints toggle (default ON for discoverability; manually toggleable in Settings → Display)
+const showQuickHintsInput = document.getElementById('show-quick-hints');
+let showQuickHints = localStorage.getItem('hy_show_quick_hints') !== '0';
+function syncQuickHints() {
+  document.body.classList.toggle('hide-quick-hints', !showQuickHints);
+  showQuickHintsInput.checked = showQuickHints;
+}
+showQuickHintsInput.addEventListener('change', () => {
+  showQuickHints = showQuickHintsInput.checked;
+  localStorage.setItem('hy_show_quick_hints', showQuickHints ? '1' : '0');
+  syncQuickHints();
+});
+syncQuickHints();
     const t = activeTab();
     if (t.searchRes) renderSearchHits(t.lookupQuery, t.searchRes);
   });
 });
 syncViewModePicker();
+
+// Quick Action labels & hints toggle (default ON for discoverability; manually toggleable in Settings → Display)
+const showQuickHintsInput = document.getElementById('show-quick-hints');
+let showQuickHints = localStorage.getItem('hy_show_quick_hints') !== '0';
+function syncQuickHints() {
+  document.body.classList.toggle('hide-quick-hints', !showQuickHints);
+  showQuickHintsInput.checked = showQuickHints;
+}
+showQuickHintsInput.addEventListener('change', () => {
+  showQuickHints = showQuickHintsInput.checked;
+  localStorage.setItem('hy_show_quick_hints', showQuickHints ? '1' : '0');
+  syncQuickHints();
+});
+syncQuickHints();
 
 function resetAiResult(tab = activeTab()) {
   if (!tab.ai) tab.ai = { state: 'idle', reqId: 0, streamId: '', streamText: '', res: null, error: null };

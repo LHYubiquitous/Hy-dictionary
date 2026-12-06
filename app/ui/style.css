@@ -63,11 +63,65 @@ body { margin: 0; background: var(--bg); color: CanvasText; -webkit-font-smoothi
 .tab-add:hover { background: var(--surface-hover); color: CanvasText; }
 
 header {
-  display: flex; align-items: flex-start; gap: 8px;
-  padding: 10px 20px; position: sticky; top: 35px;
+  display: flex; flex-direction: column; gap: 7px;
+  padding: 10px 20px 9px; position: sticky; top: 35px;
   background: color-mix(in srgb, var(--bg) 95%, transparent);
   backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border); z-index: 10;
+}
+.header-search-row {
+  display: flex; align-items: flex-start; gap: 8px; width: 100%;
+}
+.header-actions-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; width: 100%;
+}
+.quick-action-btn {
+  height: auto;
+  padding: 5px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: CanvasText;
+  line-height: 1.25;
+}
+.quick-action-btn:hover { background: var(--surface-hover); }
+.quick-action-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.quick-icon {
+  font-size: 16px;
+  line-height: 1;
+  flex: none;
+}
+.quick-copy {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.quick-label {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.quick-hint {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.quick-action-btn.active .quick-hint {
+  color: color-mix(in srgb, var(--accent) 82%, CanvasText);
+}
+body.hide-quick-hints .quick-copy {
+  display: none;
+}
+body.hide-quick-hints .quick-action-btn {
+  width: 34px;
+  height: 30px;
+  padding: 0;
+  justify-content: center;
 }
 #q {
   flex: 1; font: inherit; font-size: 15.5px; line-height: 1.4;
@@ -565,7 +619,7 @@ button:hover, select:hover { background: var(--surface-hover); }
 
 /* Search History Popover */
 .history-popover {
-  position: fixed; top: 96px; right: 16px; z-index: 45;
+  position: fixed; top: 124px; left: 20px; z-index: 45;
   width: min(360px, calc(100vw - 32px)); max-height: 70vh;
   display: flex; flex-direction: column; gap: 8px;
   background: var(--bg); border: 1px solid var(--border);
@@ -879,6 +933,7 @@ button:hover, select:hover { background: var(--surface-hover); }
   .photo-grid { grid-template-columns: 1fr; }
   .doc-bilingual { padding: 14px 12px 28px; }
   .doc-block-btn { opacity: 0.85; position: static; margin-bottom: 4px; }
+  .quick-hint { display: none; }
 }
 
 .hidden { display: none !important; }
