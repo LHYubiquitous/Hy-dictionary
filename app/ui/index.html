@@ -131,7 +131,7 @@
         <input id="photo-camera-input" type="file" accept="image/*" capture="environment" class="hidden">
         <div id="photo-empty" class="photo-empty">
           <div class="photo-empty-icon">📷</div>
-          <div class="photo-empty-title">Paste (⌘/Ctrl+V), drop, or choose a photo</div>
+          <div id="photo-empty-title" class="photo-empty-title">Paste (⌘/Ctrl+V), drop, or choose a photo</div>
           <div class="ws-inline-actions">
             <button id="photo-pick-btn" type="button" class="btn-primary">Choose Photo 选择图片</button>
             <button id="photo-camera-btn" type="button">Take Photo 拍照</button>
@@ -216,7 +216,7 @@
 
   <div id="doc-dropzone" class="doc-empty">
     <div class="photo-empty-icon">📄</div>
-    <div class="photo-empty-title">Drop or choose a PDF, Markdown, TXT, or HTML file</div>
+    <div id="doc-empty-title" class="photo-empty-title">Drop or choose a PDF, Markdown, TXT, or HTML file</div>
     <button id="doc-empty-import-btn" type="button" class="btn-primary">Choose File</button>
   </div>
 
@@ -417,7 +417,7 @@
             </div>
           </div>
 
-          <div class="settings-group">
+          <div id="quick-actions-settings-group" class="settings-group">
             <div class="settings-group-title">Quick Actions</div>
             <div class="setting-row">
               <div class="setting-label">
@@ -529,7 +529,7 @@
           <div class="panel-toolbar">
             <div class="toolbar-info">
               <div class="settings-group-title">AI Providers</div>
-              <div class="settings-hint">Click a card to expand; drag to reorder.</div>
+              <div id="ai-profiles-hint" class="settings-hint">Click a card to expand; drag to reorder.</div>
             </div>
             <div class="ai-add-bar">
               <select id="ai-preset-select" aria-label="Provider preset">

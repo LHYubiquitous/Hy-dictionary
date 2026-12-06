@@ -26,6 +26,8 @@
   const photoFileInput = document.getElementById('photo-file-input');
   const photoCameraInput = document.getElementById('photo-camera-input');
   const photoEmpty = document.getElementById('photo-empty');
+  const photoEmptyTitle = document.getElementById('photo-empty-title');
+  const docEmptyTitle = document.getElementById('doc-empty-title');
   const photoPickBtn = document.getElementById('photo-pick-btn');
   const photoCameraBtn = document.getElementById('photo-camera-btn');
   const photoStage = document.getElementById('photo-stage');
@@ -96,6 +98,7 @@
   let photoRes = null;
   let photoDisplayMode = localStorage.getItem('hy_photo_mode') || 'bilingual';
   let photoBusy = false;
+  let isMobilePlatform = false;
   let hasNativeOcr = false;
   let showPhotoOverlay = true;
 
@@ -109,7 +112,12 @@
   }
 
   function syncPlatformInfo(info) {
+    isMobilePlatform = Boolean(info && info.is_mobile);
     hasNativeOcr = Boolean(info && info.has_native_ocr);
+    if (isMobilePlatform) {
+      if (photoEmptyTitle) photoEmptyTitle.textContent = 'Choose or take a photo';
+      if (docEmptyTitle) docEmptyTitle.textContent = 'Choose a PDF, Markdown, TXT, or HTML file';
+    }
     if (info && info.native_ocr_label) {
       nativeOcrLabel = info.native_ocr_label;
     }
@@ -785,6 +793,12 @@
   }
 
   async function triggerImportDocument() {
+    // On iOS/Android, Tauri dialog.open returns sandboxed content:// / security-scoped URIs
+    // that std::fs::read cannot open directly. Use native WebView <input type="file"> instead.
+    if (isMobilePlatform || document.body.classList.contains('is-mobile')) {
+      docFileInput.click();
+      return;
+    }
     try {
       if (window.__TAURI__?.dialog?.open) {
         const path = await window.__TAURI__.dialog.open({
@@ -808,7 +822,7 @@
         return;
       }
     } catch (_) {
-      // Fall back to standard file input on mobile/webview without desktop path dialog
+      // Fall back to standard file input
     }
     docFileInput.click();
   }
@@ -929,29 +943,32 @@
     const baseName = String(title || 'document').replace(/\.[^.]+$/, '') || 'document';
     const defaultName = `${baseName}.bilingual.${ext}`;
 
-    try {
-      if (window.__TAURI__?.dialog?.save) {
-        const savePath = await window.__TAURI__.dialog.save({
-          defaultPath: defaultName,
-          filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
-        });
-        if (!savePath) return;
-        await invoke('export_document_bilingual', {
-          title,
-          format: ext,
-          blocks,
-          translations,
-          savePath,
-        });
-        docProgressText.textContent = `Exported ${defaultName} ✓`;
-        setTimeout(() => {
-          if (window.__hyPdfReader?.isActive?.()) window.__hyPdfReader.updateProgress();
-          else updateDocProgress();
-        }, 2000);
-        return;
+    const mobile = isMobilePlatform || document.body.classList.contains('is-mobile');
+    if (!mobile) {
+      try {
+        if (window.__TAURI__?.dialog?.save) {
+          const savePath = await window.__TAURI__.dialog.save({
+            defaultPath: defaultName,
+            filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+          });
+          if (!savePath) return;
+          await invoke('export_document_bilingual', {
+            title,
+            format: ext,
+            blocks,
+            translations,
+            savePath,
+          });
+          docProgressText.textContent = `Exported ${defaultName} ✓`;
+          setTimeout(() => {
+            if (window.__hyPdfReader?.isActive?.()) window.__hyPdfReader.updateProgress();
+            else updateDocProgress();
+          }, 2000);
+          return;
+        }
+      } catch (_) {
+        // Fallback below
       }
-    } catch (_) {
-      // Fallback to Blob download (Mobile / Web)
     }
 
     try {
@@ -962,7 +979,29 @@
         translations,
         savePath: null,
       });
-      const blob = new Blob([content], { type: ext === 'html' ? 'text/html;charset=utf-8' : 'text/markdown;charset=utf-8' });
+      const mime = ext === 'html' ? 'text/html;charset=utf-8' : 'text/markdown;charset=utf-8';
+      // On mobile (iOS/Android), prefer native Share Sheet (Save to Files / AirDrop / Apps)
+      if (mobile && typeof navigator.share === 'function' && typeof File === 'function') {
+        try {
+          const file = new File([content], defaultName, { type: mime });
+          if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+            await navigator.share({ files: [file], title: defaultName });
+            return;
+          }
+        } catch (shareErr) {
+          if (shareErr?.name === 'AbortError') return;
+        }
+      }
+      if (mobile) {
+        const ok = await copyText(content);
+        docProgressText.textContent = ok ? `Copied ${ext.toUpperCase()} to clipboard ✓` : 'Export unavailable on this device.';
+        setTimeout(() => {
+          if (window.__hyPdfReader?.isActive?.()) window.__hyPdfReader.updateProgress();
+          else updateDocProgress();
+        }, 2200);
+        return;
+      }
+      const blob = new Blob([content], { type: mime });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;

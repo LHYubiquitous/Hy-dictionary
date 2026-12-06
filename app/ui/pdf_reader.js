@@ -271,7 +271,8 @@
       pdfZoomLabel.textContent = `${Math.round(pdfScale * 100)}%`;
 
       const viewport = page.getViewport({ scale: pdfScale });
-      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+      const isMobile = document.body.classList.contains('is-mobile');
+      const dpr = Math.min(window.devicePixelRatio || 1, isMobile ? 1.75 : 2.5);
       pdfCanvas.width = Math.floor(viewport.width * dpr);
       pdfCanvas.height = Math.floor(viewport.height * dpr);
       pdfCanvas.style.width = `${viewport.width}px`;

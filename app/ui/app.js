@@ -30,6 +30,7 @@ const trActiveSelect = document.getElementById('tr-active-profile');
 const trProfilesList = document.getElementById('tr-profiles-list');
 const trPresetSelect = document.getElementById('tr-preset-select');
 const trProfilesHint = document.getElementById('tr-profiles-hint');
+const aiProfilesHint = document.getElementById('ai-profiles-hint');
 
 let platformInfo = {
   os: 'unknown',
@@ -2944,7 +2945,10 @@ function applyPlatformInfo(info) {
     sourcesHint.textContent = 'Imported files are copied into app storage. Use ↑ / ↓ to reorder.';
   }
   if (trProfilesHint && platformInfo.is_mobile) {
-    trProfilesHint.textContent = 'Tap a card to expand; use ↑ / ↓ to reorder.';
+    trProfilesHint.textContent = 'Tap to expand · ↑ / ↓ to reorder.';
+  }
+  if (aiProfilesHint && platformInfo.is_mobile) {
+    aiProfilesHint.textContent = 'Tap to expand · ↑ / ↓ to reorder.';
   }
   if (platformInfo.is_mobile) {
     if (document.activeElement === q) q.blur();
