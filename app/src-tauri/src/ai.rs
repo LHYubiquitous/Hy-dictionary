@@ -187,7 +187,7 @@ pub fn read_api_key(profile_id: &str) -> Option<String> {
     crate::secrets::read_secret(KEYCHAIN_SERVICE, &acct)
 }
 
-fn is_local_endpoint(url: &str) -> bool {
+pub(crate) fn is_local_endpoint(url: &str) -> bool {
     let low = url.trim().to_ascii_lowercase();
     low.starts_with("http://127.0.0.1")
         || low.starts_with("http://localhost")

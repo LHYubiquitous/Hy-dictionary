@@ -145,6 +145,7 @@ function renderTabs() {
 
 function openInNewTab(query) {
   hidePopover();
+  window.__hyPhotoDoc?.showDictionary?.();
   const id = nextTabId++;
   tabs.push(createTab(id, query.slice(0, 22), query));
   activeTabId = id;
@@ -690,7 +691,7 @@ async function showSelectionPreview(text, rect) {
 
 document.addEventListener('mouseup', (ev) => {
   if (popover.contains(ev.target) || settingsModal.contains(ev.target)) return;
-  const inSelectable = ev.target.closest?.('.sentence-tokens, .structured-body');
+  const inSelectable = ev.target.closest?.('.sentence-tokens, .structured-body, .photo-bilingual, .doc-bilingual');
   if (!inSelectable) {
     hidePopover();
     return;
@@ -1341,6 +1342,7 @@ async function runLookup(query, keepSentence = false, autoTranslateFallback = fa
 }
 
 async function runSearch() {
+  window.__hyPhotoDoc?.showDictionary?.();
   if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
   hidePopover();
   const query = q.value.trim();
@@ -1516,6 +1518,7 @@ document.getElementById('tr-save').addEventListener('click', async () => {
     trEndpoint.value = saved.online_endpoint;
     trAiProfileSelect.value = saved.online_ai_profile_id || '';
     syncTrRows();
+    window.__hyPhotoDoc?.onTranslationSettingsChanged?.();
     trMsg.textContent = 'Saved ✓';
     setTimeout(() => { trMsg.textContent = ''; }, 1800);
   } catch (e) { trMsg.textContent = `Error: ${e}`; }
@@ -1572,6 +1575,7 @@ function syncActiveProfileDropdown() {
   }
   aiActiveSelect.value = aiConfig.active_profile_id;
   if (prevTrAi) trAiProfileSelect.value = prevTrAi;
+  window.__hyPhotoDoc?.syncAiProfiles?.(aiConfig);
 }
 
 function renderAiProfileCards(expandAndFocusId = null) {
@@ -2044,5 +2048,14 @@ invoke('get_translation_settings').then((s) => {
   trAiProfileSelect.value = s.online_ai_profile_id || '';
   syncTrRows();
 }).catch(() => {});
+window.__hyUi = {
+  invoke,
+  copyText,
+  appendClickableText,
+  showSelectionPreview,
+  hidePopover,
+  openSettings,
+  getAiConfig: () => aiConfig,
+};
 renderTabs();
 q.focus();

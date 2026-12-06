@@ -15,13 +15,17 @@ mod ai;
 #[cfg(desktop)]
 mod bridge;
 mod clipboard;
+mod doc_translate;
 mod history;
 mod platform;
 mod secrets;
 mod translate;
+mod vision;
 use ai::{AiConfig, AiConfigView, AiProfile, AiSupplementResponse};
+use doc_translate::{BlockTranslateResponse, DocBlock, DocBlockTranslation, LoadedDocument};
 use history::HistoryStore;
 use translate::{OfflineModelStatus, TranslationResult, TranslationSettings};
+use vision::PhotoTranslateResponse;
 
 struct Inner {
     catalog: Catalog,
@@ -37,6 +41,7 @@ struct Inner {
     tr_cache: HashMap<String, TranslationResult>,
     ai: AiConfig,
     ai_cache: HashMap<String, AiSupplementResponse>,
+    photo_cache: HashMap<String, PhotoTranslateResponse>,
     history: HistoryStore,
 }
 
@@ -435,6 +440,7 @@ fn save_ai_profile(
     }
     ai::save_config(&inner.ai_settings_path, &inner.ai)?;
     inner.ai_cache.clear();
+    inner.photo_cache.clear();
     Ok(ai::config_view(&inner.ai))
 }
 
@@ -469,6 +475,7 @@ fn delete_ai_profile(id: String, state: tauri::State<AppState>) -> Result<AiConf
     }
     ai::save_config(&inner.ai_settings_path, &inner.ai)?;
     inner.ai_cache.clear();
+    inner.photo_cache.clear();
     Ok(ai::config_view(&inner.ai))
 }
 
@@ -959,6 +966,171 @@ fn search(query: String, state: tauri::State<AppState>) -> Result<SearchResponse
     Ok(execute_search(&inner, &query))
 }
 
+fn active_translation_ai_profile(inner: &Inner) -> Option<AiProfile> {
+    let pid = if inner.translation.online_ai_profile_id.trim().is_empty() {
+        inner.ai.active_profile_id.as_str()
+    } else {
+        inner.translation.online_ai_profile_id.trim()
+    };
+    inner
+        .ai
+        .profiles
+        .iter()
+        .find(|p| p.id == pid)
+        .or_else(|| inner.ai.profiles.first())
+        .cloned()
+}
+
+/// Phase A manual-only Vision AI photo translation (`PD-01`, D-03).
+#[tauri::command]
+async fn translate_photo(
+    image_data_url: String,
+    target_lang: Option<String>,
+    profile_id: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<PhotoTranslateResponse, String> {
+    let lang = target_lang.unwrap_or_else(|| "auto".to_owned());
+    let (profile, key, cached) = {
+        let inner = lock(&state)?;
+        let pid = profile_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&inner.ai.active_profile_id);
+        let profile = inner
+            .ai
+            .profiles
+            .iter()
+            .find(|p| p.id == pid)
+            .or_else(|| inner.ai.profiles.first())
+            .cloned()
+            .ok_or_else(|| "No AI profile configured".to_owned())?;
+        let key = vision::cache_key(&profile, &lang, &image_data_url);
+        let cached = inner.photo_cache.get(&key).cloned();
+        (profile, key, cached)
+    };
+    if let Some(mut hit) = cached {
+        hit.cached = true;
+        return Ok(hit);
+    }
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        vision::run_photo_translate(&image_data_url, &lang, &profile)
+    })
+    .await
+    .map_err(|e| format!("Photo translation task failed: {e}"))?;
+    if res.status == "ok" {
+        if let Ok(mut inner) = lock(&state) {
+            if inner.photo_cache.len() >= 24 {
+                inner.photo_cache.clear();
+            }
+            inner.photo_cache.insert(key, res.clone());
+        }
+    }
+    Ok(res)
+}
+
+/// Loads and parses a local Markdown / TXT / HTML file into layout-preserving blocks (`PD-02`).
+#[tauri::command]
+async fn load_text_document(
+    path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<LoadedDocument, String> {
+    let (app_data_dir, engine_sig) = {
+        let inner = lock(&state)?;
+        let ai_profile = active_translation_ai_profile(&inner);
+        let sig = doc_translate::engine_signature(&inner.translation, ai_profile.as_ref());
+        (inner.app_data_dir.clone(), sig)
+    };
+    let file_path = PathBuf::from(path);
+    tauri::async_runtime::spawn_blocking(move || {
+        doc_translate::load_document_from_path(&file_path, &app_data_dir, &engine_sig)
+    })
+    .await
+    .map_err(|e| format!("Load document task failed: {e}"))?
+}
+
+/// Parses document text provided directly by WebView drag-drop / mobile `<input type="file">`.
+#[tauri::command]
+async fn parse_text_document(
+    title: String,
+    content: String,
+    format: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<LoadedDocument, String> {
+    let (app_data_dir, engine_sig) = {
+        let inner = lock(&state)?;
+        let ai_profile = active_translation_ai_profile(&inner);
+        let sig = doc_translate::engine_signature(&inner.translation, ai_profile.as_ref());
+        (inner.app_data_dir.clone(), sig)
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let fmt = if matches!(format.as_str(), "markdown" | "txt" | "html") {
+            format.as_str()
+        } else {
+            doc_translate::detect_format(&title)?
+        };
+        doc_translate::parse_document_content(&title, &content, fmt, &app_data_dir, &engine_sig, None)
+    })
+    .await
+    .map_err(|e| format!("Parse document task failed: {e}"))?
+}
+
+/// Translates a single document block sentence-by-sentence with persistent per-document caching.
+#[tauri::command]
+async fn translate_document_block(
+    doc_hash: String,
+    block: DocBlock,
+    bypass_cache: Option<bool>,
+    state: tauri::State<'_, AppState>,
+) -> Result<BlockTranslateResponse, String> {
+    let (settings, app_data_dir, ai_profile) = {
+        let inner = lock(&state)?;
+        (
+            inner.translation.clone(),
+            inner.app_data_dir.clone(),
+            active_translation_ai_profile(&inner),
+        )
+    };
+    let bypass = bypass_cache.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        doc_translate::translate_doc_block(
+            &doc_hash,
+            &block,
+            &settings,
+            &app_data_dir,
+            ai_profile.as_ref(),
+            bypass,
+        )
+    })
+    .await
+    .map_err(|e| format!("Translate block task failed: {e}"))
+}
+
+#[tauri::command]
+fn clear_document_cache(doc_hash: String, state: tauri::State<AppState>) -> Result<(), String> {
+    let inner = lock(&state)?;
+    doc_translate::clear_doc_cache(&inner.app_data_dir, &doc_hash)
+}
+
+#[tauri::command]
+fn export_document_bilingual(
+    title: String,
+    format: String,
+    blocks: Vec<DocBlock>,
+    translations: HashMap<String, DocBlockTranslation>,
+    save_path: Option<String>,
+) -> Result<String, String> {
+    let content = match format.to_ascii_lowercase().as_str() {
+        "html" | "htm" => doc_translate::export_bilingual_html(&title, &blocks, &translations),
+        "md" | "markdown" => doc_translate::export_bilingual_markdown(&blocks, &translations),
+        other => return Err(format!("Unsupported export format: {other}")),
+    };
+    if let Some(p) = save_path.filter(|s| !s.trim().is_empty()) {
+        doc_translate::write_export_file(std::path::Path::new(&p), &content)?;
+        return Ok(p);
+    }
+    Ok(content)
+}
+
 fn load_translation_settings(path: &std::path::Path) -> TranslationSettings {
     std::fs::read_to_string(path)
         .ok()
@@ -1002,6 +1174,7 @@ fn build_state(app_data_dir: PathBuf) -> AppState {
         tr_cache: HashMap::new(),
         ai,
         ai_cache: HashMap::new(),
+        photo_cache: HashMap::new(),
         history,
     };
     if let Some(e) = load_error {
@@ -1108,6 +1281,12 @@ pub fn run() {
             get_bridge_settings,
             set_bridge_settings,
             regenerate_bridge_token,
+            translate_photo,
+            load_text_document,
+            parse_text_document,
+            translate_document_block,
+            clear_document_cache,
+            export_document_bilingual,
             search
         ])
         .run(tauri::generate_context!())
@@ -1162,6 +1341,7 @@ mod tests {
             tr_cache: HashMap::new(),
             ai: AiConfig::default(),
             ai_cache: HashMap::new(),
+            photo_cache: HashMap::new(),
             history: HistoryStore::default(),
         };
         let res = execute_search(&inner, "run");

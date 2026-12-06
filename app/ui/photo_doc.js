@@ -1,0 +1,829 @@
+// Phase A: Photo Translate (VLM) & Document Import Translate (.md / .txt / .html)
+// Strictly manual-only triggers (D-03 / D-003). Zero innerHTML anywhere.
+
+(function initPhotoDocWorkspaces() {
+  const ui = window.__hyUi;
+  if (!ui) return;
+
+  const { invoke, copyText, appendClickableText, hidePopover, openSettings } = ui;
+
+  // Workspace containers & navigation buttons
+  const dictView = document.getElementById('dict-view');
+  const photoView = document.getElementById('photo-view');
+  const docView = document.getElementById('doc-view');
+  const photoOpenBtn = document.getElementById('photo-open');
+  const docOpenBtn = document.getElementById('doc-open');
+  const photoBackBtn = document.getElementById('photo-back');
+  const docBackBtn = document.getElementById('doc-back');
+
+  // Photo Translate DOM
+  const photoProfileSel = document.getElementById('photo-profile');
+  const photoLangSel = document.getElementById('photo-lang');
+  const photoRunBtn = document.getElementById('photo-run');
+  const photoDropzone = document.getElementById('photo-dropzone');
+  const photoFileInput = document.getElementById('photo-file-input');
+  const photoEmpty = document.getElementById('photo-empty');
+  const photoPickBtn = document.getElementById('photo-pick-btn');
+  const photoPreview = document.getElementById('photo-preview');
+  const photoMetaBar = document.getElementById('photo-meta-bar');
+  const photoMetaText = document.getElementById('photo-meta-text');
+  const photoReplaceBtn = document.getElementById('photo-replace-btn');
+  const photoClearBtn = document.getElementById('photo-clear-btn');
+  const photoModeToggle = document.getElementById('photo-mode-toggle');
+  const photoCopySrcBtn = document.getElementById('photo-copy-src');
+  const photoCopyBiBtn = document.getElementById('photo-copy-bi');
+  const photoStatus = document.getElementById('photo-status');
+  const photoOutput = document.getElementById('photo-output');
+  const photoFoot = document.getElementById('photo-foot');
+
+  // Document Translate DOM
+  const docFileInput = document.getElementById('doc-file-input');
+  const docImportBtn = document.getElementById('doc-import-btn');
+  const docEmptyImportBtn = document.getElementById('doc-empty-import-btn');
+  const docModeToggle = document.getElementById('doc-mode-toggle');
+  const docTranslateAllBtn = document.getElementById('doc-translate-all');
+  const docStopBtn = document.getElementById('doc-stop');
+  const docMetaBar = document.getElementById('doc-meta-bar');
+  const docTitleEl = document.getElementById('doc-title');
+  const docFormatPill = document.getElementById('doc-format-pill');
+  const docProgressText = document.getElementById('doc-progress-text');
+  const docClearCacheBtn = document.getElementById('doc-clear-cache');
+  const docExportMdBtn = document.getElementById('doc-export-md');
+  const docExportHtmlBtn = document.getElementById('doc-export-html');
+  const docProgressWrap = document.getElementById('doc-progress-wrap');
+  const docProgressFill = document.getElementById('doc-progress-fill');
+  const docErrorBar = document.getElementById('doc-error-bar');
+  const docErrorText = document.getElementById('doc-error-text');
+  const docOpenTrSettingsBtn = document.getElementById('doc-open-tr-settings');
+  const docDropzone = document.getElementById('doc-dropzone');
+  const docReader = document.getElementById('doc-reader');
+
+  let activeWorkspace = 'dict'; // 'dict' | 'photo' | 'doc'
+
+  function setWorkspace(name) {
+    activeWorkspace = name;
+    hidePopover();
+    dictView.classList.toggle('hidden', name !== 'dict');
+    photoView.classList.toggle('hidden', name !== 'photo');
+    docView.classList.toggle('hidden', name !== 'doc');
+
+    photoOpenBtn.classList.toggle('active', name === 'photo');
+    photoOpenBtn.setAttribute('aria-pressed', name === 'photo' ? 'true' : 'false');
+    docOpenBtn.classList.toggle('active', name === 'doc');
+    docOpenBtn.setAttribute('aria-pressed', name === 'doc' ? 'true' : 'false');
+  }
+
+  photoOpenBtn.addEventListener('click', () => {
+    setWorkspace(activeWorkspace === 'photo' ? 'dict' : 'photo');
+  });
+  docOpenBtn.addEventListener('click', () => {
+    setWorkspace(activeWorkspace === 'doc' ? 'dict' : 'doc');
+  });
+  photoBackBtn.addEventListener('click', () => setWorkspace('dict'));
+  docBackBtn.addEventListener('click', () => setWorkspace('dict'));
+
+  // =========================================================================
+  // 1. PHOTO TRANSLATE (VLM)
+  // =========================================================================
+  let photoDataUrl = '';
+  let photoRes = null;
+  let photoDisplayMode = localStorage.getItem('hy_photo_mode') || 'bilingual';
+  let photoBusy = false;
+
+  function syncAiProfiles(cfg) {
+    const config = cfg || ui.getAiConfig();
+    if (!config || !Array.isArray(config.profiles)) return;
+    const prev = photoProfileSel.value;
+    photoProfileSel.replaceChildren();
+    for (const p of config.profiles) {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = p.model ? `${p.name} · ${p.model}` : p.name;
+      photoProfileSel.append(opt);
+    }
+    if (prev && config.profiles.some((p) => p.id === prev)) {
+      photoProfileSel.value = prev;
+    } else if (config.active_profile_id) {
+      photoProfileSel.value = config.active_profile_id;
+    }
+  }
+
+  function syncPhotoModeButtons() {
+    photoModeToggle.querySelectorAll('.tr-seg-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.photoMode === photoDisplayMode);
+    });
+  }
+
+  photoModeToggle.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('.tr-seg-btn');
+    if (!btn) return;
+    photoDisplayMode = btn.dataset.photoMode || 'bilingual';
+    localStorage.setItem('hy_photo_mode', photoDisplayMode);
+    syncPhotoModeButtons();
+    renderPhotoResult();
+  });
+  syncPhotoModeButtons();
+
+  function formatBytes(n) {
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function compressImageFile(file) {
+    return new Promise((resolve, reject) => {
+      if (!file || !file.type.startsWith('image/')) {
+        reject(new Error('Please select a JPEG, PNG, or WebP image.'));
+        return;
+      }
+      if (file.type === 'image/svg+xml') {
+        reject(new Error('SVG images are not supported for photo translation.'));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Failed to read image file.'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('Invalid or corrupted image file.'));
+        img.onload = () => {
+          const MAX_DIM = 1600;
+          let w = img.naturalWidth || img.width;
+          let h = img.naturalHeight || img.height;
+          if (!w || !h) {
+            reject(new Error('Image has zero dimensions.'));
+            return;
+          }
+          if (w > MAX_DIM || h > MAX_DIM) {
+            const scale = MAX_DIM / Math.max(w, h);
+            w = Math.max(1, Math.round(w * scale));
+            h = Math.max(1, Math.round(h * scale));
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          let dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+          if (dataUrl.length > 2.5 * 1024 * 1024) {
+            dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+          }
+          const approxBytes = Math.round((dataUrl.length - 'data:image/jpeg;base64,'.length) * 0.75);
+          resolve({ dataUrl, width: w, height: h, bytes: approxBytes });
+        };
+        img.src = String(reader.result || '');
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function loadPhotoFile(file) {
+    try {
+      photoStatus.textContent = 'Preparing image locally…';
+      const prepared = await compressImageFile(file);
+      photoDataUrl = prepared.dataUrl;
+      photoRes = null;
+      photoPreview.src = photoDataUrl;
+      photoPreview.classList.remove('hidden');
+      photoEmpty.classList.add('hidden');
+      photoMetaBar.classList.remove('hidden');
+      photoMetaText.textContent = `${prepared.width}×${prepared.height} · ${formatBytes(prepared.bytes)} JPEG (ready)`;
+      photoRunBtn.disabled = false;
+      photoCopySrcBtn.disabled = true;
+      photoCopyBiBtn.disabled = true;
+      photoOutput.replaceChildren();
+      photoFoot.classList.add('hidden');
+      photoStatus.textContent = 'Image loaded locally. Click "Recognize & Translate" to run Vision AI.';
+    } catch (e) {
+      photoStatus.textContent = String(e.message || e);
+    }
+  }
+
+  function clearPhoto() {
+    photoDataUrl = '';
+    photoRes = null;
+    photoFileInput.value = '';
+    photoPreview.removeAttribute('src');
+    photoPreview.classList.add('hidden');
+    photoEmpty.classList.remove('hidden');
+    photoMetaBar.classList.add('hidden');
+    photoRunBtn.disabled = true;
+    photoCopySrcBtn.disabled = true;
+    photoCopyBiBtn.disabled = true;
+    photoOutput.replaceChildren();
+    photoFoot.classList.add('hidden');
+    photoStatus.textContent = 'Select or paste an image, then click Recognize & Translate.';
+  }
+
+  photoPickBtn.addEventListener('click', () => photoFileInput.click());
+  photoReplaceBtn.addEventListener('click', () => photoFileInput.click());
+  photoClearBtn.addEventListener('click', clearPhoto);
+  photoFileInput.addEventListener('change', () => {
+    const f = photoFileInput.files?.[0];
+    if (f) loadPhotoFile(f);
+  });
+
+  // Drag & Drop image
+  ['dragenter', 'dragover'].forEach((evt) => {
+    photoDropzone.addEventListener(evt, (ev) => {
+      ev.preventDefault();
+      photoDropzone.classList.add('drag-over');
+    });
+  });
+  ['dragleave', 'drop'].forEach((evt) => {
+    photoDropzone.addEventListener(evt, (ev) => {
+      ev.preventDefault();
+      photoDropzone.classList.remove('drag-over');
+    });
+  });
+  photoDropzone.addEventListener('drop', (ev) => {
+    const f = ev.dataTransfer?.files?.[0];
+    if (f) loadPhotoFile(f);
+  });
+
+  // Paste screenshot from clipboard (Cmd/Ctrl+V) when Photo Translate is open
+  document.addEventListener('paste', (ev) => {
+    if (activeWorkspace !== 'photo') return;
+    const items = ev.clipboardData?.items;
+    if (!items) return;
+    for (const item of items) {
+      if (item.type && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) {
+          ev.preventDefault();
+          loadPhotoFile(file);
+          return;
+        }
+      }
+    }
+  });
+
+  function renderPhotoResult() {
+    photoOutput.replaceChildren();
+    photoFoot.classList.add('hidden');
+    if (!photoRes) return;
+
+    if (photoRes.status !== 'ok') {
+      const box = document.createElement('div');
+      box.className = 'ws-error-box';
+      const msg = document.createElement('div');
+      msg.textContent = photoRes.message || `Vision error: ${photoRes.status}`;
+      box.append(msg);
+      if (photoRes.status === 'not_configured') {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn-sm btn-primary';
+        btn.textContent = 'Open AI Providers Settings';
+        btn.addEventListener('click', () => openSettings('ai'));
+        box.append(btn);
+      }
+      photoOutput.append(box);
+      return;
+    }
+
+    const segs = photoRes.segments || [];
+    segs.forEach((seg, idx) => {
+      const card = document.createElement('div');
+      card.className = `bi-item photo-seg-${seg.kind || 'paragraph'}${seg.line_break && idx > 0 ? ' line-start' : ''}`;
+
+      if (seg.kind === 'code') {
+        const pre = document.createElement('pre');
+        pre.className = 'doc-code-pre';
+        const code = document.createElement('code');
+        code.textContent = seg.source;
+        pre.append(code);
+        card.append(pre);
+        photoOutput.append(card);
+        return;
+      }
+
+      if (photoDisplayMode !== 'translation') {
+        const srcLine = document.createElement('div');
+        srcLine.className = 'bi-src';
+        if (seg.prefix) {
+          const pre = document.createElement('span');
+          pre.className = 'bi-prefix';
+          pre.textContent = seg.prefix;
+          srcLine.append(pre);
+        }
+        appendClickableText(srcLine, seg.source);
+        card.append(srcLine);
+      }
+
+      if (photoDisplayMode !== 'source' && seg.translation) {
+        const zhLine = document.createElement('div');
+        zhLine.className = 'bi-zh';
+        if (photoDisplayMode === 'translation' && seg.prefix) {
+          const pre = document.createElement('span');
+          pre.className = 'bi-prefix';
+          pre.textContent = seg.prefix;
+          zhLine.append(pre);
+        }
+        zhLine.append(document.createTextNode(seg.translation));
+        card.append(zhLine);
+      }
+
+      photoOutput.append(card);
+    });
+
+    photoFoot.textContent = `${photoRes.provenance} · ${photoRes.profile_name} (${photoRes.model})${photoRes.cached ? ' · cached' : ''}`;
+    photoFoot.classList.remove('hidden');
+  }
+
+  photoRunBtn.addEventListener('click', async () => {
+    if (!photoDataUrl || photoBusy) return;
+    photoBusy = true;
+    photoRunBtn.disabled = true;
+    photoStatus.textContent = 'Recognizing & translating photo…';
+    photoOutput.replaceChildren();
+    photoFoot.classList.add('hidden');
+    try {
+      const res = await invoke('translate_photo', {
+        imageDataUrl: photoDataUrl,
+        targetLang: photoLangSel.value || 'auto',
+        profileId: photoProfileSel.value || null,
+      });
+      photoRes = res;
+      if (res.status === 'ok') {
+        photoStatus.textContent = `Extracted ${res.segments.length} segment(s). Click or drag any English word to look it up.`;
+        photoCopySrcBtn.disabled = false;
+        photoCopyBiBtn.disabled = false;
+      } else {
+        photoStatus.textContent = '';
+      }
+      renderPhotoResult();
+    } catch (e) {
+      photoStatus.textContent = `Photo translate error: ${e}`;
+    } finally {
+      photoBusy = false;
+      photoRunBtn.disabled = !photoDataUrl;
+    }
+  });
+
+  photoCopySrcBtn.addEventListener('click', () => {
+    if (!photoRes?.source_text) return;
+    copyText(photoRes.source_text).then((ok) => {
+      if (ok) {
+        photoCopySrcBtn.textContent = 'Copied ✓';
+        setTimeout(() => { photoCopySrcBtn.textContent = 'Copy Source'; }, 1200);
+      }
+    }).catch(() => {});
+  });
+
+  photoCopyBiBtn.addEventListener('click', () => {
+    if (!photoRes?.segments?.length) return;
+    const text = photoRes.segments
+      .map((s) => (s.translation ? `${s.prefix}${s.source}\n${s.translation}` : `${s.prefix}${s.source}`))
+      .join('\n\n');
+    copyText(text).then((ok) => {
+      if (ok) {
+        photoCopyBiBtn.textContent = 'Copied ✓';
+        setTimeout(() => { photoCopyBiBtn.textContent = 'Copy Bilingual'; }, 1200);
+      }
+    }).catch(() => {});
+  });
+
+  // =========================================================================
+  // 2. DOCUMENT IMPORT TRANSLATE (.md / .txt / .html)
+  // =========================================================================
+  let currentDoc = null; // LoadedDocument
+  let docTranslations = {}; // block_hash -> DocBlockTranslation
+  let docDisplayMode = localStorage.getItem('hy_doc_mode') || 'bilingual';
+  let docTranslating = false;
+  let docCancelFlag = false;
+  let docLastSource = null; // { kind: 'path', path } | { kind: 'content', title, content, format }
+
+  function syncDocModeButtons() {
+    docModeToggle.querySelectorAll('.tr-seg-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.docMode === docDisplayMode);
+    });
+  }
+
+  docModeToggle.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('.tr-seg-btn');
+    if (!btn) return;
+    docDisplayMode = btn.dataset.docMode || 'bilingual';
+    localStorage.setItem('hy_doc_mode', docDisplayMode);
+    syncDocModeButtons();
+    renderDocument();
+  });
+  syncDocModeButtons();
+
+  docOpenTrSettingsBtn.addEventListener('click', () => openSettings('translation'));
+
+  function showDocError(msg) {
+    if (!msg) {
+      docErrorBar.classList.add('hidden');
+      docErrorText.textContent = '';
+      return;
+    }
+    docErrorText.textContent = msg;
+    docErrorBar.classList.remove('hidden');
+  }
+
+  function updateDocProgress() {
+    if (!currentDoc) return;
+    const total = currentDoc.translatable_count || 0;
+    let done = 0;
+    let cachedCount = 0;
+    for (const b of currentDoc.blocks) {
+      if (!b.translatable) continue;
+      const tr = docTranslations[b.hash];
+      if (tr) {
+        done += 1;
+        if (tr.cached) cachedCount += 1;
+      }
+    }
+    const pct = total > 0 ? Math.round((done / total) * 100) : 100;
+    const warn = currentDoc.warning ? ` · ${currentDoc.warning}` : '';
+    docProgressText.textContent = `${done} / ${total} blocks translated${cachedCount > 0 ? ` (${cachedCount} cached)` : ''}${warn}`;
+    docProgressFill.style.width = `${pct}%`;
+    docProgressWrap.classList.toggle('hidden', total === 0);
+    docTranslateAllBtn.disabled = docTranslating || total === 0;
+    docTranslateAllBtn.textContent = done >= total && total > 0 ? 'All Translated ✓' : 'Translate All';
+  }
+
+  function renderBlockInner(el, block) {
+    el.replaceChildren();
+    const tr = docTranslations[block.hash];
+
+    // Non-translatable structural blocks
+    if (block.kind === 'hr') {
+      el.append(document.createElement('hr'));
+      return;
+    }
+    if (block.kind === 'code_block') {
+      if (block.lang) {
+        const tag = document.createElement('div');
+        tag.className = 'doc-code-lang';
+        tag.textContent = block.lang;
+        el.append(tag);
+      }
+      const pre = document.createElement('pre');
+      pre.className = 'doc-code-pre';
+      const code = document.createElement('code');
+      code.textContent = block.text;
+      pre.append(code);
+      el.append(pre);
+      return;
+    }
+
+    // Per-block manual action button
+    if (block.translatable) {
+      const actBtn = document.createElement('button');
+      actBtn.type = 'button';
+      actBtn.className = 'doc-block-btn';
+      actBtn.textContent = tr ? '↻' : 'Translate';
+      actBtn.title = tr ? 'Re-translate this block' : 'Translate this block';
+      actBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        translateSingleBlock(block, Boolean(tr));
+      });
+      el.append(actBtn);
+    }
+
+    if (block.kind === 'table') {
+      const table = document.createElement('table');
+      table.className = 'doc-table';
+      block.rows.forEach((row, rIdx) => {
+        const trEl = document.createElement('tr');
+        const trRow = tr?.table_rows?.[rIdx];
+        row.forEach((cell, cIdx) => {
+          const td = document.createElement(rIdx === 0 ? 'th' : 'td');
+          const trCell = trRow?.[cIdx];
+          if (docDisplayMode !== 'translation' || !trCell) {
+            const srcDiv = document.createElement('div');
+            srcDiv.className = 'doc-src-line';
+            appendClickableText(srcDiv, cell);
+            td.append(srcDiv);
+          }
+          if (docDisplayMode !== 'original' && trCell && trCell.trim() && trCell.trim() !== cell.trim()) {
+            const zhDiv = document.createElement('div');
+            zhDiv.className = 'doc-zh-line';
+            zhDiv.textContent = trCell;
+            td.append(zhDiv);
+          }
+          trEl.append(td);
+        });
+        table.append(trEl);
+      });
+      el.append(table);
+      return;
+    }
+
+    const wrap = document.createElement('div');
+    wrap.className = `doc-block-content doc-kind-${block.kind}${block.kind === 'heading' ? ` doc-h${Math.min(6, Math.max(1, block.level || 1))}` : ''}`;
+    if (block.kind === 'list_item' && block.level > 0) {
+      wrap.style.marginLeft = `${block.level * 18}px`;
+    }
+
+    if (tr && Array.isArray(tr.segments) && tr.segments.length > 0) {
+      tr.segments.forEach((seg, idx) => {
+        const sent = document.createElement('div');
+        sent.className = 'doc-sent';
+        if (docDisplayMode !== 'translation') {
+          const srcDiv = document.createElement('div');
+          srcDiv.className = 'doc-src-line';
+          if (idx === 0 && block.prefix && block.kind === 'list_item') {
+            const pre = document.createElement('span');
+            pre.className = 'bi-prefix';
+            pre.textContent = block.prefix;
+            srcDiv.append(pre);
+          }
+          appendClickableText(srcDiv, seg.source);
+          sent.append(srcDiv);
+        }
+        if (docDisplayMode !== 'original' && seg.translation) {
+          const zhDiv = document.createElement('div');
+          zhDiv.className = 'doc-zh-line';
+          if (docDisplayMode === 'translation' && idx === 0 && block.prefix && block.kind === 'list_item') {
+            const pre = document.createElement('span');
+            pre.className = 'bi-prefix';
+            pre.textContent = block.prefix;
+            zhDiv.append(pre);
+          }
+          zhDiv.append(document.createTextNode(seg.translation));
+          sent.append(zhDiv);
+        }
+        wrap.append(sent);
+      });
+    } else {
+      const srcDiv = document.createElement('div');
+      srcDiv.className = 'doc-src-line';
+      if (block.prefix && block.kind === 'list_item') {
+        const pre = document.createElement('span');
+        pre.className = 'bi-prefix';
+        pre.textContent = block.prefix;
+        srcDiv.append(pre);
+      }
+      appendClickableText(srcDiv, block.text);
+      wrap.append(srcDiv);
+    }
+    el.append(wrap);
+  }
+
+  function renderDocument() {
+    docReader.replaceChildren();
+    if (!currentDoc) {
+      docDropzone.classList.remove('hidden');
+      docReader.classList.add('hidden');
+      docMetaBar.classList.add('hidden');
+      docProgressWrap.classList.add('hidden');
+      docTranslateAllBtn.disabled = true;
+      return;
+    }
+    docDropzone.classList.add('hidden');
+    docReader.classList.remove('hidden');
+    docMetaBar.classList.remove('hidden');
+    docTitleEl.textContent = currentDoc.title;
+    docFormatPill.textContent = String(currentDoc.format || '').toUpperCase();
+
+    for (const block of currentDoc.blocks) {
+      const el = document.createElement('div');
+      el.className = `doc-block doc-wrap-${block.kind}`;
+      el.dataset.blockId = String(block.id);
+      renderBlockInner(el, block);
+      docReader.append(el);
+    }
+    updateDocProgress();
+  }
+
+  function applyLoadedDocument(loaded, sourceMeta) {
+    docCancelFlag = true;
+    docTranslating = false;
+    docStopBtn.classList.add('hidden');
+    currentDoc = loaded;
+    docLastSource = sourceMeta;
+    docTranslations = Object.assign({}, loaded.cached_translations || {});
+    showDocError('');
+    renderDocument();
+  }
+
+  async function openDocumentFromFileObject(file) {
+    if (!file) return;
+    try {
+      showDocError('');
+      const content = await file.text();
+      const loaded = await invoke('parse_text_document', {
+        title: file.name || 'Untitled.md',
+        content,
+        format: '',
+      });
+      applyLoadedDocument(loaded, {
+        kind: 'content',
+        title: file.name || 'Untitled.md',
+        content,
+        format: loaded.format,
+      });
+    } catch (e) {
+      showDocError(String(e));
+    }
+  }
+
+  async function triggerImportDocument() {
+    try {
+      if (window.__TAURI__?.dialog?.open) {
+        const path = await window.__TAURI__.dialog.open({
+          multiple: false,
+          filters: [{ name: 'Documents (Markdown, TXT, HTML)', extensions: ['md', 'markdown', 'txt', 'html', 'htm'] }],
+        });
+        if (!path) return;
+        const picked = Array.isArray(path) ? path[0] : path;
+        if (!picked) return;
+        const loaded = await invoke('load_text_document', { path: picked });
+        applyLoadedDocument(loaded, { kind: 'path', path: picked });
+        return;
+      }
+    } catch (_) {
+      // Fall back to standard file input on mobile/webview without desktop path dialog
+    }
+    docFileInput.click();
+  }
+
+  docImportBtn.addEventListener('click', triggerImportDocument);
+  docEmptyImportBtn.addEventListener('click', triggerImportDocument);
+  docFileInput.addEventListener('change', () => {
+    const f = docFileInput.files?.[0];
+    if (f) openDocumentFromFileObject(f);
+    docFileInput.value = '';
+  });
+
+  // Drag & Drop document onto doc view
+  ['dragenter', 'dragover'].forEach((evt) => {
+    docView.addEventListener(evt, (ev) => {
+      ev.preventDefault();
+      docDropzone.classList.add('drag-over');
+    });
+  });
+  ['dragleave', 'drop'].forEach((evt) => {
+    docView.addEventListener(evt, (ev) => {
+      ev.preventDefault();
+      docDropzone.classList.remove('drag-over');
+    });
+  });
+  docView.addEventListener('drop', (ev) => {
+    const f = ev.dataTransfer?.files?.[0];
+    if (f) openDocumentFromFileObject(f);
+  });
+
+  async function translateSingleBlock(block, bypassCache = false) {
+    if (!currentDoc || !block.translatable) return { ok: true };
+    const blockEl = docReader.querySelector(`[data-block-id="${block.id}"]`);
+    if (blockEl) blockEl.classList.add('translating');
+    try {
+      const res = await invoke('translate_document_block', {
+        docHash: currentDoc.doc_hash,
+        block,
+        bypassCache,
+      });
+      if (res.status === 'ok' && res.result) {
+        docTranslations[block.hash] = res.result;
+        if (blockEl) renderBlockInner(blockEl, block);
+        updateDocProgress();
+        showDocError('');
+        return { ok: true };
+      }
+      if (res.status === 'skipped') return { ok: true };
+      const msg = res.message || `Translation failed: ${res.status}`;
+      showDocError(msg);
+      const fatal = ['provider_disabled', 'not_configured', 'offline_unavailable'].includes(res.status);
+      return { ok: false, fatal, message: msg };
+    } catch (e) {
+      const msg = String(e);
+      showDocError(msg);
+      return { ok: false, fatal: false, message: msg };
+    } finally {
+      if (blockEl) blockEl.classList.remove('translating');
+    }
+  }
+
+  docTranslateAllBtn.addEventListener('click', async () => {
+    if (!currentDoc || docTranslating) return;
+    const pending = currentDoc.blocks.filter((b) => b.translatable && !docTranslations[b.hash]);
+    if (pending.length === 0) return;
+
+    docTranslating = true;
+    docCancelFlag = false;
+    showDocError('');
+    docTranslateAllBtn.disabled = true;
+    docStopBtn.classList.remove('hidden');
+
+    const CONCURRENCY = 2;
+    let cursor = 0;
+
+    async function worker() {
+      while (!docCancelFlag) {
+        const myIdx = cursor++;
+        if (myIdx >= pending.length) break;
+        const outcome = await translateSingleBlock(pending[myIdx], false);
+        if (!outcome.ok && outcome.fatal) {
+          docCancelFlag = true;
+          break;
+        }
+      }
+    }
+
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, pending.length) }, () => worker()));
+
+    docTranslating = false;
+    docStopBtn.classList.add('hidden');
+    updateDocProgress();
+  });
+
+  docStopBtn.addEventListener('click', () => {
+    docCancelFlag = true;
+    docStopBtn.classList.add('hidden');
+  });
+
+  docClearCacheBtn.addEventListener('click', async () => {
+    if (!currentDoc) return;
+    try {
+      await invoke('clear_document_cache', { docHash: currentDoc.doc_hash });
+      docTranslations = {};
+      renderDocument();
+      showDocError('');
+    } catch (e) {
+      showDocError(`Clear cache failed: ${e}`);
+    }
+  });
+
+  async function exportCurrentDocument(format) {
+    if (!currentDoc) return;
+    const ext = format === 'html' ? 'html' : 'md';
+    const baseName = currentDoc.title.replace(/\.[^.]+$/, '') || 'document';
+    const defaultName = `${baseName}.bilingual.${ext}`;
+
+    try {
+      if (window.__TAURI__?.dialog?.save) {
+        const savePath = await window.__TAURI__.dialog.save({
+          defaultPath: defaultName,
+          filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+        });
+        if (!savePath) return;
+        await invoke('export_document_bilingual', {
+          title: currentDoc.title,
+          format: ext,
+          blocks: currentDoc.blocks,
+          translations: docTranslations,
+          savePath,
+        });
+        docProgressText.textContent = `Exported ${defaultName} ✓`;
+        setTimeout(updateDocProgress, 2000);
+        return;
+      }
+    } catch (_) {
+      // Fallback to Blob download (Mobile / Web)
+    }
+
+    try {
+      const content = await invoke('export_document_bilingual', {
+        title: currentDoc.title,
+        format: ext,
+        blocks: currentDoc.blocks,
+        translations: docTranslations,
+        savePath: null,
+      });
+      const blob = new Blob([content], { type: ext === 'html' ? 'text/html;charset=utf-8' : 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = defaultName;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      showDocError(`Export failed: ${e}`);
+    }
+  }
+
+  docExportMdBtn.addEventListener('click', () => exportCurrentDocument('md'));
+  docExportHtmlBtn.addEventListener('click', () => exportCurrentDocument('html'));
+
+  async function onTranslationSettingsChanged() {
+    if (!currentDoc || !docLastSource || docTranslating) return;
+    try {
+      let reloaded = null;
+      if (docLastSource.kind === 'path') {
+        reloaded = await invoke('load_text_document', { path: docLastSource.path });
+      } else {
+        reloaded = await invoke('parse_text_document', {
+          title: docLastSource.title,
+          content: docLastSource.content,
+          format: docLastSource.format,
+        });
+      }
+      if (reloaded) {
+        applyLoadedDocument(reloaded, docLastSource);
+      }
+    } catch (_) {}
+  }
+
+  // Expose hooks to app.js
+  window.__hyPhotoDoc = {
+    showDictionary: () => setWorkspace('dict'),
+    syncAiProfiles,
+    onTranslationSettingsChanged,
+  };
+
+  syncAiProfiles(ui.getAiConfig());
+})();

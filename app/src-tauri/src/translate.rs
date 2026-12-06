@@ -98,7 +98,7 @@ fn is_primarily_chinese(text: &str) -> bool {
     cjk > 0 && cjk * 2 >= alpha
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TranslatedSegment {
     /// Preserved leading indentation / list marker (e.g. `"- "`, `"1. "`, `"• "`).
     #[serde(default)]
