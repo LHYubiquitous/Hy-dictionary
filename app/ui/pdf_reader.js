@@ -197,7 +197,7 @@
       const empty = document.createElement('div');
       empty.className = 'ws-error-box';
       const msg = document.createElement('div');
-      msg.textContent = '本页未检测到可选中文字层（可能是扫描图片页或纯图表页）。可点击下方按钮将该页直接送入「照片导入」离线 OCR / 大模型识别翻译。';
+      msg.textContent = '本页无文字层，可送入照片翻译识别。';
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn-sm btn-primary';
@@ -217,7 +217,7 @@
       renderPdfBlockInner(el, block);
       pdfBiList.append(el);
     }
-    pdfPageStatus.textContent = `Page ${pdfPageNum} · ${blocks.length} blocks · Click or drag any English word to look up`;
+    pdfPageStatus.textContent = `Page ${pdfPageNum} · ${blocks.length} blocks`;
     updateProgress();
   }
 

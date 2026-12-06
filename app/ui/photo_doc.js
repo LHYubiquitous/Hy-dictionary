@@ -24,8 +24,10 @@
   const photoRunBtn = document.getElementById('photo-run');
   const photoDropzone = document.getElementById('photo-dropzone');
   const photoFileInput = document.getElementById('photo-file-input');
+  const photoCameraInput = document.getElementById('photo-camera-input');
   const photoEmpty = document.getElementById('photo-empty');
   const photoPickBtn = document.getElementById('photo-pick-btn');
+  const photoCameraBtn = document.getElementById('photo-camera-btn');
   const photoStage = document.getElementById('photo-stage');
   const photoPreview = document.getElementById('photo-preview');
   const photoOverlayLayer = document.getElementById('photo-overlay-layer');
@@ -245,10 +247,7 @@
     photoCopyBiBtn.disabled = true;
     photoOutput.replaceChildren();
     photoFoot.classList.add('hidden');
-    const engineHint = photoEngineSel.value === 'apple-vision'
-      ? 'Apple Vision (offline, free)'
-      : 'Vision AI';
-    photoStatus.textContent = `Page captured locally. Click "Recognize & Translate" to run ${engineHint}.`;
+    photoStatus.textContent = '';
     setWorkspace('photo');
   }
 
@@ -271,10 +270,7 @@
       photoCopyBiBtn.disabled = true;
       photoOutput.replaceChildren();
       photoFoot.classList.add('hidden');
-      const engineHint = photoEngineSel.value === 'apple-vision'
-        ? 'Apple Vision (offline, free)'
-        : 'Vision AI';
-      photoStatus.textContent = `Image loaded locally. Click "Recognize & Translate" to run ${engineHint}.`;
+      photoStatus.textContent = '';
     } catch (e) {
       photoStatus.textContent = String(e.message || e);
     }
@@ -284,6 +280,7 @@
     photoDataUrl = '';
     photoRes = null;
     photoFileInput.value = '';
+    if (photoCameraInput) photoCameraInput.value = '';
     photoPreview.removeAttribute('src');
     photoStage.classList.add('hidden');
     photoOverlayLayer.replaceChildren();
@@ -296,14 +293,23 @@
     photoCopyBiBtn.disabled = true;
     photoOutput.replaceChildren();
     photoFoot.classList.add('hidden');
-    photoStatus.textContent = 'Select or paste an image, then click Recognize & Translate.';
+    photoStatus.textContent = '';
   }
 
   photoPickBtn.addEventListener('click', () => photoFileInput.click());
+  if (photoCameraBtn && photoCameraInput) {
+    photoCameraBtn.addEventListener('click', () => photoCameraInput.click());
+    photoCameraInput.addEventListener('change', () => {
+      const f = photoCameraInput.files?.[0];
+      photoCameraInput.value = '';
+      if (f) loadPhotoFile(f);
+    });
+  }
   photoReplaceBtn.addEventListener('click', () => photoFileInput.click());
   photoClearBtn.addEventListener('click', clearPhoto);
   photoFileInput.addEventListener('change', () => {
     const f = photoFileInput.files?.[0];
+    photoFileInput.value = '';
     if (f) loadPhotoFile(f);
   });
 
@@ -488,7 +494,7 @@
       });
       photoRes = res;
       if (res.status === 'ok') {
-        photoStatus.textContent = `Extracted ${res.segments.length} segment(s). Click or drag any English word to look it up.`;
+        photoStatus.textContent = `${res.segments.length} segments`;
         photoCopySrcBtn.disabled = false;
         photoCopyBiBtn.disabled = false;
       } else {

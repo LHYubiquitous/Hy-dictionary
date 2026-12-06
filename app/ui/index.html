@@ -127,12 +127,15 @@
   <div class="photo-grid">
     <div class="photo-pane">
       <div id="photo-dropzone" class="photo-dropzone" tabindex="0">
-        <input id="photo-file-input" type="file" accept="image/*" capture="environment" class="hidden">
+        <input id="photo-file-input" type="file" accept="image/*" class="hidden">
+        <input id="photo-camera-input" type="file" accept="image/*" capture="environment" class="hidden">
         <div id="photo-empty" class="photo-empty">
           <div class="photo-empty-icon">📷</div>
-          <div class="photo-empty-title">Paste screenshot (⌘/Ctrl+V), drop image, or pick photo</div>
-          <div class="photo-empty-hint">JPEG / PNG / WebP · Apple Vision runs 100% offline on macOS (zero API key); Vision AI runs only when you click Recognize &amp; Translate.</div>
-          <button id="photo-pick-btn" type="button" class="btn-primary">Choose / Take Photo</button>
+          <div class="photo-empty-title">Paste (⌘/Ctrl+V), drop, or choose a photo</div>
+          <div class="ws-inline-actions">
+            <button id="photo-pick-btn" type="button" class="btn-primary">Choose Photo 选择图片</button>
+            <button id="photo-camera-btn" type="button">Take Photo 拍照</button>
+          </div>
         </div>
         <div id="photo-stage" class="photo-stage hidden">
           <img id="photo-preview" class="photo-preview" alt="Selected photo preview">
@@ -161,7 +164,7 @@
           <button id="photo-copy-bi" type="button" class="btn-sm" disabled>Copy Bilingual</button>
         </div>
       </div>
-      <div id="photo-status" class="ws-status" role="status">Select or paste an image, then click Recognize &amp; Translate.</div>
+      <div id="photo-status" class="ws-status" role="status"></div>
       <div id="photo-output" class="photo-bilingual"></div>
       <div id="photo-foot" class="tr-foot hidden"></div>
     </div>
@@ -213,8 +216,7 @@
 
   <div id="doc-dropzone" class="doc-empty">
     <div class="photo-empty-icon">📄</div>
-    <div class="photo-empty-title">Import or drop a PDF, Markdown (.md), TXT, or HTML file</div>
-    <div class="photo-empty-hint">Text-based PDFs open in a synchronized split-view reader (original layout + sentence-by-sentence bilingual panel). MD/TXT/HTML preserve headings, lists, tables, and code blocks.</div>
+    <div class="photo-empty-title">Drop or choose a PDF, Markdown, TXT, or HTML file</div>
     <button id="doc-empty-import-btn" type="button" class="btn-primary">Choose File</button>
   </div>
 
@@ -420,7 +422,6 @@
             <div class="setting-row">
               <div class="setting-label">
                 <div>Show text labels &amp; hints 显示快捷入口文字引导</div>
-                <div class="settings-hint">Display labels and short tips on Photo, Document, History, Clipboard, and Settings buttons. Turn off for compact icon-only buttons.</div>
               </div>
               <input id="show-quick-hints" type="checkbox" checked>
             </div>
