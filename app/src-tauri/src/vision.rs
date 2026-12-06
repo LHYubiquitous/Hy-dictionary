@@ -1,15 +1,45 @@
-//! Phase A Photo / Screenshot VLM translation module (`PD-01`).
+//! Phase A Photo / Screenshot translation module (`PD-01` + macOS Apple Vision offline OCR).
 //! Strictly manual-only (D-03): never invoked automatically on paste or image pick.
-//! Reuses user-configured OpenAI-compatible AI profiles (Gemini, OpenAI, Ollama VLMs, etc.)
-//! with strict data-URL validation, size ceilings, transient retry, and `<think>` stripping.
+//! Supports two engines:
+//! 1. `apple-vision` (macOS native offline `VNRecognizeTextRequest` — free, 0 MB, zero API keys,
+//!    with normalized bounding boxes `[x, y, w, h]` fed into the configured translation engine).
+//! 2. `vlm` (user-configured OpenAI-compatible Vision AI profiles: Gemini, Zhipu GLM-4V-Flash,
+//!    OpenRouter, Ollama VLMs, OpenAI, etc.).
 
 use crate::ai::{is_local_endpoint, read_api_key, AiProfile};
+use crate::doc_translate;
+use crate::translate::{self, TranslationSettings};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 /// 6 MiB encoded base64 data URL ceiling (~4.5 MiB decoded image).
 pub const MAX_IMAGE_DATA_URL_BYTES: usize = 6 * 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn hy_macos_vision_ocr_json(
+        img_bytes: *const u8,
+        img_len: usize,
+    ) -> *mut std::ffi::c_char;
+    fn hy_macos_vision_free(ptr: *mut std::ffi::c_char);
+}
+
+pub fn has_native_ocr() -> bool {
+    cfg!(target_os = "macos")
+}
+
+pub fn native_ocr_label() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "Apple Vision (Offline · Free)"
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        ""
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PhotoSegment {
     #[serde(default)]
     pub prefix: String,
@@ -20,6 +50,9 @@ pub struct PhotoSegment {
     /// `"heading"` | `"list"` | `"paragraph"` | `"caption"` | `"code"`
     #[serde(default = "default_kind")]
     pub kind: String,
+    /// Optional normalized top-left bounding box `[x, y, w, h]` in `0.0..=1.0` (from native OCR).
+    #[serde(default)]
+    pub bbox: Option<[f32; 4]>,
 }
 
 fn default_true() -> bool {
@@ -52,6 +85,23 @@ struct VlmPayload {
     segments: Vec<PhotoSegment>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct OcrLine {
+    pub text: String,
+    #[serde(default)]
+    pub confidence: f32,
+    pub bbox: [f32; 4],
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug, Deserialize)]
+struct NativeOcrJson {
+    #[serde(default)]
+    lines: Vec<OcrLine>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
 pub fn fnv1a_64_hex(bytes: &[u8]) -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
     for &b in bytes {
@@ -61,11 +111,16 @@ pub fn fnv1a_64_hex(bytes: &[u8]) -> String {
     format!("{hash:016x}")
 }
 
-pub fn cache_key(profile: &AiProfile, target_lang: &str, image_data_url: &str) -> String {
+pub fn cache_key(
+    engine: &str,
+    profile_sig: &str,
+    target_lang: &str,
+    image_data_url: &str,
+) -> String {
     format!(
         "{}|{}|{}|{}|{}",
-        profile.id,
-        profile.model.trim(),
+        engine,
+        profile_sig,
         target_lang.trim().to_ascii_lowercase(),
         image_data_url.len(),
         fnv1a_64_hex(image_data_url.as_bytes())
@@ -74,7 +129,7 @@ pub fn cache_key(profile: &AiProfile, target_lang: &str, image_data_url: &str) -
 
 /// Validates that `data_url` is a bounded raster image data URL (JPEG, PNG, or WebP).
 /// Rejects SVG, HTML, arbitrary URLs, and oversized payloads.
-pub fn validate_image_data_url(data_url: &str) -> Result<(), String> {
+pub fn validate_image_data_url(data_url: &str) -> Result<&str, String> {
     let trimmed = data_url.trim();
     if trimmed.is_empty() {
         return Err("No image provided.".to_owned());
@@ -105,7 +160,314 @@ pub fn validate_image_data_url(data_url: &str) -> Result<(), String> {
     {
         return Err("Image data contains invalid base64 characters.".to_owned());
     }
-    Ok(())
+    Ok(rest)
+}
+
+/// Pure-Rust standard base64 decoder for validated image data URLs (zero extra crates).
+pub fn decode_image_data_url(data_url: &str) -> Result<Vec<u8>, String> {
+    let b64 = validate_image_data_url(data_url)?;
+    let mut out = Vec::with_capacity(b64.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+
+    for b in b64.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'=' {
+            break;
+        }
+        let val: u32 = match b {
+            b'A'..=b'Z' => u32::from(b - b'A'),
+            b'a'..=b'z' => u32::from(b - b'a' + 26),
+            b'0'..=b'9' => u32::from(b - b'0' + 52),
+            b'+' => 62,
+            b'/' => 63,
+            _ => return Err("Invalid base64 byte.".to_owned()),
+        };
+        buf = (buf << 6) | val;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    if out.is_empty() {
+        return Err("Decoded image payload is empty.".to_owned());
+    }
+    Ok(out)
+}
+
+#[cfg(target_os = "macos")]
+pub fn run_native_ocr_bytes(img_bytes: &[u8]) -> Result<Vec<OcrLine>, String> {
+    if img_bytes.is_empty() {
+        return Err("Image buffer is empty.".to_owned());
+    }
+    let json_str = unsafe {
+        let ptr = hy_macos_vision_ocr_json(img_bytes.as_ptr(), img_bytes.len());
+        if ptr.is_null() {
+            return Err("Apple Vision OCR returned null.".to_owned());
+        }
+        let s = std::ffi::CStr::from_ptr(ptr)
+            .to_string_lossy()
+            .into_owned();
+        hy_macos_vision_free(ptr);
+        s
+    };
+    let parsed: NativeOcrJson = serde_json::from_str(&json_str)
+        .map_err(|e| format!("Failed to parse Apple Vision output: {e}"))?;
+    if let Some(err) = parsed.error {
+        return Err(err);
+    }
+    Ok(parsed.lines)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn run_native_ocr_bytes(_img_bytes: &[u8]) -> Result<Vec<OcrLine>, String> {
+    Err("Native offline OCR is currently available on macOS (Apple Vision). Select a Vision AI profile instead.".to_owned())
+}
+
+#[derive(Debug, Clone)]
+pub struct OcrGroup {
+    pub text: String,
+    pub bbox: [f32; 4],
+}
+
+fn union_bbox(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let x1 = a[0].min(b[0]);
+    let y1 = a[1].min(b[1]);
+    let x2 = (a[0] + a[2]).max(b[0] + b[2]);
+    let y2 = (a[1] + a[3]).max(b[1] + b[3]);
+    [x1, y1, (x2 - x1).max(0.0), (y2 - y1).max(0.0)]
+}
+
+fn join_ocr_lines_text(prev: &str, next: &str) -> String {
+    let p = prev.trim_end();
+    let n = next.trim_start();
+    if p.is_empty() {
+        return n.to_owned();
+    }
+    if n.is_empty() {
+        return p.to_owned();
+    }
+    // Rejoin English hyphenated line breaks (`algo-` + `rithm` -> `algorithm`)
+    if let Some(stripped) = p.strip_suffix('-') {
+        let prev_alpha = stripped
+            .chars()
+            .last()
+            .map(|c| c.is_ascii_alphabetic())
+            .unwrap_or(false);
+        let next_lower = n
+            .chars()
+            .next()
+            .map(|c| c.is_ascii_lowercase())
+            .unwrap_or(false);
+        if prev_alpha && next_lower {
+            return format!("{stripped}{n}");
+        }
+    }
+    let last_cjk = p
+        .chars()
+        .last()
+        .map(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+        .unwrap_or(false);
+    let next_cjk = n
+        .chars()
+        .next()
+        .map(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+        .unwrap_or(false);
+    if last_cjk && next_cjk {
+        format!("{p}{n}")
+    } else {
+        format!("{p} {n}")
+    }
+}
+
+/// Sorts OCR lines in natural reading order and merges visually contiguous lines into paragraphs.
+pub fn group_ocr_lines(mut lines: Vec<OcrLine>) -> Vec<OcrGroup> {
+    lines.retain(|l| !l.text.trim().is_empty() && (l.confidence == 0.0 || l.confidence >= 0.05));
+    if lines.is_empty() {
+        return Vec::new();
+    }
+
+    // Sort primarily top-to-bottom (with same-row tolerance), then left-to-right.
+    lines.sort_by(|a, b| {
+        let same_row_tol = a.bbox[3].min(b.bbox[3]) * 0.5;
+        if (a.bbox[1] - b.bbox[1]).abs() <= same_row_tol {
+            a.bbox[0]
+                .partial_cmp(&b.bbox[0])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        } else {
+            a.bbox[1]
+                .partial_cmp(&b.bbox[1])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        }
+    });
+
+    let mut groups: Vec<(String, [f32; 4], [f32; 4])> = Vec::new();
+    for line in lines {
+        let txt = line.text.trim().to_owned();
+        if let Some(last) = groups.last_mut() {
+            let prev_line_box = last.2;
+            let avg_h = (prev_line_box[3] + line.bbox[3]) * 0.5;
+            let v_gap = line.bbox[1] - (prev_line_box[1] + prev_line_box[3]);
+            let same_row = (line.bbox[1] - prev_line_box[1]).abs() <= avg_h * 0.45
+                && (line.bbox[0] - (prev_line_box[0] + prev_line_box[2])) < 0.08;
+            let stacked_para = v_gap >= -avg_h * 0.3
+                && v_gap <= avg_h * 0.85
+                && (line.bbox[0] - last.1[0]).abs() <= 0.12
+                && (prev_line_box[3] - line.bbox[3]).abs() <= avg_h * 0.45;
+
+            if same_row || stacked_para {
+                last.0 = join_ocr_lines_text(&last.0, &txt);
+                last.1 = union_bbox(last.1, line.bbox);
+                last.2 = line.bbox;
+                continue;
+            }
+        }
+        groups.push((txt, line.bbox, line.bbox));
+    }
+
+    groups
+        .into_iter()
+        .map(|(text, bbox, _)| OcrGroup { text, bbox })
+        .collect()
+}
+
+/// Runs native offline OCR (macOS Apple Vision) and translates extracted paragraphs sentence-by-sentence
+/// using the app's configured offline/online translation engine.
+pub fn run_native_ocr_translate(
+    image_data_url: &str,
+    settings: &TranslationSettings,
+    app_data_dir: &Path,
+    ai_profile: Option<&AiProfile>,
+) -> PhotoTranslateResponse {
+    let fail = |status: &'static str, msg: String| PhotoTranslateResponse {
+        status,
+        provenance: "ocr-apple-vision",
+        profile_name: "Apple Vision".to_owned(),
+        model: "offline-ocr".to_owned(),
+        detected_lang: String::new(),
+        segments: Vec::new(),
+        source_text: String::new(),
+        translation_text: String::new(),
+        message: Some(msg),
+        cached: false,
+    };
+
+    let bytes = match decode_image_data_url(image_data_url) {
+        Ok(b) => b,
+        Err(e) => return fail("invalid_input", e),
+    };
+
+    let lines = match run_native_ocr_bytes(&bytes) {
+        Ok(l) => l,
+        Err(e) => return fail("provider_error", e),
+    };
+
+    let groups = group_ocr_lines(lines);
+    if groups.is_empty() {
+        return fail("empty", "No readable text detected in the image.".to_owned());
+    }
+
+    let mut segments = Vec::new();
+    let mut tr_provider = String::new();
+    let mut tr_warning: Option<String> = None;
+
+    for group in &groups {
+        let sentences = doc_translate::split_sentences(&group.text);
+        let joined = sentences.join("\n");
+        let res = translate::translate_sentence_with_ai(&joined, settings, app_data_dir, ai_profile);
+
+        if res.status == "translated" {
+            if tr_provider.is_empty() {
+                tr_provider = format!("{} ({})", res.provider, res.network);
+            }
+            let tr_lines: Vec<String> = res
+                .translation
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_owned)
+                .collect();
+
+            if tr_lines.len() == sentences.len() {
+                for (idx, (src, tr)) in sentences.iter().zip(tr_lines.iter()).enumerate() {
+                    segments.push(PhotoSegment {
+                        prefix: String::new(),
+                        source: src.clone(),
+                        translation: tr.clone(),
+                        line_break: idx == 0,
+                        kind: "paragraph".to_owned(),
+                        bbox: if idx == 0 { Some(group.bbox) } else { None },
+                    });
+                }
+            } else {
+                segments.push(PhotoSegment {
+                    prefix: String::new(),
+                    source: group.text.clone(),
+                    translation: res.translation.trim().to_owned(),
+                    line_break: true,
+                    kind: "paragraph".to_owned(),
+                    bbox: Some(group.bbox),
+                });
+            }
+        } else {
+            // Preserve OCR text cleanly even if translation engine isn't installed/enabled!
+            if tr_warning.is_none() {
+                tr_warning = Some(
+                    res.message
+                        .unwrap_or_else(|| format!("Translation unavailable ({}).", res.status)),
+                );
+            }
+            for (idx, src) in sentences.iter().enumerate() {
+                segments.push(PhotoSegment {
+                    prefix: String::new(),
+                    source: src.clone(),
+                    translation: String::new(),
+                    line_break: idx == 0,
+                    kind: "paragraph".to_owned(),
+                    bbox: if idx == 0 { Some(group.bbox) } else { None },
+                });
+            }
+        }
+    }
+
+    let source_text = segments
+        .iter()
+        .map(|s| s.source.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let translation_text = segments
+        .iter()
+        .map(|s| {
+            if s.translation.is_empty() {
+                s.source.as_str()
+            } else {
+                s.translation.as_str()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let model_label = if tr_provider.is_empty() {
+        "Apple Vision OCR only".to_owned()
+    } else {
+        format!("Apple Vision + {tr_provider}")
+    };
+
+    PhotoTranslateResponse {
+        status: "ok",
+        provenance: "ocr-apple-vision",
+        profile_name: "Apple Vision (Offline)".to_owned(),
+        model: model_label,
+        detected_lang: "auto".to_owned(),
+        segments,
+        source_text,
+        translation_text,
+        message: tr_warning,
+        cached: false,
+    }
 }
 
 fn strip_think_blocks(raw: &str) -> String {
@@ -174,7 +536,7 @@ pub fn parse_photo_output(raw: &str) -> Result<(String, Vec<PhotoSegment>), Stri
         }
     }
 
-    // 3. Plain-text graceful fallback (preserve text instead of discarding)
+    // 3. Plain-text graceful fallback
     let lines: Vec<&str> = unfenced
         .lines()
         .map(str::trim)
@@ -191,6 +553,7 @@ pub fn parse_photo_output(raw: &str) -> Result<(String, Vec<PhotoSegment>), Stri
             translation: String::new(),
             line_break: true,
             kind: "paragraph".to_owned(),
+            bbox: None,
         })
         .collect();
     Ok(("auto".to_owned(), segs))
@@ -320,7 +683,7 @@ pub fn run_photo_translate(
     if model.is_empty() {
         return fail(
             "not_configured",
-            "No AI model selected. Open ⚙ Settings → AI Providers to select a Vision-capable model (e.g. Gemini 2.5 Flash / GPT-4o / Qwen2.5-VL)."
+            "No AI model selected. Open ⚙ Settings → AI Providers to select a Vision-capable model (e.g. Gemini 2.5 Flash / GLM-4.6V-Flash / Qwen2.5-VL)."
                 .to_owned(),
         );
     }
@@ -459,11 +822,15 @@ mod tests {
     use crate::ai::AiConfig;
 
     #[test]
-    fn validates_data_url_mime_and_size_bounds() {
+    fn validates_and_decodes_data_url_mime_and_size_bounds() {
         assert!(validate_image_data_url("data:image/jpeg;base64,AAAA1234BBBB5678==").is_ok());
         assert!(validate_image_data_url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==").is_ok());
         assert!(validate_image_data_url("data:image/webp;base64,UklGRh4AAABXRUJQVlA4==").is_ok());
-        // Reject SVG, HTML, file URLs, empty, oversized
+        // "Hello Hy-dictionary!" -> SGVsbG8gSHktZGljdGlvbmFyeSE=
+        let decoded =
+            decode_image_data_url("data:image/png;base64,SGVsbG8gSHktZGljdGlvbmFyeSE=").unwrap();
+        assert_eq!(decoded, b"Hello Hy-dictionary!");
+        // Reject SVG, HTML, URLs, short, invalid, oversized
         assert!(validate_image_data_url("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=").is_err());
         assert!(validate_image_data_url("https://example.com/a.jpg").is_err());
         assert!(validate_image_data_url("data:image/jpeg;base64,short").is_err());
@@ -473,6 +840,31 @@ mod tests {
             "A".repeat(MAX_IMAGE_DATA_URL_BYTES + 32)
         );
         assert!(validate_image_data_url(&huge).is_err());
+    }
+
+    #[test]
+    fn groups_ocr_lines_and_rejoins_hyphens() {
+        let lines = vec![
+            OcrLine {
+                text: "Second paragraph.".to_owned(),
+                confidence: 0.99,
+                bbox: [0.10, 0.40, 0.50, 0.04],
+            },
+            OcrLine {
+                text: "This is an algo-".to_owned(),
+                confidence: 0.98,
+                bbox: [0.10, 0.10, 0.50, 0.04],
+            },
+            OcrLine {
+                text: "rithm test.".to_owned(),
+                confidence: 0.97,
+                bbox: [0.10, 0.15, 0.30, 0.04],
+            },
+        ];
+        let groups = group_ocr_lines(lines);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].text, "This is an algorithm test.");
+        assert_eq!(groups[1].text, "Second paragraph.");
     }
 
     #[test]
@@ -511,5 +903,12 @@ mod tests {
         );
         assert_eq!(res.status, "not_configured");
         assert_eq!(res.provenance, "ai-vision");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_apple_vision_bridge_rejects_corrupt_bytes_cleanly() {
+        let res = run_native_ocr_bytes(b"not a valid image");
+        assert!(res.is_err());
     }
 }

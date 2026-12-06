@@ -17,6 +17,8 @@
   const docBackBtn = document.getElementById('doc-back');
 
   // Photo Translate DOM
+  const photoEngineBadge = document.getElementById('photo-engine-badge');
+  const photoEngineSel = document.getElementById('photo-engine');
   const photoProfileSel = document.getElementById('photo-profile');
   const photoLangSel = document.getElementById('photo-lang');
   const photoRunBtn = document.getElementById('photo-run');
@@ -24,7 +26,10 @@
   const photoFileInput = document.getElementById('photo-file-input');
   const photoEmpty = document.getElementById('photo-empty');
   const photoPickBtn = document.getElementById('photo-pick-btn');
+  const photoStage = document.getElementById('photo-stage');
   const photoPreview = document.getElementById('photo-preview');
+  const photoOverlayLayer = document.getElementById('photo-overlay-layer');
+  const photoOverlayToggle = document.getElementById('photo-overlay-toggle');
   const photoMetaBar = document.getElementById('photo-meta-bar');
   const photoMetaText = document.getElementById('photo-meta-text');
   const photoReplaceBtn = document.getElementById('photo-replace-btn');
@@ -89,6 +94,47 @@
   let photoRes = null;
   let photoDisplayMode = localStorage.getItem('hy_photo_mode') || 'bilingual';
   let photoBusy = false;
+  let hasNativeOcr = false;
+  let showPhotoOverlay = true;
+
+  function syncPhotoEngineControls() {
+    const isNative = hasNativeOcr && photoEngineSel.value === 'apple-vision';
+    photoProfileSel.classList.toggle('hidden', isNative);
+    photoLangSel.classList.toggle('hidden', isNative);
+    photoEngineBadge.textContent = isNative ? 'Apple Vision · Offline Free' : 'Vision AI · Manual';
+  }
+
+  function syncPlatformInfo(info) {
+    hasNativeOcr = Boolean(info && info.has_native_ocr);
+    const nativeOpt = photoEngineSel.querySelector('option[value="apple-vision"]');
+    if (nativeOpt) {
+      nativeOpt.disabled = !hasNativeOcr;
+      nativeOpt.hidden = !hasNativeOcr;
+      if (hasNativeOcr && info.native_ocr_label) {
+        nativeOpt.textContent = info.native_ocr_label;
+      }
+    }
+    const saved = localStorage.getItem('hy_photo_engine');
+    if (hasNativeOcr) {
+      photoEngineSel.value = saved === 'vlm' ? 'vlm' : 'apple-vision';
+    } else {
+      photoEngineSel.value = 'vlm';
+    }
+    syncPhotoEngineControls();
+  }
+
+  photoEngineSel.addEventListener('change', () => {
+    localStorage.setItem('hy_photo_engine', photoEngineSel.value);
+    syncPhotoEngineControls();
+  });
+  syncPhotoEngineControls();
+
+  photoOverlayToggle.addEventListener('click', () => {
+    showPhotoOverlay = !showPhotoOverlay;
+    photoOverlayToggle.setAttribute('aria-pressed', showPhotoOverlay ? 'true' : 'false');
+    photoOverlayToggle.textContent = showPhotoOverlay ? 'Overlay: ON' : 'Overlay: OFF';
+    photoOverlayLayer.classList.toggle('hidden', !showPhotoOverlay || photoOverlayLayer.childElementCount === 0);
+  });
 
   function syncAiProfiles(cfg) {
     const config = cfg || ui.getAiConfig();
@@ -185,7 +231,10 @@
       photoDataUrl = prepared.dataUrl;
       photoRes = null;
       photoPreview.src = photoDataUrl;
-      photoPreview.classList.remove('hidden');
+      photoStage.classList.remove('hidden');
+      photoOverlayLayer.replaceChildren();
+      photoOverlayLayer.classList.add('hidden');
+      photoOverlayToggle.classList.add('hidden');
       photoEmpty.classList.add('hidden');
       photoMetaBar.classList.remove('hidden');
       photoMetaText.textContent = `${prepared.width}×${prepared.height} · ${formatBytes(prepared.bytes)} JPEG (ready)`;
@@ -194,7 +243,10 @@
       photoCopyBiBtn.disabled = true;
       photoOutput.replaceChildren();
       photoFoot.classList.add('hidden');
-      photoStatus.textContent = 'Image loaded locally. Click "Recognize & Translate" to run Vision AI.';
+      const engineHint = photoEngineSel.value === 'apple-vision'
+        ? 'Apple Vision (offline, free)'
+        : 'Vision AI';
+      photoStatus.textContent = `Image loaded locally. Click "Recognize & Translate" to run ${engineHint}.`;
     } catch (e) {
       photoStatus.textContent = String(e.message || e);
     }
@@ -205,7 +257,10 @@
     photoRes = null;
     photoFileInput.value = '';
     photoPreview.removeAttribute('src');
-    photoPreview.classList.add('hidden');
+    photoStage.classList.add('hidden');
+    photoOverlayLayer.replaceChildren();
+    photoOverlayLayer.classList.add('hidden');
+    photoOverlayToggle.classList.add('hidden');
     photoEmpty.classList.remove('hidden');
     photoMetaBar.classList.add('hidden');
     photoRunBtn.disabled = true;
@@ -259,9 +314,51 @@
     }
   });
 
+  function renderPhotoOverlays(segs) {
+    photoOverlayLayer.replaceChildren();
+    const withBox = segs
+      .map((seg, idx) => ({ seg, idx }))
+      .filter(({ seg }) => Array.isArray(seg.bbox) && seg.bbox.length === 4);
+    if (withBox.length === 0) {
+      photoOverlayLayer.classList.add('hidden');
+      photoOverlayToggle.classList.add('hidden');
+      return;
+    }
+    photoOverlayToggle.classList.remove('hidden');
+    for (const { seg, idx } of withBox) {
+      const [x, y, w, h] = seg.bbox;
+      const box = document.createElement('div');
+      box.className = 'photo-bbox';
+      box.style.left = `${(x * 100).toFixed(2)}%`;
+      box.style.top = `${(y * 100).toFixed(2)}%`;
+      box.style.width = `${Math.max(2, w * 100).toFixed(2)}%`;
+      box.style.height = `${Math.max(2, h * 100).toFixed(2)}%`;
+      box.title = seg.translation ? `${seg.source}\n${seg.translation}` : seg.source;
+      if (seg.translation) {
+        const tip = document.createElement('span');
+        tip.className = 'photo-bbox-label';
+        tip.textContent = seg.translation;
+        box.append(tip);
+      }
+      box.addEventListener('click', () => {
+        const target = photoOutput.querySelector(`[data-seg-idx="${idx}"]`);
+        if (target) {
+          target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          target.classList.add('seg-flash');
+          setTimeout(() => target.classList.remove('seg-flash'), 900);
+        }
+      });
+      photoOverlayLayer.append(box);
+    }
+    photoOverlayLayer.classList.toggle('hidden', !showPhotoOverlay);
+  }
+
   function renderPhotoResult() {
     photoOutput.replaceChildren();
     photoFoot.classList.add('hidden');
+    photoOverlayLayer.replaceChildren();
+    photoOverlayLayer.classList.add('hidden');
+    photoOverlayToggle.classList.add('hidden');
     if (!photoRes) return;
 
     if (photoRes.status !== 'ok') {
@@ -282,9 +379,25 @@
       return;
     }
 
+    if (photoRes.message) {
+      const warn = document.createElement('div');
+      warn.className = 'ws-error-box';
+      const msg = document.createElement('div');
+      msg.textContent = `OCR succeeded, translation notice: ${photoRes.message}`;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn-sm';
+      btn.textContent = 'Open Translation Settings';
+      btn.addEventListener('click', () => openSettings('translation'));
+      warn.append(msg, btn);
+      photoOutput.append(warn);
+    }
+
     const segs = photoRes.segments || [];
+    renderPhotoOverlays(segs);
     segs.forEach((seg, idx) => {
       const card = document.createElement('div');
+      card.dataset.segIdx = String(idx);
       card.className = `bi-item photo-seg-${seg.kind || 'paragraph'}${seg.line_break && idx > 0 ? ' line-start' : ''}`;
 
       if (seg.kind === 'code') {
@@ -343,6 +456,7 @@
         imageDataUrl: photoDataUrl,
         targetLang: photoLangSel.value || 'auto',
         profileId: photoProfileSel.value || null,
+        engine: photoEngineSel.value || 'vlm',
       });
       photoRes = res;
       if (res.status === 'ok') {
@@ -822,6 +936,7 @@
   window.__hyPhotoDoc = {
     showDictionary: () => setWorkspace('dict'),
     syncAiProfiles,
+    syncPlatformInfo,
     onTranslationSettingsChanged,
   };
 

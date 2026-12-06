@@ -1586,6 +1586,9 @@ document.getElementById('tr-deepl-clear').addEventListener('click', async () => 
 // Clean Card-Based AI Profiles Editor (Items #12, #13, #14)
 const PRESETS = {
   gemini: { name: 'Gemini (Google AI)', base_url: 'https://generativelanguage.googleapis.com/v1beta/openai' },
+  zhipu_cn: { name: 'Zhipu AI (智谱 国内)', base_url: 'https://open.bigmodel.cn/api/paas/v4' },
+  zhipu: { name: 'Zhipu AI (智谱 国际)', base_url: 'https://api.z.ai/api/paas/v4' },
+  openrouter: { name: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1' },
   openai: { name: 'OpenAI', base_url: 'https://api.openai.com/v1' },
   deepseek: { name: 'DeepSeek', base_url: 'https://api.deepseek.com/v1' },
   antigravity: { name: 'Antigravity', base_url: 'http://127.0.0.1:8045/v1' },
@@ -2059,6 +2062,7 @@ invoke('get_platform_info').then((info) => {
   if (trDeeplHint && info.secret_storage) {
     trDeeplHint.textContent = `Stored in ${info.secret_storage}; auto-detects Free (:fx) vs Pro.`;
   }
+  window.__hyPhotoDoc?.syncPlatformInfo?.(info);
 }).catch(() => {});
 
 invoke('get_offline_model_status').then(renderOfflineModelStatus).catch(() => {});

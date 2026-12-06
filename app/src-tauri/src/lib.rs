@@ -668,6 +668,8 @@ fn remove_offline_model(state: tauri::State<AppState>) -> Result<OfflineModelSta
 struct PlatformInfo {
     os: &'static str,
     secret_storage: &'static str,
+    has_native_ocr: bool,
+    native_ocr_label: &'static str,
 }
 
 #[tauri::command]
@@ -675,6 +677,8 @@ fn get_platform_info() -> PlatformInfo {
     PlatformInfo {
         os: platform::os_name(),
         secret_storage: secrets::storage_label(),
+        has_native_ocr: vision::has_native_ocr(),
+        native_ocr_label: vision::native_ocr_label(),
     }
 }
 
@@ -981,15 +985,66 @@ fn active_translation_ai_profile(inner: &Inner) -> Option<AiProfile> {
         .cloned()
 }
 
-/// Phase A manual-only Vision AI photo translation (`PD-01`, D-03).
+/// Phase A manual-only Photo translation (`PD-01`, D-03).
+/// Supports `engine = "apple-vision"` (macOS native offline OCR + translation engine)
+/// and `engine = "vlm"` (OpenAI-compatible Vision AI profile).
 #[tauri::command]
 async fn translate_photo(
     image_data_url: String,
     target_lang: Option<String>,
     profile_id: Option<String>,
+    engine: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<PhotoTranslateResponse, String> {
     let lang = target_lang.unwrap_or_else(|| "auto".to_owned());
+    let chosen_engine = engine.unwrap_or_else(|| {
+        if vision::has_native_ocr() {
+            "apple-vision".to_owned()
+        } else {
+            "vlm".to_owned()
+        }
+    });
+
+    if chosen_engine == "apple-vision" {
+        let (tr_settings, app_data_dir, tr_ai_profile, key, cached) = {
+            let inner = lock(&state)?;
+            let ai_p = active_translation_ai_profile(&inner);
+            let sig = doc_translate::engine_signature(&inner.translation, ai_p.as_ref());
+            let key = vision::cache_key("apple-vision", &sig, &lang, &image_data_url);
+            let cached = inner.photo_cache.get(&key).cloned();
+            (
+                inner.translation.clone(),
+                inner.app_data_dir.clone(),
+                ai_p,
+                key,
+                cached,
+            )
+        };
+        if let Some(mut hit) = cached {
+            hit.cached = true;
+            return Ok(hit);
+        }
+        let res = tauri::async_runtime::spawn_blocking(move || {
+            vision::run_native_ocr_translate(
+                &image_data_url,
+                &tr_settings,
+                &app_data_dir,
+                tr_ai_profile.as_ref(),
+            )
+        })
+        .await
+        .map_err(|e| format!("Apple Vision OCR task failed: {e}"))?;
+        if res.status == "ok" {
+            if let Ok(mut inner) = lock(&state) {
+                if inner.photo_cache.len() >= 24 {
+                    inner.photo_cache.clear();
+                }
+                inner.photo_cache.insert(key, res.clone());
+            }
+        }
+        return Ok(res);
+    }
+
     let (profile, key, cached) = {
         let inner = lock(&state)?;
         let pid = profile_id
@@ -1004,7 +1059,8 @@ async fn translate_photo(
             .or_else(|| inner.ai.profiles.first())
             .cloned()
             .ok_or_else(|| "No AI profile configured".to_owned())?;
-        let key = vision::cache_key(&profile, &lang, &image_data_url);
+        let sig = format!("{}|{}", profile.id, profile.model.trim());
+        let key = vision::cache_key("vlm", &sig, &lang, &image_data_url);
         let cached = inner.photo_cache.get(&key).cloned();
         (profile, key, cached)
     };
