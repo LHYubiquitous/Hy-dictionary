@@ -820,6 +820,8 @@ body.is-mobile .tr-provider-switch {
   line-height: 0;
 }
 body:not(.is-mobile) #photo-camera-btn { display: none; }
+body.is-mobile .settings-tab[data-tab="extension"],
+body.is-mobile .settings-panel[data-panel="extension"] { display: none !important; }
 .photo-preview {
   max-width: 100%;
   max-height: 520px;
