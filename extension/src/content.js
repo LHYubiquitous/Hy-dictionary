@@ -53,6 +53,7 @@
     immersiveDisplayMode: "bilingual",
     immersiveTargetLang: "auto",
     selectionTranslateDisplay: "inline",
+    popoverMaxHits: 1,
   };
 
   let host = null;
@@ -321,6 +322,21 @@
     closeBtn.addEventListener("click", hideFabPanel);
     head.appendChild(closeBtn);
     fabPanel.appendChild(head);
+
+    // Compact shortcut cheat-sheet at top of floating settings
+    const scBox = el(document, "div", "hy-fab-shortcuts");
+    const sc = publicConfig.shortcuts || DEFAULT_SHORTCUTS;
+    for (const item of [
+      { label: "查词", key: formatShortcut(sc.lookupSelection || DEFAULT_SHORTCUTS.lookupSelection) },
+      { label: "整页", key: formatShortcut(sc.translatePage || DEFAULT_SHORTCUTS.translatePage) },
+      { label: "单段", key: formatShortcut(sc.translateSelection || DEFAULT_SHORTCUTS.translateSelection) },
+    ]) {
+      const chip = el(document, "div", "hy-fab-sc-item");
+      chip.appendChild(el(document, "span", "hy-fab-sc-label", item.label));
+      chip.appendChild(el(document, "kbd", "hy-fab-kbd", item.key));
+      scBox.appendChild(chip);
+    }
+    fabPanel.appendChild(scBox);
 
     // Display mode row
     const dispRow = el(document, "div", "hy-fab-row");
@@ -1113,7 +1129,9 @@
 
     const hits = Array.isArray(res.hits) ? res.hits : [];
     if (hits.length > 0) {
-      hits.forEach((hit, idx) => {
+      const maxHits = Number(publicConfig.popoverMaxHits ?? 1);
+      const visibleHits = maxHits > 0 ? hits.slice(0, maxHits) : hits;
+      visibleHits.forEach((hit, idx) => {
         body.appendChild(renderHitCard(document, hit, { collapsed: idx > 0, senseLimit: 3 }));
       });
     } else if (!res.translation) {
