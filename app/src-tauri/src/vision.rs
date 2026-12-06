@@ -25,7 +25,7 @@ unsafe extern "C" {
 }
 
 pub fn has_native_ocr() -> bool {
-    cfg!(target_os = "macos")
+    cfg!(any(target_os = "macos", target_os = "windows"))
 }
 
 pub fn native_ocr_label() -> &'static str {
@@ -33,9 +33,43 @@ pub fn native_ocr_label() -> &'static str {
     {
         "Apple Vision (Offline · Free)"
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        "Windows OCR (Offline · Free)"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         ""
+    }
+}
+
+fn native_ocr_provenance() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "ocr-apple-vision"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "ocr-windows-winrt"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        "ocr-native"
+    }
+}
+
+fn native_ocr_display_name() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "Apple Vision (Offline)"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "Windows OCR (Offline)"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        "Native OCR"
     }
 }
 
@@ -93,13 +127,22 @@ pub struct OcrLine {
     pub bbox: [f32; 4],
 }
 
-#[cfg(target_os = "macos")]
 #[derive(Debug, Deserialize)]
 struct NativeOcrJson {
     #[serde(default)]
     lines: Vec<OcrLine>,
     #[serde(default)]
     error: Option<String>,
+}
+
+pub fn parse_native_ocr_json(json_str: &str) -> Result<Vec<OcrLine>, String> {
+    let trimmed = json_str.trim().trim_start_matches('\u{FEFF}');
+    let parsed: NativeOcrJson = serde_json::from_str(trimmed)
+        .map_err(|e| format!("Failed to parse native OCR output: {e}"))?;
+    if let Some(err) = parsed.error {
+        return Err(err);
+    }
+    Ok(parsed.lines)
 }
 
 pub fn fnv1a_64_hex(bytes: &[u8]) -> String {
@@ -214,17 +257,125 @@ pub fn run_native_ocr_bytes(img_bytes: &[u8]) -> Result<Vec<OcrLine>, String> {
         hy_macos_vision_free(ptr);
         s
     };
-    let parsed: NativeOcrJson = serde_json::from_str(&json_str)
-        .map_err(|e| format!("Failed to parse Apple Vision output: {e}"))?;
-    if let Some(err) = parsed.error {
-        return Err(err);
-    }
-    Ok(parsed.lines)
+    parse_native_ocr_json(&json_str)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+pub fn run_native_ocr_bytes(img_bytes: &[u8]) -> Result<Vec<OcrLine>, String> {
+    if img_bytes.is_empty() {
+        return Err("Image buffer is empty.".to_owned());
+    }
+    struct TempFileGuard(std::path::PathBuf);
+    impl Drop for TempFileGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    let tmp_path = std::env::temp_dir().join(format!(
+        "hy-ocr-{}-{}.img",
+        std::process::id(),
+        fnv1a_64_hex(img_bytes)
+    ));
+    std::fs::write(&tmp_path, img_bytes)
+        .map_err(|e| format!("Failed to stage temp image for Windows OCR: {e}"))?;
+    let _guard = TempFileGuard(tmp_path.clone());
+
+    const WINRT_OCR_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+try {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+        $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+    })[0]
+    function Await-WinRt($op, $resultType) {
+        $task = $asTaskGeneric.MakeGenericMethod($resultType).Invoke($null, @($op))
+        $task.Wait() | Out-Null
+        return $task.Result
+    }
+    $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
+    $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
+    $null = [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
+    $null = [Windows.Media.Ocr.OcrEngine, Windows.Media.Ocr, ContentType=WindowsRuntime]
+    $null = [Windows.Media.Ocr.OcrResult, Windows.Media.Ocr, ContentType=WindowsRuntime]
+    $null = [Windows.Storage.Streams.IRandomAccessStream, Windows.Storage.Streams, ContentType=WindowsRuntime]
+
+    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+    if ($null -eq $engine) {
+        $langs = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
+        if ($langs.Count -gt 0) {
+            $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langs[0])
+        }
+    }
+    if ($null -eq $engine) {
+        Write-Output '{"error":"No Windows OCR language pack installed. Install English/Chinese language pack in Windows Settings, or switch to Vision AI Profile."}'
+        exit 0
+    }
+
+    $path = $env:HY_OCR_IMG_PATH
+    $file = Await-WinRt ([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)) ([Windows.Storage.StorageFile])
+    $stream = Await-WinRt ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+    $decoder = Await-WinRt ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+    $bitmap = Await-WinRt ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+    $pw = [double][Math]::Max(1, $bitmap.PixelWidth)
+    $ph = [double][Math]::Max(1, $bitmap.PixelHeight)
+    $res = Await-WinRt ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+
+    $outLines = @()
+    foreach ($line in $res.Lines) {
+        $txt = $line.Text.Trim()
+        if ([string]::IsNullOrEmpty($txt)) { continue }
+        $minX = 1e9; $minY = 1e9; $maxX = 0.0; $maxY = 0.0
+        foreach ($w in $line.Words) {
+            $r = $w.BoundingRect
+            if ($r.X -lt $minX) { $minX = $r.X }
+            if ($r.Y -lt $minY) { $minY = $r.Y }
+            if (($r.X + $r.Width) -gt $maxX) { $maxX = $r.X + $r.Width }
+            if (($r.Y + $r.Height) -gt $maxY) { $maxY = $r.Y + $r.Height }
+        }
+        if ($minX -gt $maxX) { $minX = 0; $minY = 0; $maxX = $pw; $maxY = $ph }
+        $bx = [Math]::Max(0.0, [Math]::Min(1.0, $minX / $pw))
+        $by = [Math]::Max(0.0, [Math]::Min(1.0, $minY / $ph))
+        $bw = [Math]::Max(0.0, [Math]::Min(1.0 - $bx, ($maxX - $minX) / $pw))
+        $bh = [Math]::Max(0.0, [Math]::Min(1.0 - $by, ($maxY - $minY) / $ph))
+        $outLines += @{ text = $txt; confidence = 1.0; bbox = @($bx, $by, $bw, $bh) }
+    }
+    $stream.Dispose()
+    @{ lines = $outLines } | ConvertTo-Json -Depth 4 -Compress
+} catch {
+    @{ error = $_.Exception.Message } | ConvertTo-Json -Compress
+}
+"#;
+
+    let out = crate::platform::command("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            WINRT_OCR_SCRIPT,
+        ])
+        .env("HY_OCR_IMG_PATH", &tmp_path)
+        .output()
+        .map_err(|e| format!("Failed to invoke Windows WinRT OCR: {e}"))?;
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    if stdout.trim().is_empty() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        return Err(if stderr.is_empty() {
+            "Windows WinRT OCR returned no output.".to_owned()
+        } else {
+            format!("Windows WinRT OCR failed: {stderr}")
+        });
+    }
+    parse_native_ocr_json(&stdout)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn run_native_ocr_bytes(_img_bytes: &[u8]) -> Result<Vec<OcrLine>, String> {
-    Err("Native offline OCR is currently available on macOS (Apple Vision). Select a Vision AI profile instead.".to_owned())
+    Err("Native offline OCR is currently available on macOS (Apple Vision) and Windows (WinRT OCR). Select a Vision AI profile instead.".to_owned())
 }
 
 #[derive(Debug, Clone)]
@@ -342,10 +493,12 @@ pub fn run_native_ocr_translate(
     app_data_dir: &Path,
     ai_profile: Option<&AiProfile>,
 ) -> PhotoTranslateResponse {
+    let prov = native_ocr_provenance();
+    let display = native_ocr_display_name();
     let fail = |status: &'static str, msg: String| PhotoTranslateResponse {
         status,
-        provenance: "ocr-apple-vision",
-        profile_name: "Apple Vision".to_owned(),
+        provenance: prov,
+        profile_name: display.to_owned(),
         model: "offline-ocr".to_owned(),
         detected_lang: String::new(),
         segments: Vec::new(),
@@ -451,15 +604,15 @@ pub fn run_native_ocr_translate(
         .join("\n");
 
     let model_label = if tr_provider.is_empty() {
-        "Apple Vision OCR only".to_owned()
+        format!("{display} OCR only")
     } else {
-        format!("Apple Vision + {tr_provider}")
+        format!("{display} + {tr_provider}")
     };
 
     PhotoTranslateResponse {
         status: "ok",
-        provenance: "ocr-apple-vision",
-        profile_name: "Apple Vision (Offline)".to_owned(),
+        provenance: prov,
+        profile_name: display.to_owned(),
         model: model_label,
         detected_lang: "auto".to_owned(),
         segments,
@@ -905,9 +1058,28 @@ mod tests {
         assert_eq!(res.provenance, "ai-vision");
     }
 
+    #[test]
+    fn parses_native_ocr_json_with_bom_and_errors() {
+        let ok = parse_native_ocr_json(
+            "\u{FEFF}{\"lines\":[{\"text\":\"Hello\",\"confidence\":1.0,\"bbox\":[0.1,0.2,0.3,0.05]}]}",
+        )
+        .unwrap();
+        assert_eq!(ok.len(), 1);
+        assert_eq!(ok[0].text, "Hello");
+        let err = parse_native_ocr_json("{\"error\":\"no language pack\"}").unwrap_err();
+        assert!(err.contains("no language pack"));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_apple_vision_bridge_rejects_corrupt_bytes_cleanly() {
+        let res = run_native_ocr_bytes(b"not a valid image");
+        assert!(res.is_err());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_winrt_ocr_rejects_corrupt_bytes_cleanly() {
         let res = run_native_ocr_bytes(b"not a valid image");
         assert!(res.is_err());
     }

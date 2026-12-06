@@ -97,15 +97,20 @@
   let hasNativeOcr = false;
   let showPhotoOverlay = true;
 
+  let nativeOcrLabel = 'Offline Native OCR';
+
   function syncPhotoEngineControls() {
     const isNative = hasNativeOcr && photoEngineSel.value === 'apple-vision';
     photoProfileSel.classList.toggle('hidden', isNative);
     photoLangSel.classList.toggle('hidden', isNative);
-    photoEngineBadge.textContent = isNative ? 'Apple Vision · Offline Free' : 'Vision AI · Manual';
+    photoEngineBadge.textContent = isNative ? nativeOcrLabel : 'Vision AI · Manual';
   }
 
   function syncPlatformInfo(info) {
     hasNativeOcr = Boolean(info && info.has_native_ocr);
+    if (info && info.native_ocr_label) {
+      nativeOcrLabel = info.native_ocr_label;
+    }
     const nativeOpt = photoEngineSel.querySelector('option[value="apple-vision"]');
     if (nativeOpt) {
       nativeOpt.disabled = !hasNativeOcr;

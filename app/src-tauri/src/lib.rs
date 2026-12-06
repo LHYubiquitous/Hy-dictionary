@@ -1009,7 +1009,7 @@ async fn translate_photo(
         }
     });
 
-    if chosen_engine == "apple-vision" {
+    if chosen_engine == "apple-vision" || chosen_engine == "native-ocr" {
         let (tr_settings, app_data_dir, tr_ai_profile, key, cached) = {
             let inner = lock(&state)?;
             let ai_p = active_translation_ai_profile(&inner);
