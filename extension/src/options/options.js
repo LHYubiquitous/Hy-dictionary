@@ -44,7 +44,6 @@
 
   const saveStatus = document.getElementById("save-status");
   const resetBtn = document.getElementById("reset-btn");
-  const saveBtn = document.getElementById("save-btn");
 
   const DEFAULT_SHORTCUTS = {
     lookupSelection: { altKey: true, ctrlKey: false, shiftKey: false, metaKey: false, code: "KeyD" },
@@ -87,6 +86,15 @@
   let aiModelsState = [];
   let shortcutsState = structuredClone(DEFAULT_SHORTCUTS);
   let recordingTarget = null;
+  let autoSaveTimer = null;
+
+  function scheduleAutoSave() {
+    if (autoSaveTimer) clearTimeout(autoSaveTimer);
+    autoSaveTimer = setTimeout(() => {
+      autoSaveTimer = null;
+      autoSaveSettings();
+    }, 350);
+  }
 
   function moveItem(arr, idx, delta) {
     const next = idx + delta;
@@ -136,6 +144,7 @@
       cb.addEventListener("change", () => {
         p.enabled = cb.checked;
         syncDefaultServiceDropdown();
+        autoSaveSettings();
       });
       left.appendChild(cb);
       left.appendChild(el(document, "span", "", `#${idx + 1} ${p.name}`));
@@ -148,6 +157,7 @@
         moveItem(providersState, idx, -1);
         renderProviders();
         syncDefaultServiceDropdown();
+        autoSaveSettings();
       });
       const downBtn = el(document, "button", "hy-btn hy-btn-xs", "↓");
       downBtn.type = "button";
@@ -156,6 +166,7 @@
         moveItem(providersState, idx, 1);
         renderProviders();
         syncDefaultServiceDropdown();
+        autoSaveSettings();
       });
       actions.appendChild(upBtn);
       actions.appendChild(downBtn);
@@ -172,7 +183,8 @@
         inp.autocomplete = "off";
         inp.placeholder = "DeepL API key (:fx for Free)";
         inp.value = p.apiKey || "";
-        inp.addEventListener("input", () => { p.apiKey = inp.value.trim(); });
+        inp.addEventListener("input", () => { p.apiKey = inp.value.trim(); scheduleAutoSave(); });
+        inp.addEventListener("blur", autoSaveSettings);
         const toggle = el(document, "button", "hy-btn hy-btn-xs", "Show");
         toggle.type = "button";
         toggle.addEventListener("click", () => {
@@ -189,7 +201,8 @@
         inp.style.height = "30px";
         inp.placeholder = "https://example.com/translate";
         inp.value = p.endpoint || "";
-        inp.addEventListener("input", () => { p.endpoint = inp.value.trim(); });
+        inp.addEventListener("input", () => { p.endpoint = inp.value.trim(); scheduleAutoSave(); });
+        inp.addEventListener("blur", autoSaveSettings);
         card.appendChild(inp);
       }
 
@@ -218,6 +231,7 @@
         moveItem(aiModelsState, idx, -1);
         renderAiModels();
         syncDefaultServiceDropdown();
+        autoSaveSettings();
       });
       const downBtn = el(document, "button", "hy-btn hy-btn-xs", "↓");
       downBtn.type = "button";
@@ -226,6 +240,7 @@
         moveItem(aiModelsState, idx, 1);
         renderAiModels();
         syncDefaultServiceDropdown();
+        autoSaveSettings();
       });
       const delBtn = el(document, "button", "hy-btn hy-btn-xs", "Delete");
       delBtn.type = "button";
@@ -233,6 +248,7 @@
         aiModelsState.splice(idx, 1);
         renderAiModels();
         syncDefaultServiceDropdown();
+        autoSaveSettings();
       });
       actions.appendChild(upBtn);
       actions.appendChild(downBtn);
@@ -249,7 +265,9 @@
       nameInp.addEventListener("input", () => {
         m.name = nameInp.value.trim();
         syncDefaultServiceDropdown();
+        scheduleAutoSave();
       });
+      nameInp.addEventListener("blur", autoSaveSettings);
 
       const modelWrap = el(document, "div", "input-inline");
       const modelInp = el(document, "input", "form-control mono");
@@ -259,7 +277,9 @@
       modelInp.addEventListener("input", () => {
         m.model = modelInp.value.trim();
         syncDefaultServiceDropdown();
+        scheduleAutoSave();
       });
+      modelInp.addEventListener("blur", autoSaveSettings);
       const fetchBtn = el(document, "button", "hy-btn hy-btn-xs", "Fetch 获取");
       fetchBtn.type = "button";
       fetchBtn.title = "Fetch models from /models 获取模型列表";
@@ -270,7 +290,8 @@
       urlInp.type = "url";
       urlInp.placeholder = "Base URL";
       urlInp.value = m.baseUrl || "";
-      urlInp.addEventListener("input", () => { m.baseUrl = urlInp.value.trim(); });
+      urlInp.addEventListener("input", () => { m.baseUrl = urlInp.value.trim(); scheduleAutoSave(); });
+      urlInp.addEventListener("blur", autoSaveSettings);
 
       const keyWrap = el(document, "div", "input-inline");
       const keyInp = el(document, "input", "form-control mono");
@@ -278,7 +299,8 @@
       keyInp.autocomplete = "off";
       keyInp.placeholder = "API Key";
       keyInp.value = m.apiKey || "";
-      keyInp.addEventListener("input", () => { m.apiKey = keyInp.value.trim(); });
+      keyInp.addEventListener("input", () => { m.apiKey = keyInp.value.trim(); scheduleAutoSave(); });
+      keyInp.addEventListener("blur", autoSaveSettings);
       const showBtn = el(document, "button", "hy-btn hy-btn-xs", "Show");
       showBtn.type = "button";
       showBtn.addEventListener("click", () => {
@@ -305,6 +327,7 @@
         m.model = fetchSelect.value;
         modelInp.value = fetchSelect.value;
         syncDefaultServiceDropdown();
+        autoSaveSettings();
       });
       const fetchMsg = el(document, "div", "hint");
       fetchRow.appendChild(fetchSelect);
@@ -361,6 +384,7 @@
             m.model = resp.models[0];
             modelInp.value = m.model;
             syncDefaultServiceDropdown();
+            autoSaveSettings();
           }
           renderFetchedPicker(resp.models);
         } else {
@@ -524,6 +548,11 @@
     ctrl?.addEventListener("change", autoSaveSettings);
   }
 
+  for (const textCtrl of [bridgeUrl, bridgeToken, blockedSites]) {
+    textCtrl?.addEventListener("input", scheduleAutoSave);
+    textCtrl?.addEventListener("blur", autoSaveSettings);
+  }
+
   standaloneAiEnabled.addEventListener("change", () => {
     renderAiModels();
     syncDefaultServiceDropdown();
@@ -541,6 +570,7 @@
     });
     renderAiModels();
     syncDefaultServiceDropdown();
+    autoSaveSettings();
   });
 
   resetShortcutsBtn.addEventListener("click", () => {
@@ -570,27 +600,9 @@
     if (res?.ok) {
       const n = Number(res.sources || 0);
       showBridgeNotice("ok", `Connected ✓ · v${res.version || "0.1.0"} · ${n} local dict${n === 1 ? "" : "s"}`);
+      autoSaveSettings();
     } else {
       showBridgeNotice("err", res?.error || "Connection failed");
-    }
-  });
-
-  saveBtn.addEventListener("click", async () => {
-    saveBtn.disabled = true;
-    saveStatus.textContent = "Saving…";
-    const resp = await sendMessage({
-      type: "HY_SAVE_SETTINGS",
-      settings: collectForm(),
-    });
-    saveBtn.disabled = false;
-    if (resp?.ok && resp.settings) {
-      populateForm(resp.settings);
-      saveStatus.textContent = "Saved ✓";
-      setTimeout(() => {
-        if (saveStatus.textContent === "Saved ✓") saveStatus.textContent = "";
-      }, 2200);
-    } else {
-      saveStatus.textContent = `Error: ${resp?.error || "save failed"}`;
     }
   });
 
