@@ -47,6 +47,7 @@
   // Document Translate DOM
   const docFileInput = document.getElementById('doc-file-input');
   const docImportBtn = document.getElementById('doc-import-btn');
+  const docLangSel = document.getElementById('doc-lang');
   const docEmptyImportBtn = document.getElementById('doc-empty-import-btn');
   const docModeToggle = document.getElementById('doc-mode-toggle');
   const docTranslateAllBtn = document.getElementById('doc-translate-all');
@@ -117,7 +118,6 @@
   function syncPhotoEngineControls() {
     const isNative = isUsingNativePhotoOcr();
     photoProfileSel.classList.toggle('hidden', isNative);
-    photoLangSel.classList.toggle('hidden', isNative);
     photoEngineBadge.textContent = isNative ? 'Offline OCR' : 'Vision AI';
   }
 
@@ -158,8 +158,13 @@
     if (photoDataUrl && !isUsingNativePhotoOcr()) runPhotoTranslate();
   });
   photoLangSel.addEventListener('change', () => {
-    if (photoDataUrl && !isUsingNativePhotoOcr()) runPhotoTranslate();
+    localStorage.setItem('hy_photo_target_lang', photoLangSel.value || 'auto');
+    if (photoDataUrl) runPhotoTranslate();
   });
+  const savedPhotoLang = localStorage.getItem('hy_photo_target_lang');
+  if (savedPhotoLang && ['auto', 'zh', 'en', 'ru'].includes(savedPhotoLang)) {
+    photoLangSel.value = savedPhotoLang;
+  }
   syncPhotoEngineControls();
 
   photoOverlayToggle.addEventListener('click', () => {
@@ -610,6 +615,18 @@
   let docTranslating = false;
   let docCancelFlag = false;
   let docLastSource = null; // { kind: 'path', path } | { kind: 'content', title, content, format }
+  const savedDocLang = localStorage.getItem('hy_doc_target_lang');
+  if (docLangSel && savedDocLang && ['auto', 'zh', 'en', 'ru'].includes(savedDocLang)) {
+    docLangSel.value = savedDocLang;
+  }
+  function currentDocTargetLang() {
+    const v = docLangSel?.value || 'auto';
+    return v === 'auto' ? null : v;
+  }
+  docLangSel?.addEventListener('change', () => {
+    localStorage.setItem('hy_doc_target_lang', docLangSel.value || 'auto');
+    onTranslationSettingsChanged();
+  });
 
   function syncDocModeButtons() {
     docModeToggle.querySelectorAll('.tr-seg-btn').forEach((btn) => {
@@ -841,6 +858,7 @@
         title: file.name || 'Untitled.md',
         content,
         format: '',
+        targetLang: currentDocTargetLang(),
       });
       applyLoadedDocument(loaded, {
         kind: 'content',
@@ -878,7 +896,10 @@
           await window.__hyPdfReader?.openFromPath?.(picked);
           return;
         }
-        const loaded = await invoke('load_text_document', { path: picked });
+        const loaded = await invoke('load_text_document', {
+          path: picked,
+          targetLang: currentDocTargetLang(),
+        });
         applyLoadedDocument(loaded, { kind: 'path', path: picked });
         return;
       }
@@ -923,6 +944,7 @@
         docHash: currentDoc.doc_hash,
         block,
         bypassCache,
+        targetLang: currentDocTargetLang(),
       });
       if (res.status === 'ok' && res.result) {
         docTranslations[block.hash] = res.result;
@@ -1090,7 +1112,7 @@
   docExportHtmlBtn.addEventListener('click', () => exportCurrentDocument('html'));
 
   async function onTranslationSettingsChanged() {
-    if (activeWorkspace === 'photo' && photoDataUrl && isUsingNativePhotoOcr()) {
+    if (activeWorkspace === 'photo' && photoDataUrl) {
       runPhotoTranslate();
     }
     if (window.__hyPdfReader?.isActive?.()) {
@@ -1101,12 +1123,16 @@
     try {
       let reloaded = null;
       if (docLastSource.kind === 'path') {
-        reloaded = await invoke('load_text_document', { path: docLastSource.path });
+        reloaded = await invoke('load_text_document', {
+          path: docLastSource.path,
+          targetLang: currentDocTargetLang(),
+        });
       } else {
         reloaded = await invoke('parse_text_document', {
           title: docLastSource.title,
           content: docLastSource.content,
           format: docLastSource.format,
+          targetLang: currentDocTargetLang(),
         });
       }
       if (reloaded) {
@@ -1124,6 +1150,7 @@
     openPhotoFromDataUrl: loadPhotoDataUrlDirectly,
     showDocError,
     getDocDisplayMode: () => docDisplayMode,
+    getDocTargetLang: () => currentDocTargetLang(),
     isDocWorkspaceActive: () => activeWorkspace === 'doc',
   };
 

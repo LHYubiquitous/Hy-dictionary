@@ -219,8 +219,12 @@ button:hover, select:hover { background: var(--surface-hover); }
 .tr-top-actions {
   display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap;
 }
-.tr-provider-switch {
+.tr-provider-switch,
+.tr-lang-switch {
   height: 28px; padding: 2px 8px; font-size: 12px; max-width: 190px;
+}
+.tr-lang-switch {
+  max-width: 118px;
 }
 .tr-text {
   font-size: calc(15px * var(--content-scale, 1)); line-height: 1.6; font-weight: 500;
@@ -612,7 +616,8 @@ body.is-mobile .ai-card-summary {
   touch-action: manipulation;
   cursor: pointer;
 }
-body.is-mobile .tr-provider-switch {
+body.is-mobile .tr-provider-switch,
+body.is-mobile .tr-lang-switch {
   height: 36px;
   max-width: 170px;
 }
