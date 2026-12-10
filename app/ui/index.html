@@ -320,9 +320,9 @@
           <div class="panel-toolbar">
             <div class="toolbar-info">
               <div id="sources-summary" class="settings-group-title">Dictionaries (0)</div>
-              <div id="sources-hint" class="settings-hint">Drag any row to reorder.</div>
+              <div id="sources-hint" class="settings-hint">Drag any row to reorder. Supports .mdx, StarDict (.ifo), and .csv / .tsv / .json glossaries.</div>
             </div>
-            <button id="import" type="button" class="btn-primary">+ Import .mdx…</button>
+            <button id="import" type="button" class="btn-primary">+ Import Dictionary…</button>
           </div>
           <div class="table-wrap desktop-dict-table">
             <table class="dict-table">
@@ -340,6 +340,18 @@
             </table>
           </div>
           <div id="sources-mobile-list" class="sources-mobile-list"></div>
+
+          <div class="settings-group open-packs-group">
+            <div class="panel-toolbar open-packs-head">
+              <div class="toolbar-info">
+                <div class="settings-group-title">Get Open Dictionaries</div>
+                <div id="packs-status-hint" class="settings-hint">Verified open-source &amp; domain dictionaries with explicit licenses and SHA-256 checks.</div>
+              </div>
+              <button id="packs-refresh" type="button" class="btn-sm">Refresh Catalog</button>
+            </div>
+            <div id="packs-domain-filters" class="pack-filter-bar" role="tablist" aria-label="Filter open dictionaries by domain"></div>
+            <div id="packs-list" class="packs-list"></div>
+          </div>
         </section>
 
         <!-- Tab 2: Display -->

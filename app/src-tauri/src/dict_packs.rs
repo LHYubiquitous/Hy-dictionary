@@ -1,0 +1,794 @@
+//! Open-Source & Domain Dictionary Pack Center (`OD-02` / `OD-03`).
+//!
+//! Manages:
+//! - Auto-registration of the bundled MIT starter dictionary (`Hy-Core Open English-Chinese · MIT`)
+//!   on first launch at lowest default priority so user-imported MDX dictionaries rank higher.
+//! - Curated Open Dictionary Pack manifest (embedded fallback + optional remote refresh).
+//! - Streaming downloads with progress reporting, strict SHA-256 verification, atomic staging
+//!   under `app_data_dir/dictionaries/packs/<id>/`, clean rollback on error, and clean uninstall.
+
+use hy_core::catalog::{self, Catalog, Source};
+use serde::{Deserialize, Serialize};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+pub const STARTER_PACK_ID: &str = "hy-starter-en-zh";
+const MAX_PACK_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
+const EMBEDDED_MANIFEST_JSON: &str = include_str!("../resources/open_packs_manifest.json");
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackManifest {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub remote_manifest_url: Option<String>,
+    #[serde(default)]
+    pub packs: Vec<PackSpec>,
+}
+
+fn default_schema_version() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackSpec {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub domain: String,
+    pub format: String,
+    pub filename: String,
+    #[serde(default)]
+    pub bundled_resource: Option<String>,
+    pub entry_count: u64,
+    pub size_bytes: u64,
+    pub license: String,
+    pub attribution_url: String,
+    pub download_url: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PackStatusDto {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub domain: String,
+    pub format: String,
+    pub entry_count: u64,
+    pub size_bytes: u64,
+    pub license: String,
+    pub attribution_url: String,
+    pub download_url: String,
+    pub sha256: String,
+    pub installed: bool,
+    pub source_id: Option<u32>,
+    pub bundled_available: bool,
+    pub installable: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PackProgressEvent {
+    pub pack_id: String,
+    pub phase: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: Option<u8>,
+    pub message: String,
+}
+
+/// Pure-Rust FIPS 180-4 SHA-256 implementation (zero extra crate dependencies).
+#[derive(Clone)]
+pub struct Sha256 {
+    state: [u32; 8],
+    buffer: [u8; 64],
+    buffer_len: usize,
+    total_bits: u64,
+}
+
+impl Sha256 {
+    const H0: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+
+    pub fn new() -> Self {
+        Self {
+            state: Self::H0,
+            buffer: [0u8; 64],
+            buffer_len: 0,
+            total_bits: 0,
+        }
+    }
+
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.total_bits = self.total_bits.wrapping_add((data.len() as u64) << 3);
+        if self.buffer_len > 0 {
+            let need = 64 - self.buffer_len;
+            if data.len() < need {
+                self.buffer[self.buffer_len..self.buffer_len + data.len()].copy_from_slice(data);
+                self.buffer_len += data.len();
+                return;
+            }
+            self.buffer[self.buffer_len..64].copy_from_slice(&data[..need]);
+            let block = self.buffer;
+            self.compress(&block);
+            self.buffer_len = 0;
+            data = &data[need..];
+        }
+        while data.len() >= 64 {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(&data[..64]);
+            self.compress(&block);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buffer[..data.len()].copy_from_slice(data);
+            self.buffer_len = data.len();
+        }
+    }
+
+    fn compress(&mut self, block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                block[i * 4],
+                block[i * 4 + 1],
+                block[i * 4 + 2],
+                block[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(Self::K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        self.state[0] = self.state[0].wrapping_add(a);
+        self.state[1] = self.state[1].wrapping_add(b);
+        self.state[2] = self.state[2].wrapping_add(c);
+        self.state[3] = self.state[3].wrapping_add(d);
+        self.state[4] = self.state[4].wrapping_add(e);
+        self.state[5] = self.state[5].wrapping_add(f);
+        self.state[6] = self.state[6].wrapping_add(g);
+        self.state[7] = self.state[7].wrapping_add(h);
+    }
+
+    pub fn finalize_hex(mut self) -> String {
+        let mut pad = [0u8; 64];
+        pad[0] = 0x80;
+        let pad_len = if self.buffer_len < 56 {
+            56 - self.buffer_len
+        } else {
+            120 - self.buffer_len
+        };
+        let total_bits = self.total_bits;
+        if pad_len <= 64 {
+            self.update(&pad[..pad_len]);
+        } else {
+            self.update(&pad[..64]);
+            self.update(&[0u8; 64][..pad_len - 64]);
+        }
+        self.update(&total_bits.to_be_bytes());
+        let mut out = String::with_capacity(64);
+        for word in self.state {
+            out.push_str(&format!("{word:08x}"));
+        }
+        out
+    }
+
+    #[cfg(test)]
+    pub fn hash_bytes(bytes: &[u8]) -> String {
+        let mut h = Self::new();
+        h.update(bytes);
+        h.finalize_hex()
+    }
+
+    pub fn hash_file(path: &Path) -> Result<String, String> {
+        let mut f = std::fs::File::open(path).map_err(|e| format!("open for sha256 failed: {e}"))?;
+        let mut h = Self::new();
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = f.read(&mut buf).map_err(|e| format!("read for sha256 failed: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            h.update(&buf[..n]);
+        }
+        Ok(h.finalize_hex())
+    }
+}
+
+pub fn is_valid_pack_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+pub fn is_valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn embedded_manifest() -> PackManifest {
+    serde_json::from_str(EMBEDDED_MANIFEST_JSON).unwrap_or(PackManifest {
+        schema_version: 1,
+        remote_manifest_url: None,
+        packs: Vec::new(),
+    })
+}
+
+fn manifest_cache_path(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join("open_packs_manifest_cache.json")
+}
+
+/// Loads cached remote manifest if valid, merging with embedded fallback so bundled packs remain available.
+pub fn load_manifest(app_data_dir: &Path) -> PackManifest {
+    let embedded = embedded_manifest();
+    let cache_path = manifest_cache_path(app_data_dir);
+    let Ok(text) = std::fs::read_to_string(&cache_path) else {
+        return embedded;
+    };
+    let Ok(cached) = serde_json::from_str::<PackManifest>(&text) else {
+        return embedded;
+    };
+    if cached.packs.is_empty() {
+        return embedded;
+    }
+    // Preserve bundled_resource pointers from embedded manifest when IDs match.
+    let mut merged = cached;
+    for pack in &mut merged.packs {
+        if pack.bundled_resource.is_none() {
+            if let Some(emb) = embedded.packs.iter().find(|e| e.id == pack.id) {
+                pack.bundled_resource = emb.bundled_resource.clone();
+            }
+        }
+    }
+    for emb in embedded.packs {
+        if !merged.packs.iter().any(|p| p.id == emb.id) {
+            merged.packs.push(emb);
+        }
+    }
+    merged
+}
+
+/// Refreshes the open-source pack catalog manifest from GitHub Releases (or override URL).
+pub fn refresh_manifest(
+    app_data_dir: &Path,
+    url_override: Option<&str>,
+) -> Result<PackManifest, String> {
+    let base = embedded_manifest();
+    let url = url_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(base.remote_manifest_url.as_deref())
+        .ok_or_else(|| "No remote pack manifest URL configured".to_owned())?;
+    let no_proxy = crate::http::is_local_or_lan_endpoint(url);
+    let resp = crate::http::get_bytes(url, &[("Accept", "application/json")], 15, no_proxy)?;
+    if !resp.is_success() {
+        return Err(format!("Manifest refresh failed with HTTP {}", resp.status));
+    }
+    let parsed: PackManifest = serde_json::from_slice(&resp.body)
+        .map_err(|e| format!("Invalid remote pack manifest JSON: {e}"))?;
+    if parsed.packs.is_empty() {
+        return Err("Remote pack manifest contains no packs".to_owned());
+    }
+    for p in &parsed.packs {
+        if !is_valid_pack_id(&p.id) || p.license.trim().is_empty() {
+            return Err(format!("Remote manifest has invalid pack entry `{}`", p.id));
+        }
+    }
+    let serialized = serde_json::to_string_pretty(&parsed).map_err(|e| e.to_string())?;
+    crate::platform::atomic_write(&manifest_cache_path(app_data_dir), serialized.as_bytes())?;
+    Ok(load_manifest(app_data_dir))
+}
+
+/// Resolves a bundled resource file across macOS/Windows/Linux/iOS/Android runtime layouts
+/// and local `cargo test` / dev runs.
+pub fn resolve_bundled_resource(resource_dir: Option<&Path>, rel_path: &str) -> Option<PathBuf> {
+    if rel_path.contains("..") || rel_path.starts_with('/') || rel_path.starts_with('\\') {
+        return None;
+    }
+    if let Some(rdir) = resource_dir {
+        let p1 = rdir.join("resources").join(rel_path);
+        if p1.is_file() {
+            return Some(p1);
+        }
+        let p2 = rdir.join(rel_path);
+        if p2.is_file() {
+            return Some(p2);
+        }
+    }
+    let dev = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("resources")
+        .join(rel_path);
+    if dev.is_file() {
+        return Some(dev);
+    }
+    None
+}
+
+pub fn list_pack_statuses(
+    app_data_dir: &Path,
+    resource_dir: Option<&Path>,
+    catalog: &Catalog,
+) -> Vec<PackStatusDto> {
+    let manifest = load_manifest(app_data_dir);
+    manifest
+        .packs
+        .into_iter()
+        .map(|p| {
+            let installed_src = catalog.find_by_pack_id(&p.id);
+            let bundled_available = p
+                .bundled_resource
+                .as_deref()
+                .and_then(|rel| resolve_bundled_resource(resource_dir, rel))
+                .is_some();
+            let has_verified_remote =
+                !p.download_url.trim().is_empty() && is_valid_sha256_hex(p.sha256.trim());
+            PackStatusDto {
+                id: p.id,
+                name: p.name,
+                description: p.description,
+                domain: p.domain,
+                format: p.format,
+                entry_count: p.entry_count,
+                size_bytes: p.size_bytes,
+                license: p.license,
+                attribution_url: p.attribution_url,
+                download_url: p.download_url,
+                sha256: p.sha256,
+                installed: installed_src.is_some(),
+                source_id: installed_src.map(|s| s.id),
+                bundled_available,
+                installable: bundled_available || has_verified_remote,
+            }
+        })
+        .collect()
+}
+
+/// Atomically installs a pack (from bundled resource when available, or via verified HTTPS download)
+/// into `app_data_dir/dictionaries/packs/<pack.id>/`, verifies SHA-256 and dictionary integrity,
+/// and returns a validated `Source` ready to add to the catalog.
+pub fn install_pack_to_storage<F>(
+    app_data_dir: &Path,
+    resource_dir: Option<&Path>,
+    pack: &PackSpec,
+    mut on_progress: F,
+) -> Result<Source, String>
+where
+    F: FnMut(PackProgressEvent),
+{
+    if !is_valid_pack_id(&pack.id) {
+        return Err(format!("Invalid pack id `{}`", pack.id));
+    }
+    let clean_filename = crate::mobile_import::sanitize_import_filename(&pack.filename)
+        .ok_or_else(|| "Invalid pack filename in manifest".to_owned())?;
+
+    let packs_root = app_data_dir.join("dictionaries").join("packs");
+    std::fs::create_dir_all(&packs_root)
+        .map_err(|e| format!("Failed to create packs directory: {e}"))?;
+
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let staging_dir = packs_root.join(format!(".staging-{}-{nonce}", pack.id));
+    std::fs::create_dir_all(&staging_dir)
+        .map_err(|e| format!("Failed to create staging dir: {e}"))?;
+
+    let cleanup = |dir: &Path| {
+        let _ = std::fs::remove_dir_all(dir);
+    };
+
+    let staged_file = staging_dir.join(&clean_filename);
+    let expected_sha = pack.sha256.trim().to_ascii_lowercase();
+
+    let bundled_path = pack
+        .bundled_resource
+        .as_deref()
+        .and_then(|rel| resolve_bundled_resource(resource_dir, rel));
+
+    let actual_sha = if let Some(src_path) = bundled_path {
+        on_progress(PackProgressEvent {
+            pack_id: pack.id.clone(),
+            phase: "downloading".to_owned(),
+            downloaded_bytes: 0,
+            total_bytes: Some(pack.size_bytes),
+            percent: Some(25),
+            message: "Copying bundled open-source pack…".to_owned(),
+        });
+        if let Err(e) = std::fs::copy(&src_path, &staged_file) {
+            cleanup(&staging_dir);
+            return Err(format!("Failed to copy bundled pack: {e}"));
+        }
+        on_progress(PackProgressEvent {
+            pack_id: pack.id.clone(),
+            phase: "verifying".to_owned(),
+            downloaded_bytes: pack.size_bytes,
+            total_bytes: Some(pack.size_bytes),
+            percent: Some(75),
+            message: "Verifying SHA-256 checksum…".to_owned(),
+        });
+        match Sha256::hash_file(&staged_file) {
+            Ok(h) => h,
+            Err(e) => {
+                cleanup(&staging_dir);
+                return Err(e);
+            }
+        }
+    } else {
+        let url = pack.download_url.trim();
+        if url.is_empty() {
+            cleanup(&staging_dir);
+            return Err("Pack has no download URL".to_owned());
+        }
+        if !is_valid_sha256_hex(&expected_sha) {
+            cleanup(&staging_dir);
+            return Err("Pack manifest is missing a valid SHA-256 checksum; refusing unverified download.".to_owned());
+        }
+        let no_proxy = crate::http::is_local_or_lan_endpoint(url);
+        let pid = pack.id.clone();
+        let fallback_total = (pack.size_bytes > 0).then_some(pack.size_bytes);
+        let mut last_pct: Option<u8> = None;
+        let dl_res = crate::http::download_to_file_with_progress(
+            url,
+            &staged_file,
+            300,
+            MAX_PACK_DOWNLOAD_BYTES,
+            no_proxy,
+            |downloaded, total| {
+                let eff_total = total.or(fallback_total);
+                let pct = eff_total
+                    .filter(|&t| t > 0)
+                    .map(|t| ((downloaded.saturating_mul(100)) / t).min(100) as u8);
+                if pct != last_pct || downloaded == 0 {
+                    last_pct = pct;
+                    on_progress(PackProgressEvent {
+                        pack_id: pid.clone(),
+                        phase: "downloading".to_owned(),
+                        downloaded_bytes: downloaded,
+                        total_bytes: eff_total,
+                        percent: pct,
+                        message: match pct {
+                            Some(p) => format!("Downloading… {p}%"),
+                            None => format!("Downloading… {} KB", downloaded / 1024),
+                        },
+                    });
+                }
+            },
+        );
+        match dl_res {
+            Ok((_bytes, hash)) => {
+                on_progress(PackProgressEvent {
+                    pack_id: pack.id.clone(),
+                    phase: "verifying".to_owned(),
+                    downloaded_bytes: pack.size_bytes,
+                    total_bytes: Some(pack.size_bytes),
+                    percent: Some(95),
+                    message: "Verifying SHA-256 checksum…".to_owned(),
+                });
+                hash
+            }
+            Err(e) => {
+                cleanup(&staging_dir);
+                return Err(e);
+            }
+        }
+    };
+
+    if is_valid_sha256_hex(&expected_sha) && actual_sha != expected_sha {
+        cleanup(&staging_dir);
+        return Err(format!(
+            "SHA-256 verification failed for `{}` (expected {expected_sha}, got {actual_sha})",
+            pack.id
+        ));
+    }
+
+    on_progress(PackProgressEvent {
+        pack_id: pack.id.clone(),
+        phase: "indexing".to_owned(),
+        downloaded_bytes: pack.size_bytes,
+        total_bytes: Some(pack.size_bytes),
+        percent: Some(98),
+        message: "Validating dictionary structure…".to_owned(),
+    });
+
+    if let Err(e) = catalog::inspect(&staged_file) {
+        cleanup(&staging_dir);
+        return Err(format!("Pack validation failed: {e}"));
+    }
+
+    let final_dir = packs_root.join(&pack.id);
+    let backup_dir = packs_root.join(format!(".old-{}-{nonce}", pack.id));
+    let had_existing = final_dir.exists();
+    if had_existing {
+        if let Err(e) = std::fs::rename(&final_dir, &backup_dir) {
+            cleanup(&staging_dir);
+            return Err(format!("Failed preparing pack replacement: {e}"));
+        }
+    }
+    if let Err(e) = std::fs::rename(&staging_dir, &final_dir) {
+        cleanup(&staging_dir);
+        if had_existing {
+            let _ = std::fs::rename(&backup_dir, &final_dir);
+        }
+        return Err(format!("Failed activating pack directory: {e}"));
+    }
+    if had_existing {
+        cleanup(&backup_dir);
+    }
+
+    let final_file = final_dir.join(&clean_filename);
+    let mut source = catalog::inspect(&final_file).map_err(|e| {
+        cleanup(&final_dir);
+        format!("Failed inspecting activated pack: {e}")
+    })?;
+    source.name = pack.name.clone();
+    source.pack_id = Some(pack.id.clone());
+    source.license = Some(pack.license.clone());
+    source.attribution_url = Some(pack.attribution_url.clone());
+    source.is_builtin = pack.id == STARTER_PACK_ID;
+
+    on_progress(PackProgressEvent {
+        pack_id: pack.id.clone(),
+        phase: "done".to_owned(),
+        downloaded_bytes: pack.size_bytes,
+        total_bytes: Some(pack.size_bytes),
+        percent: Some(100),
+        message: "Installed".to_owned(),
+    });
+
+    Ok(source)
+}
+
+/// Auto-registers the built-in MIT starter dictionary on first launch (only when
+/// `catalog.starter_initialized == false`). Returns `Some(source_id)` if registered.
+pub fn ensure_starter_dictionary(
+    app_data_dir: &Path,
+    resource_dir: Option<&Path>,
+    catalog: &mut Catalog,
+) -> Option<u32> {
+    if catalog.starter_initialized {
+        return None;
+    }
+    if catalog.find_by_pack_id(STARTER_PACK_ID).is_some() {
+        catalog.starter_initialized = true;
+        return None;
+    }
+    let manifest = embedded_manifest();
+    let starter_spec = manifest.packs.iter().find(|p| p.id == STARTER_PACK_ID)?;
+    let source = match install_pack_to_storage(app_data_dir, resource_dir, starter_spec, |_| {}) {
+        Ok(src) => src,
+        Err(e) => {
+            eprintln!("starter dictionary init skipped: {e}");
+            return None;
+        }
+    };
+    match catalog.add(source) {
+        Ok(id) => {
+            catalog.starter_initialized = true;
+            Some(id)
+        }
+        Err(e) => {
+            eprintln!("starter dictionary catalog add failed: {e}");
+            None
+        }
+    }
+}
+
+/// Removes an installed pack's directory under `app_data_dir/dictionaries/packs/<pack_id>/`.
+pub fn uninstall_pack_files(app_data_dir: &Path, pack_id: &str) {
+    if !is_valid_pack_id(pack_id) {
+        return;
+    }
+    let dir = app_data_dir.join("dictionaries").join("packs").join(pack_id);
+    if dir.is_dir() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hy_core::glossary::{write_hydict_tsv_gz, GlossaryEntry, GlossaryMetadata};
+    use hy_core::structured::{self, StructuredStatus};
+    use hy_core::Dictionary;
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    #[test]
+    fn sha256_matches_nist_test_vectors() {
+        assert_eq!(
+            Sha256::hash_bytes(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            Sha256::hash_bytes(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            Sha256::hash_bytes(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+    }
+
+    #[test]
+    fn pack_download_sha256_verification_rollback_and_uninstall() {
+        let root = std::env::temp_dir().join(format!("hy-packs-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let pack_src = root.join("sample.hydict.tsv.gz");
+        write_hydict_tsv_gz(
+            &pack_src,
+            &GlossaryMetadata {
+                name: Some("Sample Open Pack".into()),
+                license: Some("MIT".into()),
+                attribution_url: Some("https://example.org".into()),
+                domain: Some("Computer Science".into()),
+            },
+            &[GlossaryEntry {
+                headword: "algorithm".into(),
+                phonetic: Some("ˈælɡərɪðəm".into()),
+                pos: Some("noun".into()),
+                definition: Some("A step-by-step computational procedure".into()),
+                translation: Some("算法".into()),
+                domain_or_note: Some("Computer Science".into()),
+                examples: vec![],
+            }],
+        )
+        .unwrap();
+        let pack_bytes = std::fs::read(&pack_src).unwrap();
+        let valid_sha = Sha256::hash_bytes(&pack_bytes);
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().unwrap();
+        let bytes_for_srv = pack_bytes.clone();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut req = [0u8; 1024];
+                let _ = sock.read(&mut req);
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    bytes_for_srv.len()
+                );
+                sock.write_all(head.as_bytes()).unwrap();
+                sock.write_all(&bytes_for_srv).unwrap();
+                sock.flush().unwrap();
+            }
+        });
+
+        let app_dir = root.join("appdata");
+        let base_spec = PackSpec {
+            id: "test-cs-pack".into(),
+            name: "Test CS Pack".into(),
+            description: "Test".into(),
+            domain: "Computer Science".into(),
+            format: "hydict".into(),
+            filename: "test-cs.hydict.tsv.gz".into(),
+            bundled_resource: None,
+            entry_count: 1,
+            size_bytes: pack_bytes.len() as u64,
+            license: "MIT".into(),
+            attribution_url: "https://example.org".into(),
+            download_url: format!("http://{addr}/test-cs.hydict.tsv.gz"),
+            sha256: "0".repeat(64), // deliberately wrong first
+        };
+
+        // 1. Mismatched SHA-256 must fail and leave zero staging or active files behind.
+        let err = install_pack_to_storage(&app_dir, None, &base_spec, |_| {}).unwrap_err();
+        assert!(err.contains("SHA-256 verification failed"), "got: {err}");
+        let packs_dir = app_dir.join("dictionaries").join("packs");
+        let entries: Vec<_> = std::fs::read_dir(&packs_dir).unwrap().flatten().collect();
+        assert!(entries.is_empty(), "staging must be cleaned up on checksum failure");
+
+        // 2. Valid SHA-256 succeeds, activates atomically, and produces structured bilingual results.
+        let mut ok_spec = base_spec.clone();
+        ok_spec.sha256 = valid_sha;
+        let mut phases = Vec::new();
+        let src = install_pack_to_storage(&app_dir, None, &ok_spec, |ev| {
+            phases.push(ev.phase);
+        })
+        .unwrap();
+        assert_eq!(src.pack_id.as_deref(), Some("test-cs-pack"));
+        assert_eq!(src.license.as_deref(), Some("MIT"));
+        assert!(phases.contains(&"downloading".to_owned()));
+        assert!(phases.contains(&"verifying".to_owned()));
+        assert!(phases.contains(&"done".to_owned()));
+
+        let dict = Dictionary::open(&src.mdx).unwrap();
+        let hits = dict.lookup("algorithms").unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].headword, "algorithm");
+        let st = structured::extract(&hits[0].raw);
+        assert_eq!(st.status, StructuredStatus::Structured);
+        assert_eq!(st.groups[0].senses[0].definition_zh.as_deref(), Some("算法"));
+        drop(dict);
+
+        // 3. Clean uninstall removes the pack folder completely.
+        uninstall_pack_files(&app_dir, "test-cs-pack");
+        assert!(!packs_dir.join("test-cs-pack").exists());
+
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn starter_dictionary_auto_registers_and_returns_structured_bilingual_entries() {
+        let root = std::env::temp_dir().join(format!("hy-starter-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let mut catalog = Catalog::default();
+        let id = ensure_starter_dictionary(&root, None, &mut catalog)
+            .expect("bundled MIT starter dictionary must auto-register on fresh launch");
+        assert!(catalog.starter_initialized);
+        let src = catalog.get(id).unwrap();
+        assert!(src.is_builtin);
+        assert_eq!(src.controls.priority, hy_core::catalog::DEFAULT_BUILTIN_PRIORITY);
+        assert_eq!(src.license.as_deref(), Some("MIT"));
+
+        let dict = Dictionary::open(&src.mdx).unwrap();
+        for word in ["run", "algorithm", "ephemeral"] {
+            let hits = dict.lookup(word).unwrap();
+            assert!(!hits.is_empty(), "starter dictionary missing `{word}`");
+            let st = structured::extract(&hits[0].raw);
+            assert_eq!(st.status, StructuredStatus::Structured, "word `{word}` not structured");
+            assert!(
+                st.groups
+                    .iter()
+                    .flat_map(|g| g.senses.iter())
+                    .any(|s| s.definition_zh.is_some()),
+                "word `{word}` missing Chinese translation"
+            );
+        }
+
+        // Removing starter must NOT auto-resurrect on next launch because starter_initialized is true.
+        catalog.remove(id);
+        assert!(ensure_starter_dictionary(&root, None, &mut catalog).is_none());
+
+        drop(dict);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

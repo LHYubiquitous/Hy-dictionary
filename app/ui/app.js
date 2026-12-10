@@ -6,6 +6,10 @@ const sourcesEl = document.getElementById('sources');
 const sourcesMobileList = document.getElementById('sources-mobile-list');
 const sourcesSummary = document.getElementById('sources-summary');
 const sourcesHint = document.getElementById('sources-hint');
+const packsListEl = document.getElementById('packs-list');
+const packsDomainFiltersEl = document.getElementById('packs-domain-filters');
+const packsRefreshBtn = document.getElementById('packs-refresh');
+const packsStatusHint = document.getElementById('packs-status-hint');
 const sentenceBox = document.getElementById('sentence-box');
 const queryMode = document.getElementById('query-mode');
 const historyToggleBtn = document.getElementById('history-toggle');
@@ -1287,17 +1291,17 @@ function renderSources(list) {
     const td = document.createElement('td');
     td.colSpan = 6;
     td.className = 'source-meta';
-    td.textContent = 'No dictionaries imported yet. Click "+ Import .mdx…" above.';
+    td.textContent = 'No dictionaries imported yet. Import a file above or install an open-source pack below.';
     tr.append(td);
     sourcesEl.append(tr);
 
     const emptyCard = document.createElement('div');
     emptyCard.className = 'settings-hint';
     emptyCard.style.padding = '12px 4px';
-    emptyCard.textContent = 'No dictionaries imported yet. Tap "+ Import .mdx…" above.';
+    emptyCard.textContent = 'No dictionaries imported yet. Tap "+ Import Dictionary…" above or install an open pack below.';
     sourcesMobileList.append(emptyCard);
 
-    status.textContent = 'No dictionary imported. Open ⚙ Settings to import an .mdx file.';
+    status.textContent = 'No dictionary installed. Open ⚙ Settings to import or install an open-source dictionary.';
     return;
   }
 
@@ -1368,7 +1372,15 @@ function renderSources(list) {
     });
     const subMeta = document.createElement('div');
     subMeta.className = 'dict-submeta';
-    subMeta.textContent = s.error ? `Error: ${s.error}` : `${s.entry_count.toLocaleString()} entries`;
+    if (s.error) {
+      subMeta.textContent = `Error: ${s.error}`;
+    } else {
+      const parts = [`${s.entry_count.toLocaleString()} entries`];
+      if (s.format) parts.push(s.format);
+      if (s.license) parts.push(s.license);
+      if (s.is_builtin) parts.push('Built-in');
+      subMeta.textContent = parts.join(' · ');
+    }
     nameWrap.append(aliasInput, subMeta);
     tdName.append(nameWrap);
 
@@ -1415,8 +1427,10 @@ function renderSources(list) {
     rm.className = 'btn-sm';
     rm.textContent = 'Remove';
     rm.addEventListener('click', async () => {
-      try { renderSources(await invoke('remove_source', { id: s.id })); }
-      catch (e) { status.textContent = `Error: ${e}`; }
+      try {
+        renderSources(await invoke('remove_source', { id: s.id }));
+        loadDictPacks();
+      } catch (e) { status.textContent = `Error: ${e}`; }
     });
     tdAct.append(rm);
 
@@ -1463,12 +1477,18 @@ function renderSources(list) {
 
     const mMeta = document.createElement('div');
     mMeta.className = 'dict-submeta';
-    const mddTag = s.has_mdd
-      ? ` · MDD (${(s.resource_count || 0).toLocaleString()} res)`
-      : ' · No MDD';
-    mMeta.textContent = s.error
-      ? `Error: ${s.error}`
-      : `${s.entry_count.toLocaleString()} entries${mddTag}`;
+    if (s.error) {
+      mMeta.textContent = `Error: ${s.error}`;
+    } else {
+      const mParts = [`${s.entry_count.toLocaleString()} entries`];
+      if (s.format) mParts.push(s.format);
+      if (s.format === 'MDX') {
+        mParts.push(s.has_mdd ? `MDD (${(s.resource_count || 0).toLocaleString()} res)` : 'No MDD');
+      }
+      if (s.license) mParts.push(s.license);
+      if (s.is_builtin) mParts.push('Built-in');
+      mMeta.textContent = mParts.join(' · ');
+    }
 
     const ctrlRow = document.createElement('div');
     ctrlRow.className = 'dict-m-controls';
@@ -1515,18 +1535,23 @@ function renderSources(list) {
 
     const actRow = document.createElement('div');
     actRow.className = 'dict-m-actions';
-    const attachBtn = document.createElement('button');
-    attachBtn.type = 'button';
-    attachBtn.textContent = '+ MDD / CSS';
-    attachBtn.addEventListener('click', () => attachCompanions(s.id));
+    if (!s.format || s.format === 'MDX') {
+      const attachBtn = document.createElement('button');
+      attachBtn.type = 'button';
+      attachBtn.textContent = '+ MDD / CSS';
+      attachBtn.addEventListener('click', () => attachCompanions(s.id));
+      actRow.append(attachBtn);
+    }
     const mRm = document.createElement('button');
     mRm.type = 'button';
     mRm.textContent = 'Remove';
     mRm.addEventListener('click', async () => {
-      try { renderSources(await invoke('remove_source', { id: s.id })); }
-      catch (e) { status.textContent = `Error: ${e}`; }
+      try {
+        renderSources(await invoke('remove_source', { id: s.id }));
+        loadDictPacks();
+      } catch (e) { status.textContent = `Error: ${e}`; }
     });
-    actRow.append(attachBtn, mRm);
+    actRow.append(mRm);
 
     card.append(topRow, mMeta, ctrlRow, actRow);
     sourcesMobileList.append(card);
@@ -1573,10 +1598,12 @@ function buildStructuredView(s) {
       const content = document.createElement('div');
       const defWrap = document.createElement('div');
       defWrap.className = 'mod-definitions';
-      const en = document.createElement('div');
-      en.className = 'sense-en';
-      en.textContent = sense.definition_en;
-      defWrap.append(en);
+      if (sense.definition_en) {
+        const en = document.createElement('div');
+        en.className = 'sense-en';
+        en.textContent = sense.definition_en;
+        defWrap.append(en);
+      }
       if (sense.definition_zh) {
         const zh = document.createElement('div');
         zh.className = 'sense-zh';
@@ -2135,9 +2162,10 @@ document.getElementById('import').addEventListener('click', async () => {
       const picked = await window.__TAURI__.dialog.open({ multiple: true });
       if (!picked) return;
       const list = Array.isArray(picked) ? picked : [picked];
-      const mdxPath = list.find((p) => /\.mdx(?:[?#]|$)/i.test(decodeURIComponent(String(p))));
+      const primaryRe = /\.(?:mdx|ifo|csv|tsv|json|hydict\.tsv\.gz|hydict\.json\.gz|hydict\.tsv|hydict\.json)(?:[?#]|$)/i;
+      const mdxPath = list.find((p) => primaryRe.test(decodeURIComponent(String(p))));
       if (!mdxPath) {
-        status.textContent = 'Please select an .mdx file (you may also select its paired .mdd/.css together).';
+        status.textContent = 'Please select an .mdx, StarDict .ifo (with .idx/.dict.dz), or .csv/.tsv/.json glossary file.';
         return;
       }
       const extraPaths = list.filter((p) => p !== mdxPath);
@@ -2148,14 +2176,242 @@ document.getElementById('import').addEventListener('click', async () => {
     }
     const path = await window.__TAURI__.dialog.open({
       multiple: false,
-      filters: [{ name: 'MDict dictionary', extensions: ['mdx'] }],
+      filters: [
+        { name: 'All Supported Dictionaries', extensions: ['mdx', 'ifo', 'csv', 'tsv', 'json', 'gz'] },
+        { name: 'MDict (.mdx)', extensions: ['mdx'] },
+        { name: 'StarDict (.ifo)', extensions: ['ifo'] },
+        { name: 'Glossary (.csv, .tsv, .json)', extensions: ['csv', 'tsv', 'json'] },
+        { name: 'HyDict Pack (.hydict.*.gz)', extensions: ['gz'] },
+      ],
     });
     if (!path) return;
     status.textContent = 'Importing…';
     renderSources(await invoke('import_dictionary', { path }));
-    status.textContent = 'Imported';
+    status.textContent = 'Imported ✓';
   } catch (e) { status.textContent = `Import failed: ${e}`; }
 });
+
+// Open Dictionary Pack Center (OD-03)
+let dictPacks = [];
+let activePackDomain = 'All';
+const packProgressMap = new Map();
+const packBusySet = new Set();
+
+function formatPackSize(bytes) {
+  if (!bytes || bytes <= 0) return '—';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function renderDictPacks(list) {
+  if (Array.isArray(list)) dictPacks = list;
+  if (!packsListEl || !packsDomainFiltersEl) return;
+
+  const domains = ['All'];
+  for (const p of dictPacks) {
+    if (p.domain && !domains.includes(p.domain)) domains.push(p.domain);
+  }
+  if (!domains.includes(activePackDomain)) activePackDomain = 'All';
+
+  packsDomainFiltersEl.replaceChildren();
+  for (const dom of domains) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pack-filter-chip' + (dom === activePackDomain ? ' active' : '');
+    btn.setAttribute('role', 'tab');
+    btn.setAttribute('aria-selected', dom === activePackDomain ? 'true' : 'false');
+    btn.textContent = dom;
+    btn.addEventListener('click', () => {
+      activePackDomain = dom;
+      renderDictPacks();
+    });
+    packsDomainFiltersEl.append(btn);
+  }
+
+  packsListEl.replaceChildren();
+  const visible = activePackDomain === 'All'
+    ? dictPacks
+    : dictPacks.filter((p) => p.domain === activePackDomain);
+
+  if (visible.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'settings-hint';
+    empty.style.padding = '10px 2px';
+    empty.textContent = 'No open dictionary packs in this category.';
+    packsListEl.append(empty);
+    return;
+  }
+
+  for (const p of visible) {
+    const card = document.createElement('div');
+    card.className = 'pack-card';
+
+    const head = document.createElement('div');
+    head.className = 'pack-card-head';
+
+    const info = document.createElement('div');
+    info.className = 'pack-card-info';
+    const titleRow = document.createElement('div');
+    titleRow.className = 'pack-card-title-row';
+    const title = document.createElement('span');
+    title.className = 'pack-card-title';
+    title.textContent = p.name;
+    titleRow.append(title);
+
+    const badges = document.createElement('div');
+    badges.className = 'pack-badges';
+    const domBadge = document.createElement('span');
+    domBadge.className = 'pack-badge pack-badge-domain';
+    domBadge.textContent = p.domain;
+    const licBadge = document.createElement('span');
+    licBadge.className = 'pack-badge pack-badge-license';
+    licBadge.textContent = p.license;
+    const sizeBadge = document.createElement('span');
+    sizeBadge.className = 'pack-badge';
+    sizeBadge.textContent = `${p.entry_count.toLocaleString()} entries · ${formatPackSize(p.size_bytes)}`;
+    badges.append(domBadge, licBadge, sizeBadge);
+    if (p.bundled_available) {
+      const offBadge = document.createElement('span');
+      offBadge.className = 'pack-badge pack-badge-offline';
+      offBadge.textContent = 'Offline Ready';
+      badges.append(offBadge);
+    }
+
+    const desc = document.createElement('div');
+    desc.className = 'pack-card-desc';
+    desc.textContent = p.description || '';
+
+    const attr = document.createElement('div');
+    attr.className = 'pack-card-attr';
+    attr.textContent = p.attribution_url ? `Source: ${p.attribution_url}` : '';
+
+    info.append(titleRow, badges, desc);
+    if (p.attribution_url) info.append(attr);
+
+    const actions = document.createElement('div');
+    actions.className = 'pack-card-actions';
+    const isBusy = packBusySet.has(p.id);
+
+    if (p.installed) {
+      const instPill = document.createElement('span');
+      instPill.className = 'status-pill ok';
+      instPill.textContent = 'Installed';
+      const unBtn = document.createElement('button');
+      unBtn.type = 'button';
+      unBtn.className = 'btn-sm';
+      unBtn.textContent = isBusy ? 'Removing…' : 'Uninstall';
+      unBtn.disabled = isBusy;
+      unBtn.addEventListener('click', async () => {
+        packBusySet.add(p.id);
+        renderDictPacks();
+        try {
+          const res = await invoke('uninstall_dict_pack', { packId: p.id });
+          renderSources(res.sources);
+          renderDictPacks(res.packs);
+          if (packsStatusHint) packsStatusHint.textContent = `Uninstalled ${p.name}.`;
+        } catch (e) {
+          if (packsStatusHint) packsStatusHint.textContent = `Uninstall failed: ${e}`;
+        } finally {
+          packBusySet.delete(p.id);
+          renderDictPacks();
+        }
+      });
+      actions.append(instPill, unBtn);
+    } else {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn-primary btn-sm';
+      if (!p.installable) {
+        btn.textContent = 'Needs Checksum';
+        btn.disabled = true;
+        btn.title = 'Click Refresh Catalog once this release pack publishes its SHA-256 checksum.';
+      } else {
+        btn.textContent = isBusy ? 'Installing…' : (p.bundled_available ? 'Install' : 'Download & Install');
+        btn.disabled = isBusy;
+        btn.addEventListener('click', async () => {
+          packBusySet.add(p.id);
+          packProgressMap.set(p.id, { phase: 'downloading', percent: 5, message: 'Starting…' });
+          renderDictPacks();
+          try {
+            const res = await invoke('install_dict_pack', { packId: p.id });
+            packProgressMap.delete(p.id);
+            renderSources(res.sources);
+            renderDictPacks(res.packs);
+            if (packsStatusHint) packsStatusHint.textContent = `Installed ${p.name} ✓`;
+          } catch (e) {
+            packProgressMap.delete(p.id);
+            if (packsStatusHint) packsStatusHint.textContent = `Install failed: ${e}`;
+          } finally {
+            packBusySet.delete(p.id);
+            renderDictPacks();
+          }
+        });
+      }
+      actions.append(btn);
+    }
+
+    head.append(info, actions);
+    card.append(head);
+
+    const prog = packProgressMap.get(p.id);
+    if (prog && isBusy) {
+      const pWrap = document.createElement('div');
+      pWrap.className = 'pack-progress-wrap';
+      const pBar = document.createElement('div');
+      pBar.className = 'pack-progress-bar';
+      const pFill = document.createElement('div');
+      pFill.className = 'pack-progress-fill';
+      pFill.style.width = `${Math.max(4, Math.min(100, prog.percent ?? 15))}%`;
+      pBar.append(pFill);
+      const pTxt = document.createElement('div');
+      pTxt.className = 'settings-hint';
+      pTxt.textContent = prog.message || 'Working…';
+      pWrap.append(pBar, pTxt);
+      card.append(pWrap);
+    }
+
+    packsListEl.append(card);
+  }
+}
+
+async function loadDictPacks() {
+  try {
+    renderDictPacks(await invoke('list_dict_packs'));
+  } catch (e) {
+    if (packsStatusHint) packsStatusHint.textContent = `Could not load open dictionary catalog: ${e}`;
+  }
+}
+
+if (packsRefreshBtn) {
+  packsRefreshBtn.addEventListener('click', async () => {
+    packsRefreshBtn.disabled = true;
+    packsRefreshBtn.textContent = 'Refreshing…';
+    try {
+      const updated = await invoke('refresh_dict_packs_manifest');
+      renderDictPacks(updated);
+      if (packsStatusHint) packsStatusHint.textContent = 'Open dictionary catalog refreshed ✓';
+    } catch (e) {
+      if (packsStatusHint) packsStatusHint.textContent = `Using bundled catalog (refresh unavailable: ${e})`;
+    } finally {
+      packsRefreshBtn.disabled = false;
+      packsRefreshBtn.textContent = 'Refresh Catalog';
+    }
+  });
+}
+
+if (window.__TAURI__?.event?.listen) {
+  window.__TAURI__.event.listen('dict-pack-progress', (ev) => {
+    const p = ev?.payload;
+    if (!p || !p.pack_id) return;
+    if (p.phase === 'done') {
+      packProgressMap.delete(p.pack_id);
+    } else {
+      packProgressMap.set(p.pack_id, p);
+    }
+    renderDictPacks();
+  }).catch(() => {});
+}
 
 document.querySelectorAll('#modules-bar input[type="checkbox"]').forEach((cb) => {
   cb.addEventListener('change', async () => {
@@ -3109,6 +3365,7 @@ invoke('get_offline_model_status').then(renderOfflineModelStatus).catch(() => {}
 invoke('get_bridge_settings').then(renderBridgeStatus).catch(() => {});
 
 invoke('list_sources').then(renderSources).catch((e) => { status.textContent = `Error: ${e}`; });
+loadDictPacks();
 invoke('get_module_visibility').then((m) => {
   modules = m;
   document.querySelectorAll('#modules-bar input[type="checkbox"]').forEach((cb) => {

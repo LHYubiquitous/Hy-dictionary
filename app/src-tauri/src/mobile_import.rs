@@ -12,8 +12,22 @@ use std::path::{Path, PathBuf};
 
 const ALLOWED_COMPANION_EXTS: &[&str] = &[
     "mdd", "css", "png", "jpg", "jpeg", "gif", "webp", "bmp", "ttf", "otf", "woff", "woff2",
-    "mp3", "m4a", "wav", "ogg",
+    "mp3", "m4a", "wav", "ogg", "idx", "dict", "dz", "gz", "syn",
 ];
+
+fn is_supported_primary_filename(name: &str) -> bool {
+    hy_core::catalog::SourceFormat::from_path(Path::new(name)).is_some()
+}
+
+fn companion_suffix(name: &str) -> Option<String> {
+    let lower = name.to_ascii_lowercase();
+    for compound in ["dict.dz", "idx.gz"] {
+        if lower.ends_with(&format!(".{compound}")) {
+            return Some(compound.to_owned());
+        }
+    }
+    extension_lower(name)
+}
 
 /// Extracts a safe single-segment filename from a local path, `file://` URL, or Android
 /// `content://` URI (percent-decoding `%2F`, `%3A`, `%20`, etc.). Rejects traversal segments.
@@ -125,9 +139,10 @@ where
 {
     let raw_name = sanitize_import_filename(mdx_uri_or_path)
         .ok_or_else(|| "Selected file has an invalid filename.".to_owned())?;
-    if extension_lower(&raw_name).as_deref() != Some("mdx") {
+    if !is_supported_primary_filename(&raw_name) {
         return Err(ImportError::NotMdx.to_string());
     }
+    let primary_fmt = hy_core::catalog::SourceFormat::from_path(Path::new(&raw_name));
     let stem = Path::new(&raw_name)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -166,7 +181,7 @@ where
         }
     };
 
-    // Copy any user-selected companion files (.mdd, .css, images, fonts).
+    // Copy any user-selected companion files (.mdd, .css, images, fonts, or StarDict .idx/.dict.dz).
     for extra in extra_uris_or_paths {
         let Some(fname) = sanitize_import_filename(extra) else {
             continue;
@@ -177,10 +192,16 @@ where
         if !ALLOWED_COMPANION_EXTS.contains(&ext.as_str()) {
             continue;
         }
-        // If user picked an .mdd with a slightly different stem, align its stem with the .mdx
-        // so `hy_core::catalog::inspect` pairs it automatically!
+        // Align companion stems so `hy_core::catalog::inspect` pairs `.mdd` or StarDict siblings automatically.
         let target_name = if ext == "mdd" {
             format!("{stem}.mdd")
+        } else if primary_fmt == Some(hy_core::catalog::SourceFormat::StarDict) {
+            match companion_suffix(&fname).as_deref() {
+                Some(suf @ ("idx" | "idx.gz" | "dict" | "dict.dz" | "syn")) => {
+                    format!("{stem}.{suf}")
+                }
+                _ => fname,
+            }
         } else {
             fname
         };

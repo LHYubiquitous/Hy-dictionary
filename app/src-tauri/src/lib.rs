@@ -16,6 +16,7 @@ mod ai;
 mod bridge;
 mod clipboard;
 mod clipboard_watch;
+mod dict_packs;
 mod doc_translate;
 mod history;
 mod http;
@@ -27,6 +28,7 @@ mod translate;
 mod vision;
 use ai::{AiConfig, AiConfigView, AiProfile, AiSupplementResponse};
 use clipboard_watch::ClipboardSettings;
+use dict_packs::PackStatusDto;
 use doc_translate::{
     BlockTranslateResponse, DocBlock, DocBlockTranslation, LoadedDocument, LoadedPdfMeta,
     PdfTextItem,
@@ -46,6 +48,7 @@ struct Inner {
     history_path: PathBuf,
     clipboard_path: PathBuf,
     app_data_dir: PathBuf,
+    resource_dir: Option<PathBuf>,
     index_dir: PathBuf,
     open: HashMap<u32, Result<Dictionary, String>>,
     resources: HashMap<u32, ResourceStore>,
@@ -110,6 +113,17 @@ struct SourceDto {
     display_enabled: bool,
     priority: i32,
     top_n: Option<usize>,
+    format: &'static str,
+    pack_id: Option<String>,
+    license: Option<String>,
+    attribution_url: Option<String>,
+    is_builtin: bool,
+}
+
+#[derive(Serialize)]
+struct PackActionResult {
+    sources: Vec<SourceDto>,
+    packs: Vec<PackStatusDto>,
 }
 
 fn to_dto(source_id: u32, source_name: &str, hit: Hit) -> (u8, HitDto) {
@@ -168,6 +182,11 @@ fn sources_dto(inner: &Inner) -> Vec<SourceDto> {
             display_enabled: s.controls.display_enabled,
             priority: s.controls.priority,
             top_n: s.controls.top_n,
+            format: s.format.label(),
+            pack_id: s.pack_id.clone(),
+            license: s.license.clone(),
+            attribution_url: s.attribution_url.clone(),
+            is_builtin: s.is_builtin,
         })
         .collect()
 }
@@ -328,9 +347,131 @@ fn remove_source(id: u32, state: tauri::State<AppState>) -> Result<Vec<SourceDto
     inner.resources.remove(&id);
     inner.catalog.save(&inner.catalog_path)?;
     if let Some(src) = removed {
-        mobile_import::cleanup_managed_source_files(&inner.app_data_dir, &src.mdx);
+        if let Some(ref pid) = src.pack_id {
+            dict_packs::uninstall_pack_files(&inner.app_data_dir, pid);
+        } else {
+            mobile_import::cleanup_managed_source_files(&inner.app_data_dir, &src.mdx);
+        }
     }
     Ok(sources_dto(&inner))
+}
+
+#[tauri::command]
+fn list_dict_packs(state: tauri::State<AppState>) -> Result<Vec<PackStatusDto>, String> {
+    let inner = lock(&state)?;
+    Ok(dict_packs::list_pack_statuses(
+        &inner.app_data_dir,
+        inner.resource_dir.as_deref(),
+        &inner.catalog,
+    ))
+}
+
+#[tauri::command]
+async fn refresh_dict_packs_manifest(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<PackStatusDto>, String> {
+    let app_data_dir = {
+        let inner = lock(&state)?;
+        inner.app_data_dir.clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || dict_packs::refresh_manifest(&app_data_dir, None))
+        .await
+        .map_err(|e| format!("Manifest refresh task failed: {e}"))??;
+    let inner = lock(&state)?;
+    Ok(dict_packs::list_pack_statuses(
+        &inner.app_data_dir,
+        inner.resource_dir.as_deref(),
+        &inner.catalog,
+    ))
+}
+
+#[tauri::command]
+async fn install_dict_pack(
+    pack_id: String,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<PackActionResult, String> {
+    let (app_data_dir, resource_dir, index_dir, pack_spec) = {
+        let inner = lock(&state)?;
+        if inner.catalog.find_by_pack_id(&pack_id).is_some() {
+            return Err("Dictionary pack is already installed.".to_owned());
+        }
+        let manifest = dict_packs::load_manifest(&inner.app_data_dir);
+        let spec = manifest
+            .packs
+            .into_iter()
+            .find(|p| p.id == pack_id)
+            .ok_or_else(|| format!("Unknown dictionary pack `{pack_id}`"))?;
+        (
+            inner.app_data_dir.clone(),
+            inner.resource_dir.clone(),
+            inner.index_dir.clone(),
+            spec,
+        )
+    };
+
+    let app_for_ev = app.clone();
+    let app_data_for_task = app_data_dir.clone();
+    let (source, opened, store) = tauri::async_runtime::spawn_blocking(move || {
+        let source = dict_packs::install_pack_to_storage(
+            &app_data_for_task,
+            resource_dir.as_deref(),
+            &pack_spec,
+            |ev| {
+                let _ = app_for_ev.emit("dict-pack-progress", ev);
+            },
+        )?;
+        let opened = open_source(&index_dir, &source.mdx);
+        let store = ResourceStore::open_for_source(&source.mdx, source.mdd.as_deref());
+        Ok::<_, String>((source, opened, store))
+    })
+    .await
+    .map_err(|e| format!("Pack install task failed: {e}"))??;
+
+    let mut inner = lock(&state)?;
+    let id = match inner.catalog.add(source.clone()) {
+        Ok(id) => id,
+        Err(e) => {
+            if let Some(ref pid) = source.pack_id {
+                dict_packs::uninstall_pack_files(&inner.app_data_dir, pid);
+            }
+            return Err(describe(&e));
+        }
+    };
+    inner.open.insert(id, opened);
+    inner.resources.insert(id, store);
+    inner.catalog.save(&inner.catalog_path)?;
+    Ok(PackActionResult {
+        sources: sources_dto(&inner),
+        packs: dict_packs::list_pack_statuses(
+            &inner.app_data_dir,
+            inner.resource_dir.as_deref(),
+            &inner.catalog,
+        ),
+    })
+}
+
+#[tauri::command]
+fn uninstall_dict_pack(
+    pack_id: String,
+    state: tauri::State<AppState>,
+) -> Result<PackActionResult, String> {
+    let mut inner = lock(&state)?;
+    if let Some(id) = inner.catalog.find_by_pack_id(&pack_id).map(|s| s.id) {
+        inner.catalog.remove(id);
+        inner.open.remove(&id);
+        inner.resources.remove(&id);
+    }
+    dict_packs::uninstall_pack_files(&inner.app_data_dir, &pack_id);
+    inner.catalog.save(&inner.catalog_path)?;
+    Ok(PackActionResult {
+        sources: sources_dto(&inner),
+        packs: dict_packs::list_pack_statuses(
+            &inner.app_data_dir,
+            inner.resource_dir.as_deref(),
+            &inner.catalog,
+        ),
+    })
 }
 
 #[tauri::command]
@@ -1940,17 +2081,33 @@ fn load_translation_settings(path: &std::path::Path) -> TranslationSettings {
     settings
 }
 
+#[cfg(test)]
 fn build_state(app_data_dir: PathBuf) -> AppState {
+    build_state_with_resources(app_data_dir, None)
+}
+
+fn build_state_with_resources(app_data_dir: PathBuf, resource_dir: Option<PathBuf>) -> AppState {
     let catalog_path = app_data_dir.join("catalog.json");
     let settings_path = app_data_dir.join("translation.json");
     let ai_settings_path = app_data_dir.join("ai.json");
     let history_path = app_data_dir.join("history.json");
     let clipboard_path = app_data_dir.join("clipboard.json");
     let index_dir = app_data_dir.join("indexes");
-    let (catalog, load_error) = match Catalog::load(&catalog_path) {
+    let (mut catalog, load_error) = match Catalog::load(&catalog_path) {
         Ok(c) => (c, None),
         Err(e) => (Catalog::default(), Some(e)),
     };
+    if load_error.is_none() {
+        if dict_packs::ensure_starter_dictionary(
+            &app_data_dir,
+            resource_dir.as_deref(),
+            &mut catalog,
+        )
+        .is_some()
+        {
+            let _ = catalog.save(&catalog_path);
+        }
+    }
     let mut open = HashMap::new();
     let mut resources = HashMap::new();
     for s in catalog.sources() {
@@ -1972,6 +2129,7 @@ fn build_state(app_data_dir: PathBuf) -> AppState {
         history_path,
         clipboard_path,
         app_data_dir,
+        resource_dir,
         index_dir,
         open,
         resources,
@@ -2062,7 +2220,8 @@ pub fn run() {
         })
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
-            let app_state = build_state(dir.clone());
+            let res_dir = app.path().resource_dir().ok();
+            let app_state = build_state_with_resources(dir.clone(), res_dir);
             let inner_arc = Arc::clone(&app_state.0);
             let initial_clip = inner_arc
                 .lock()
@@ -2259,6 +2418,10 @@ pub fn run() {
             remove_source,
             update_source_controls,
             reorder_sources,
+            list_dict_packs,
+            refresh_dict_packs_manifest,
+            install_dict_pack,
+            uninstall_dict_pack,
             get_module_visibility,
             set_module_visibility,
             get_translation_settings,
@@ -2366,6 +2529,11 @@ mod tests {
             entry_count: 1,
             resource_count: None,
             controls: SourceControls::default(),
+            format: catalog::SourceFormat::Mdx,
+            pack_id: None,
+            license: None,
+            attribution_url: None,
+            is_builtin: false,
         };
         let id1 = catalog.add(make_src("broken")).unwrap();
         let id2 = catalog.add(make_src("skipped")).unwrap();
@@ -2389,6 +2557,7 @@ mod tests {
             history_path: PathBuf::from("unused_history.json"),
             clipboard_path: PathBuf::from("unused_clipboard.json"),
             app_data_dir: PathBuf::from("unused_dir"),
+            resource_dir: None,
             index_dir: PathBuf::from("unused"),
             open,
             resources: HashMap::new(),
@@ -2473,6 +2642,51 @@ mod tests {
         assert_eq!(ai_res["provenance"], "ai-supplement");
 
         srv.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fresh_launch_starter_lookup_and_user_priority_ranking() {
+        let dir = std::env::temp_dir().join(format!("hy-fresh-starter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let state = build_state(dir.clone());
+        {
+            let inner = state.0.lock().unwrap();
+            assert_eq!(inner.catalog.sources().len(), 1);
+            assert!(inner.catalog.sources()[0].is_builtin);
+            assert_eq!(inner.catalog.sources()[0].license.as_deref(), Some("MIT"));
+
+            for word in ["run", "algorithm", "ephemeral"] {
+                let res = execute_search(&inner, word);
+                assert!(
+                    !res.hits.is_empty(),
+                    "fresh launch must return structured hit for `{word}`"
+                );
+                assert_eq!(
+                    res.hits[0].structured.status,
+                    hy_core::structured::StructuredStatus::Structured
+                );
+            }
+        }
+
+        // Import a user dictionary; it must automatically rank above the built-in starter pack.
+        let user_csv = dir.join("UserCustom.csv");
+        std::fs::write(
+            &user_csv,
+            "headword,translation,definition\nrun,用户自定义跑,User custom definition for run\n",
+        )
+        .unwrap();
+        {
+            let mut inner = state.0.lock().unwrap();
+            import_path(&mut inner, user_csv).unwrap();
+            let res = execute_search(&inner, "run");
+            assert!(res.hits.len() >= 2);
+            assert_eq!(res.hits[0].source_name, "UserCustom");
+            assert!(res.hits[1].source_name.contains("Hy-Core"));
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
