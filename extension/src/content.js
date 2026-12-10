@@ -92,15 +92,19 @@
 
   // Smart recursive DOM paragraph collector constants
   const SKIP_TAGS = new Set([
-    "SCRIPT", "STYLE", "NOSCRIPT", "SVG", "MATH", "CANVAS", "IFRAME",
+    "SCRIPT", "STYLE", "NOSCRIPT", "SVG", "MATH", "CANVAS",
     "PRE", "CODE", "KBD", "SAMP", "TEXTAREA", "INPUT", "SELECT", "OPTION",
     "TEMPLATE", "AUDIO", "VIDEO", "OBJECT", "EMBED", "IMG", "PICTURE", "BR", "HR",
   ]);
   const BLOCK_TAGS = new Set([
     "P", "H1", "H2", "H3", "H4", "H5", "H6", "LI", "BLOCKQUOTE",
     "DD", "DT", "FIGCAPTION", "CAPTION", "TD", "TH", "SUMMARY",
-    "DIV", "ARTICLE", "SECTION", "MAIN", "ASIDE",
+    "DIV", "ARTICLE", "SECTION", "MAIN", "ASIDE", "HEADER", "FOOTER",
+    "NAV", "UL", "OL", "DL", "TABLE", "THEAD", "TBODY", "TFOOT", "TR",
+    "FORM", "FIELDSET", "DETAILS", "DIALOG",
   ]);
+  const DESCENDANT_BLOCK_SELECTOR =
+    "p, h1, h2, h3, h4, h5, h6, li, div, article, section, main, aside, blockquote, table, tr, td, th, ul, ol, dd, dt, summary, figcaption, iframe";
   const SKIP_ANCESTOR_SELECTOR =
     "pre, code, kbd, samp, script, style, noscript, svg, math, textarea, input, select, [contenteditable='true'], [contenteditable=''], [translate='no'], .notranslate, .katex, .MathJax, [data-hy-dict-root], [data-hy-tr-block]";
   const NOISE_TEXT_SELECTOR =
@@ -647,10 +651,39 @@
     return parts.join(" ").replace(/\s+/g, " ").trim();
   }
 
+  function isBlockLikeElement(node) {
+    if (!node || node.nodeType !== 1) return false;
+    if (BLOCK_TAGS.has(node.tagName)) return true;
+    try {
+      const win = node.ownerDocument?.defaultView || window;
+      const d = win.getComputedStyle(node).display;
+      return (
+        d === "block" ||
+        d === "flex" ||
+        d === "grid" ||
+        d === "list-item" ||
+        d === "table" ||
+        d === "table-row-group" ||
+        d === "table-header-group" ||
+        d === "table-footer-group" ||
+        d === "table-row" ||
+        d === "table-cell" ||
+        d === "table-caption" ||
+        d === "inline-block" ||
+        d === "inline-flex" ||
+        d === "inline-grid" ||
+        d === "flow-root"
+      );
+    } catch {
+      return false;
+    }
+  }
+
   function isElementVisible(node) {
     if (!node || node.getAttribute?.("aria-hidden") === "true") return false;
     try {
-      const style = window.getComputedStyle(node);
+      const win = node.ownerDocument?.defaultView || window;
+      const style = win.getComputedStyle(node);
       if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
         return false;
       }
@@ -665,45 +698,61 @@
 
   function isDisplayContents(node) {
     try {
-      return window.getComputedStyle(node).display === "contents";
+      const win = node.ownerDocument?.defaultView || window;
+      return win.getComputedStyle(node).display === "contents";
     } catch {
       return false;
     }
   }
 
-  function isBlockLikeElement(node) {
-    if (!node || node.nodeType !== 1) return false;
-    if (BLOCK_TAGS.has(node.tagName)) return true;
+  function shouldDescendChild(child) {
+    if (!child || child.nodeType !== 1) return false;
+    if (SKIP_TAGS.has(child.tagName) || child.hasAttribute?.("data-hy-tr-block")) return false;
+    if (child.tagName === "IFRAME") return true;
+    if (child.shadowRoot) return true;
+    if (isBlockLikeElement(child) || isDisplayContents(child)) return true;
+    if (child.children && child.children.length > 0 && child.querySelector?.(DESCENDANT_BLOCK_SELECTOR)) {
+      return true;
+    }
+    return false;
+  }
+
+  function observeRootIfNeeded(rootNode) {
+    if (!rootNode || !mutationObs || observedShadowRoots.has(rootNode)) return;
+    observedShadowRoots.add(rootNode);
     try {
-      const d = window.getComputedStyle(node).display;
-      return (
-        d === "block" ||
-        d === "flex" ||
-        d === "grid" ||
-        d === "list-item" ||
-        d === "table-cell" ||
-        d === "table" ||
-        d === "flow-root"
-      );
+      mutationObs.observe(rootNode, { childList: true, subtree: true });
     } catch {
-      return false;
+      // Ignore unsupported root observe
     }
   }
 
-  function observeShadowRootIfNeeded(sr) {
-    if (!sr || !mutationObs || observedShadowRoots.has(sr)) return;
-    observedShadowRoots.add(sr);
-    try {
-      mutationObs.observe(sr, { childList: true, subtree: true });
-    } catch {
-      // Ignore unsupported shadow root observe
+  function findLastInlineChildWithText(node) {
+    let last = null;
+    for (const ch of node.childNodes || []) {
+      if (ch.nodeType === 3 && String(ch.textContent || "").trim()) {
+        last = ch;
+      } else if (
+        ch.nodeType === 1 &&
+        !SKIP_TAGS.has(ch.tagName) &&
+        !ch.hasAttribute?.("data-hy-tr-block") &&
+        !shouldDescendChild(ch) &&
+        extractCleanBlockText(ch).length > 0
+      ) {
+        last = ch;
+      }
     }
+    return last;
   }
 
   /**
-   * Smart recursive DOM block collector (EdStem / SPA / Shadow DOM / KaTeX aware).
-   * Handles semantic tags, modern SPA leaf <div>s, open Shadow DOM roots, `display: contents`
-   * wrappers, and mixed containers that hold both direct prose text and nested child blocks.
+   * Smart recursive DOM block collector (EdStem / SPA / iframe / Shadow DOM / KaTeX aware).
+   * - Traverses open Shadow DOM (`node.shadowRoot`) and same-origin / `srcdoc` iframes that do not
+   *   already host a content script.
+   * - Descends through `display: contents`, custom inline wrappers, tables, flex/inline-block cards,
+   *   and oversized containers (> 900 chars with children).
+   * - Preserves direct prose inside mixed containers without moving existing React nodes.
+   * - Falls back to a `TreeWalker(SHOW_TEXT)` pass if structured block traversal yields 0 results.
    */
   function collectPageBlocks(rootEl = document.body) {
     if (!rootEl) return [];
@@ -721,9 +770,24 @@
       if (node.classList?.contains("katex") || node.classList?.contains("MathJax")) return;
       if (node.getAttribute?.("aria-hidden") === "true") return;
 
+      // Same-origin / srcdoc / React-portal iframe fallback when content script wasn't injected there
+      if (node.tagName === "IFRAME") {
+        try {
+          const iWin = node.contentWindow;
+          const iBody = node.contentDocument?.body;
+          if (iBody && !iWin?.__HY_CONTENT_LOADED__) {
+            observeRootIfNeeded(iBody);
+            walk(iBody);
+          }
+        } catch {
+          // Cross-origin iframe: handled by all_frames content script broadcast
+        }
+        return;
+      }
+
       // Traverse open Shadow DOM (Web Components / EdStem custom elements)
       if (node.shadowRoot) {
-        observeShadowRootIfNeeded(node.shadowRoot);
+        observeRootIfNeeded(node.shadowRoot);
         for (const sc of [...(node.shadowRoot.children || [])]) {
           walk(sc);
         }
@@ -731,27 +795,23 @@
 
       const children = node.children ? [...node.children] : [];
 
-      // Always descend through `display: contents` wrappers
-      if (isDisplayContents(node)) {
+      // Always descend through `display: contents` wrappers or root containers
+      if (isDisplayContents(node) || node === rootEl) {
         for (const c of children) walk(c);
+        if (node === rootEl && results.length === 0) {
+          collectTextNodeFallback(rootEl);
+        }
         return;
       }
 
-      const childBlocks = children.filter(
-        (c) =>
-          !SKIP_TAGS.has(c.tagName) &&
-          !c.hasAttribute?.("data-hy-tr-block") &&
-          (isBlockLikeElement(c) || isDisplayContents(c) || Boolean(c.shadowRoot))
-      );
-
-      // If this element contains child block elements that themselves carry text, recurse into them
-      const meaningfulChildBlocks = childBlocks.filter((c) => {
-        if (c.shadowRoot) return true;
+      const childContainers = children.filter((c) => shouldDescendChild(c));
+      const meaningfulChildContainers = childContainers.filter((c) => {
+        if (c.tagName === "IFRAME" || c.shadowRoot) return true;
         const t = extractCleanBlockText(c);
         return t.length >= 2;
       });
 
-      if (meaningfulChildBlocks.length > 0) {
+      if (meaningfulChildContainers.length > 0) {
         // Also preserve direct non-block prose inside mixed containers (e.g. <li>Text... <div>note</div></li>)
         if (
           isBlockLikeElement(node) &&
@@ -766,8 +826,12 @@
             isTranslatableParagraph(directText, targetLang) &&
             !(directText.length < 22 && node.closest?.("nav, footer, button"))
           ) {
+            const lastInline = findLastInlineChildWithText(node);
             seenNodes.add(node);
-            blockInsertMeta.set(node, { beforeNode: meaningfulChildBlocks[0], directTextOnly: true });
+            blockInsertMeta.set(node, {
+              beforeNode: lastInline ? lastInline.nextSibling : meaningfulChildContainers[0],
+              directTextOnly: true,
+            });
             results.push({ node, text: directText });
           }
         }
@@ -777,13 +841,25 @@
         return;
       }
 
-      // Leaf block candidate
-      if (!isBlockLikeElement(node) && node !== rootEl) return;
+      const text = extractCleanBlockText(node);
+
+      // Never reject a large wrapper with child elements as an oversized leaf — recurse instead
+      if (children.length > 0 && text.length > 900) {
+        for (const c of children) walk(c);
+        return;
+      }
+
+      // Leaf block candidate (allow non-block custom elements if they hold clean leaf prose)
+      if (!isBlockLikeElement(node)) {
+        if (children.length > 0) {
+          for (const c of children) walk(c);
+          return;
+        }
+      }
       if (translatedNodes.has(node) || queuedNodes.has(node) || seenNodes.has(node)) return;
       if (node.closest?.(SKIP_ANCESTOR_SELECTOR)) return;
       if (!isElementVisible(node)) return;
 
-      const text = extractCleanBlockText(node);
       if (!isTranslatableParagraph(text, targetLang)) return;
 
       // Skip tiny chrome/navigation/button labels while keeping real headings/paragraphs
@@ -792,6 +868,28 @@
       seenNodes.add(node);
       blockInsertMeta.delete(node);
       results.push({ node, text });
+    }
+
+    function collectTextNodeFallback(scope) {
+      const doc = scope.ownerDocument || document;
+      if (typeof doc.createTreeWalker !== "function" || typeof NodeFilter === "undefined") return;
+      const walker = doc.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+      let textNode;
+      while ((textNode = walker.nextNode())) {
+        const raw = String(textNode.textContent || "").trim();
+        if (raw.length < 4) continue;
+        const parent = textNode.parentElement;
+        if (!parent || parent === scope || SKIP_TAGS.has(parent.tagName)) continue;
+        if (translatedNodes.has(parent) || queuedNodes.has(parent) || seenNodes.has(parent)) continue;
+        if (parent.closest?.(SKIP_ANCESTOR_SELECTOR)) continue;
+        if (!isElementVisible(parent)) continue;
+        const fullText = extractCleanBlockText(parent);
+        if (!isTranslatableParagraph(fullText, targetLang)) continue;
+        if (fullText.length < 22 && parent.closest?.("nav, footer, button")) continue;
+        seenNodes.add(parent);
+        blockInsertMeta.delete(parent);
+        results.push({ node: parent, text: fullText });
+      }
     }
 
     walk(rootEl);
@@ -832,7 +930,8 @@
     if (!targetNode?.isConnected) return;
     let trEl = targetNode.querySelector?.(":scope > [data-hy-tr-block='1']");
     if (!trEl) {
-      trEl = document.createElement("span");
+      const doc = targetNode.ownerDocument || document;
+      trEl = doc.createElement("span");
       trEl.setAttribute("data-hy-tr-block", "1");
       trEl.setAttribute("translate", "no");
       attachBlurHoverHandlers(trEl);

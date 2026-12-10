@@ -153,6 +153,11 @@ export function buildSafariManifest(baseManifest) {
     safari.permissions = safari.permissions.filter((p) => p !== "sidePanel");
   }
   delete safari.side_panel;
+  if (Array.isArray(safari.content_scripts)) {
+    for (const cs of safari.content_scripts) {
+      delete cs.match_origin_as_fallback;
+    }
+  }
   return safari;
 }
 
