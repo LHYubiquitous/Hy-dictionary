@@ -1,0 +1,15 @@
+# WeChat DevTools local / private files
+project.private.config.json
+.DS_Store
+
+# Cloud function dependencies (installed on deploy / locally)
+cloudfunctions/*/node_modules/
+node_modules/
+
+# Local dictionary conversion outputs (import via CloudBase console, do not commit)
+*.jsonl
+*.csv
+*.mdx
+*.mdd
+.env
+.env.local

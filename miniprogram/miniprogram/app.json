@@ -1,0 +1,50 @@
+{
+  "pages": [
+    "pages/index/index",
+    "pages/photo/photo",
+    "pages/history/history",
+    "pages/settings/settings"
+  ],
+  "window": {
+    "backgroundColor": "#F7F5F4",
+    "backgroundTextStyle": "dark",
+    "navigationBarBackgroundColor": "#7E1322",
+    "navigationBarTitleText": "Hy-dictionary",
+    "navigationBarTextStyle": "white"
+  },
+  "tabBar": {
+    "color": "#7A7072",
+    "selectedColor": "#7E1322",
+    "backgroundColor": "#FFFFFF",
+    "borderStyle": "black",
+    "list": [
+      {
+        "pagePath": "pages/index/index",
+        "text": "Search",
+        "iconPath": "assets/tab-search.png",
+        "selectedIconPath": "assets/tab-search-active.png"
+      },
+      {
+        "pagePath": "pages/photo/photo",
+        "text": "Photo",
+        "iconPath": "assets/tab-photo.png",
+        "selectedIconPath": "assets/tab-photo-active.png"
+      },
+      {
+        "pagePath": "pages/history/history",
+        "text": "History",
+        "iconPath": "assets/tab-history.png",
+        "selectedIconPath": "assets/tab-history-active.png"
+      },
+      {
+        "pagePath": "pages/settings/settings",
+        "text": "Settings",
+        "iconPath": "assets/tab-settings.png",
+        "selectedIconPath": "assets/tab-settings-active.png"
+      }
+    ]
+  },
+  "style": "v2",
+  "sitemapLocation": "sitemap.json",
+  "lazyCodeLoading": "requiredComponents"
+}
