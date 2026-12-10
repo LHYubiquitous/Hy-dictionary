@@ -1,0 +1,272 @@
+.hidden-canvas {
+  position: fixed;
+  left: -9999px;
+  top: -9999px;
+  width: 1440px;
+  height: 1440px;
+  pointer-events: none;
+}
+
+.photo-toolbar {
+  padding: 20rpx 22rpx;
+}
+
+.toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+  margin-bottom: 18rpx;
+}
+
+.toolbar-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+}
+
+.lang-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6rpx;
+  padding: 10rpx 18rpx;
+  border-radius: 14rpx;
+  background: var(--brand-soft);
+  color: var(--brand-top);
+  font-size: 24rpx;
+  font-weight: 600;
+}
+
+.lang-caret {
+  font-size: 20rpx;
+}
+
+.pick-actions {
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+}
+
+.pick-btn {
+  flex: 1;
+  margin: 0;
+}
+
+.clear-photo-btn {
+  margin: 0;
+  flex-shrink: 0;
+}
+
+.preview-card {
+  padding: 16rpx;
+}
+
+.photo-preview {
+  width: 100%;
+  max-height: 520rpx;
+  border-radius: 14rpx;
+  background: var(--surface-muted);
+}
+
+.preview-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12rpx;
+  font-size: 22rpx;
+  color: var(--text-muted);
+}
+
+.meta-status {
+  color: var(--brand-top);
+  font-weight: 600;
+}
+
+.compact-empty {
+  padding: 36rpx 20rpx;
+}
+
+.seg-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16rpx;
+}
+
+.seg-item {
+  padding-bottom: 14rpx;
+  border-bottom: 1rpx dashed var(--border);
+}
+
+.seg-item:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.seg-heading .bi-source,
+.seg-heading .bi-trans {
+  font-weight: 700;
+}
+
+.seg-code .bi-source {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  background: var(--surface-muted);
+  padding: 8rpx 12rpx;
+  border-radius: 10rpx;
+}
+
+.bi-source {
+  color: var(--text-primary);
+  line-height: 1.65;
+  margin-bottom: 6rpx;
+}
+
+.bi-prefix {
+  color: var(--brand-top);
+  font-weight: 600;
+}
+
+.tap-word {
+  border-bottom: 1rpx dotted rgba(126, 19, 34, 0.35);
+}
+
+.tap-word:active {
+  background: var(--brand-soft);
+  color: var(--brand-top);
+}
+
+.bi-trans {
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.copy-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10rpx;
+  margin-top: 16rpx;
+}
+
+.tap-tip {
+  font-size: 22rpx;
+  color: var(--text-muted);
+}
+
+.copy-btns {
+  display: flex;
+  align-items: center;
+  gap: 10rpx;
+  font-size: 23rpx;
+}
+
+.copy-link {
+  color: var(--brand-top);
+  font-weight: 600;
+}
+
+.copy-sep {
+  color: var(--text-muted);
+}
+
+/* Quick Lookup Bottom Sheet */
+.lookup-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(31, 25, 26, 0.42);
+  display: flex;
+  align-items: flex-end;
+  z-index: 100;
+}
+
+.lookup-sheet {
+  width: 100%;
+  background: var(--surface);
+  border-radius: 28rpx 28rpx 0 0;
+  padding: 28rpx 28rpx 44rpx;
+  box-shadow: 0 -8rpx 32rpx rgba(31, 25, 26, 0.16);
+}
+
+.sheet-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16rpx;
+}
+
+.sheet-title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 14rpx;
+  flex-wrap: wrap;
+}
+
+.sheet-word {
+  font-size: 38rpx;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.sheet-phonetic {
+  font-size: 24rpx;
+  color: var(--text-muted);
+}
+
+.sheet-close {
+  width: 52rpx;
+  height: 52rpx;
+  line-height: 52rpx;
+  text-align: center;
+  border-radius: 999rpx;
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  font-size: 24rpx;
+}
+
+.sheet-loading,
+.sheet-empty {
+  padding: 20rpx 0;
+  font-size: 26rpx;
+  color: var(--text-secondary);
+}
+
+.sheet-sense {
+  display: flex;
+  align-items: baseline;
+  gap: 10rpx;
+  margin-bottom: 10rpx;
+}
+
+.sheet-pos {
+  padding: 2rpx 10rpx;
+  border-radius: 8rpx;
+  background: var(--brand-soft);
+  color: var(--brand-top);
+  font-size: 22rpx;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.sheet-def {
+  font-size: 27rpx;
+  color: var(--text-primary);
+  line-height: 1.5;
+}
+
+.sheet-source {
+  margin-top: 12rpx;
+  font-size: 22rpx;
+  color: var(--text-muted);
+}
+
+.sheet-actions {
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+  margin-top: 24rpx;
+}
+
+.sheet-btn {
+  flex: 1;
+  margin: 0;
+}

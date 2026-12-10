@@ -1,0 +1,9 @@
+{
+  "name": "photoTranslate",
+  "version": "1.0.0",
+  "description": "Hy-dictionary CloudBase photo OCR/VLM bilingual translation (EN/RU/ZH)",
+  "main": "index.js",
+  "dependencies": {
+    "wx-server-sdk": "~2.6.3"
+  }
+}
