@@ -43,6 +43,12 @@ pub struct TranslationSettings {
     /// Local model ID when `offline_engine == "ollama-local"` (e.g. `qwen2.5:7b`).
     #[serde(default)]
     pub offline_model: String,
+    /// Default target language: `"auto"` (smart routing) or explicit `"zh"|"en"|"ru"|"ja"|"ko"|"fr"|"de"|"es"`.
+    #[serde(default = "default_target_lang")]
+    pub default_target_lang: String,
+    /// Preferred foreign target language when input is Chinese and target is `"auto"` (`"en"` by default, or `"ru"`, etc.).
+    #[serde(default = "default_foreign_target_lang")]
+    pub foreign_target_lang: String,
     #[serde(default = "default_online_enabled")]
     pub online_enabled: bool,
     /// Active online translation profile ID (points into `online_profiles`).
@@ -65,6 +71,8 @@ pub struct TranslationSettingsView {
     pub offline_engine: String,
     pub offline_endpoint: String,
     pub offline_model: String,
+    pub default_target_lang: String,
+    pub foreign_target_lang: String,
     pub online_enabled: bool,
     pub active_online_profile_id: String,
     pub online_profiles: Vec<OnlineTranslationProfileView>,
@@ -81,6 +89,41 @@ fn default_offline_engine() -> String {
     #[cfg(desktop)]
     {
         "argos-local".to_owned()
+    }
+}
+
+fn default_target_lang() -> String {
+    "auto".to_owned()
+}
+
+fn default_foreign_target_lang() -> String {
+    "en".to_owned()
+}
+
+pub fn normalize_target_lang(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "zh" | "zh-cn" | "zh-hans" => "zh".to_owned(),
+        "en" | "en-us" | "en-gb" => "en".to_owned(),
+        "ru" | "ru-ru" => "ru".to_owned(),
+        "ja" | "jp" => "ja".to_owned(),
+        "ko" | "kr" => "ko".to_owned(),
+        "fr" => "fr".to_owned(),
+        "de" => "de".to_owned(),
+        "es" => "es".to_owned(),
+        _ => "auto".to_owned(),
+    }
+}
+
+pub fn normalize_foreign_target_lang(raw: &str) -> String {
+    match normalize_target_lang(raw).as_str() {
+        "en" => "en".to_owned(),
+        "ru" => "ru".to_owned(),
+        "ja" => "ja".to_owned(),
+        "ko" => "ko".to_owned(),
+        "fr" => "fr".to_owned(),
+        "de" => "de".to_owned(),
+        "es" => "es".to_owned(),
+        _ => "en".to_owned(),
     }
 }
 
@@ -124,6 +167,8 @@ impl Default for TranslationSettings {
             offline_engine: default_offline_engine(),
             offline_endpoint: String::new(),
             offline_model: String::new(),
+            default_target_lang: default_target_lang(),
+            foreign_target_lang: default_foreign_target_lang(),
             online_enabled: default_online_enabled(),
             active_online_profile_id: "mymemory".to_owned(),
             online_profiles: default_online_profiles(),
@@ -138,6 +183,8 @@ impl TranslationSettings {
     /// Ensures `online_profiles` is populated (migrating legacy single-provider fields if needed)
     /// and `active_online_profile_id` points to an existing profile.
     pub fn normalize(&mut self) {
+        self.default_target_lang = normalize_target_lang(&self.default_target_lang);
+        self.foreign_target_lang = normalize_foreign_target_lang(&self.foreign_target_lang);
         if self.online_profiles.is_empty() {
             let mut profiles = default_online_profiles();
             if let Some(ai_p) = profiles.iter_mut().find(|p| p.id == "ai-profile") {
@@ -193,6 +240,8 @@ impl TranslationSettings {
             offline_engine: self.offline_engine.clone(),
             offline_endpoint: self.offline_endpoint.clone(),
             offline_model: self.offline_model.clone(),
+            default_target_lang: normalize_target_lang(&self.default_target_lang),
+            foreign_target_lang: normalize_foreign_target_lang(&self.foreign_target_lang),
             online_enabled: self.online_enabled,
             active_online_profile_id: self.active_online_profile_id.clone(),
             online_profiles: self
@@ -279,17 +328,230 @@ fn venv_pip(venv_dir: &Path) -> PathBuf {
     }
 }
 
-fn is_primarily_chinese(text: &str) -> bool {
-    let mut cjk = 0usize;
-    let mut alpha = 0usize;
-    for ch in text.chars() {
-        if ('\u{4E00}'..='\u{9FFF}').contains(&ch) {
-            cjk += 1;
-        } else if ch.is_ascii_alphabetic() {
-            alpha += 1;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DetectedLang {
+    Zh,
+    En,
+    Ru,
+    Other,
+}
+
+impl DetectedLang {
+    pub fn as_code(self) -> &'static str {
+        match self {
+            DetectedLang::Zh => "zh",
+            DetectedLang::En => "en",
+            DetectedLang::Ru => "ru",
+            DetectedLang::Other => "auto",
         }
     }
-    cjk > 0 && cjk * 2 >= alpha
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedLangPair {
+    pub detected: DetectedLang,
+    pub source_code: &'static str,
+    pub target_code: String,
+}
+
+/// Detects primary script of `text` using Unicode script ratios:
+/// CJK (`\u{4E00}..\u{9FFF}`), Cyrillic (`\u{0400}..\u{04FF}`), and Latin.
+pub fn detect_language(text: &str) -> DetectedLang {
+    let mut cjk = 0usize;
+    let mut cyrillic = 0usize;
+    let mut latin = 0usize;
+    let mut other_alpha = 0usize;
+
+    for ch in text.chars() {
+        if ('\u{4E00}'..='\u{9FFF}').contains(&ch) || ('\u{3400}'..='\u{4DBF}').contains(&ch) {
+            cjk += 1;
+        } else if ('\u{0400}'..='\u{04FF}').contains(&ch) {
+            cyrillic += 1;
+        } else if ch.is_ascii_alphabetic() || ('\u{00C0}'..='\u{024F}').contains(&ch) {
+            latin += 1;
+        } else if ch.is_alphabetic() {
+            other_alpha += 1;
+        }
+    }
+
+    if cjk == 0 && cyrillic == 0 && latin == 0 {
+        return DetectedLang::Other;
+    }
+    if other_alpha > 0 && other_alpha >= cjk && other_alpha >= cyrillic && other_alpha >= latin {
+        return DetectedLang::Other;
+    }
+    if cjk > 0 && cjk * 2 >= cyrillic && cjk * 2 >= latin {
+        return DetectedLang::Zh;
+    }
+    if cyrillic > 0 && cyrillic >= latin {
+        return DetectedLang::Ru;
+    }
+    if latin > 0 {
+        return DetectedLang::En;
+    }
+    DetectedLang::Other
+}
+
+/// Resolves source language and target language given user settings and an optional per-request
+/// target override (`"auto"` / `"zh"` / `"en"` / `"ru"` / `"ja"` / `"ko"` / `"fr"` / `"de"` / `"es"`).
+pub fn resolve_lang_pair(
+    text: &str,
+    settings: &TranslationSettings,
+    target_lang_override: Option<&str>,
+) -> ResolvedLangPair {
+    let detected = detect_language(text);
+    let source_code = detected.as_code();
+    let pref_raw = target_lang_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(settings.default_target_lang.as_str());
+    let pref = normalize_target_lang(pref_raw);
+
+    let target_code = if pref != "auto" {
+        pref
+    } else {
+        match detected {
+            DetectedLang::Ru | DetectedLang::En | DetectedLang::Other => "zh".to_owned(),
+            DetectedLang::Zh => normalize_foreign_target_lang(&settings.foreign_target_lang),
+        }
+    };
+
+    ResolvedLangPair {
+        detected,
+        source_code,
+        target_code,
+    }
+}
+
+/// Builds a translation cache key that includes the resolved `(source, target)` pair so
+/// switching target language never returns stale cached results.
+pub fn translation_cache_key(
+    settings: &TranslationSettings,
+    eff_provider_id: &str,
+    text: &str,
+    target_lang_override: Option<&str>,
+) -> String {
+    let pair = resolve_lang_pair(text, settings, target_lang_override);
+    format!(
+        "{}|{}|{}->{}|{}",
+        settings.offline_engine,
+        eff_provider_id,
+        pair.source_code,
+        pair.target_code,
+        text.trim()
+    )
+}
+
+pub fn lang_display_name(code: &str) -> &'static str {
+    match code.trim().to_ascii_lowercase().as_str() {
+        "zh" | "zh-cn" | "zh-hans" => "Simplified Chinese",
+        "en" => "English",
+        "ru" => "Russian (Русский)",
+        "ja" => "Japanese",
+        "ko" => "Korean",
+        "fr" => "French",
+        "de" => "German",
+        "es" => "Spanish",
+        _ => "Simplified Chinese",
+    }
+}
+
+pub fn deepl_target_lang(target_code: &str) -> &'static str {
+    match target_code.trim().to_ascii_lowercase().as_str() {
+        "zh" | "zh-cn" | "zh-hans" => "ZH",
+        "en" => "EN",
+        "ru" => "RU",
+        "ja" => "JA",
+        "ko" => "KO",
+        "fr" => "FR",
+        "de" => "DE",
+        "es" => "ES",
+        _ => "ZH",
+    }
+}
+
+pub fn mymemory_lang_code(code: &str) -> &'static str {
+    match code.trim().to_ascii_lowercase().as_str() {
+        "zh" | "zh-cn" | "zh-hans" => "zh-CN",
+        "en" => "en",
+        "ru" => "ru",
+        "ja" => "ja",
+        "ko" => "ko",
+        "fr" => "fr",
+        "de" => "de",
+        "es" => "es",
+        _ => "zh-CN",
+    }
+}
+
+pub fn mymemory_langpair(detected: DetectedLang, target_code: &str) -> String {
+    let tgt = mymemory_lang_code(target_code);
+    let src = match detected {
+        DetectedLang::Zh => "zh-CN",
+        DetectedLang::En => "en",
+        DetectedLang::Ru => "ru",
+        DetectedLang::Other => "Autodetect",
+    };
+    if src == tgt {
+        format!("Autodetect|{tgt}")
+    } else {
+        format!("{src}|{tgt}")
+    }
+}
+
+pub fn openai_translate_system_prompt(detected: DetectedLang, target_code: &str) -> String {
+    let src_name = match detected {
+        DetectedLang::Zh => "Simplified Chinese",
+        DetectedLang::En => "English",
+        DetectedLang::Ru => "Russian (Русский)",
+        DetectedLang::Other => "the detected source language",
+    };
+    let tgt_name = lang_display_name(target_code);
+    format!(
+        "You are a precise translator. Translate from {src_name} to natural {tgt_name}. \
+         Preserve all line breaks and list markers exactly. Output ONLY the translation, nothing else."
+    )
+}
+
+pub fn libretranslate_lang_pair(detected: DetectedLang, target_code: &str) -> (&'static str, String) {
+    let src = detected.as_code();
+    let tgt = match normalize_target_lang(target_code).as_str() {
+        "auto" => "zh".to_owned(),
+        other => other.to_owned(),
+    };
+    (src, tgt)
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct ArgosInstalledPacks {
+    pub en_zh: bool,
+    pub zh_en: bool,
+    pub ru_en: bool,
+    pub en_ru: bool,
+}
+
+/// Computes the exact offline Argos hop sequence (1 direct hop or 2-hop pivot through English)
+/// for a given `(from_code, to_code)` pair and installed packages.
+pub fn argos_pivot_steps(
+    packs: ArgosInstalledPacks,
+    from_code: &str,
+    to_code: &str,
+) -> Option<Vec<(&'static str, &'static str)>> {
+    match (from_code, to_code) {
+        ("en", "zh") if packs.en_zh => Some(vec![("en", "zh")]),
+        ("zh", "en") if packs.zh_en => Some(vec![("zh", "en")]),
+        ("ru", "en") if packs.ru_en => Some(vec![("ru", "en")]),
+        ("en", "ru") if packs.en_ru => Some(vec![("en", "ru")]),
+        ("ru", "zh") if packs.ru_en && packs.en_zh => Some(vec![("ru", "en"), ("en", "zh")]),
+        ("zh", "ru") if packs.zh_en && packs.en_ru => Some(vec![("zh", "en"), ("en", "ru")]),
+        _ => None,
+    }
+}
+
+#[allow(dead_code)]
+fn is_primarily_chinese(text: &str) -> bool {
+    detect_language(text) == DetectedLang::Zh
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -309,6 +571,8 @@ pub struct TranslationResult {
     pub source: String,
     pub translation: String,
     pub segments: Vec<TranslatedSegment>,
+    pub source_lang: String,
+    pub target_lang: String,
     pub status: &'static str,
     pub provider: String,
     pub provider_id: Option<String>,
@@ -323,7 +587,7 @@ pub fn translate_sentence(
     settings: &TranslationSettings,
     app_data_dir: &Path,
 ) -> TranslationResult {
-    translate_sentence_with_profiles(text, settings, app_data_dir, &[], "", None)
+    translate_sentence_with_profiles(text, settings, app_data_dir, &[], "", None, None)
 }
 
 #[allow(dead_code)]
@@ -333,9 +597,27 @@ pub fn translate_sentence_with_ai(
     app_data_dir: &Path,
     ai_profile: Option<&crate::ai::AiProfile>,
 ) -> TranslationResult {
+    translate_sentence_with_ai_target(text, settings, app_data_dir, ai_profile, None)
+}
+
+pub fn translate_sentence_with_ai_target(
+    text: &str,
+    settings: &TranslationSettings,
+    app_data_dir: &Path,
+    ai_profile: Option<&crate::ai::AiProfile>,
+    target_lang_override: Option<&str>,
+) -> TranslationResult {
     let profiles: Vec<crate::ai::AiProfile> = ai_profile.cloned().into_iter().collect();
     let active_id = ai_profile.map(|p| p.id.as_str()).unwrap_or("");
-    translate_sentence_with_profiles(text, settings, app_data_dir, &profiles, active_id, None)
+    translate_sentence_with_profiles(
+        text,
+        settings,
+        app_data_dir,
+        &profiles,
+        active_id,
+        None,
+        target_lang_override,
+    )
 }
 
 pub fn translate_sentence_with_profiles(
@@ -345,13 +627,17 @@ pub fn translate_sentence_with_profiles(
     ai_profiles: &[crate::ai::AiProfile],
     active_ai_profile_id: &str,
     override_online_profile_id: Option<&str>,
+    target_lang_override: Option<&str>,
 ) -> TranslationResult {
     let trimmed = text.trim();
+    let pair = resolve_lang_pair(trimmed, settings, target_lang_override);
     if trimmed.is_empty() || trimmed.len() > MAX_TEXT_BYTES {
         return TranslationResult {
             source: text.to_owned(),
             translation: String::new(),
             segments: Vec::new(),
+            source_lang: pair.source_code.to_owned(),
+            target_lang: pair.target_code,
             status: "invalid_input",
             provider: "none".to_owned(),
             provider_id: None,
@@ -377,6 +663,7 @@ pub fn translate_sentence_with_profiles(
                         model,
                         None,
                         trimmed,
+                        &pair,
                         true,
                         "ollama-local",
                         None,
@@ -389,7 +676,8 @@ pub fn translate_sentence_with_profiles(
             "custom-local" => {
                 let ep = settings.offline_endpoint.trim();
                 if crate::http::is_local_or_lan_endpoint(ep) {
-                    let mut res = call_libretranslate_endpoint(ep, None, trimmed, "custom-local", None);
+                    let mut res =
+                        call_libretranslate_endpoint(ep, None, trimmed, &pair, "custom-local", None);
                     if res.status == "translated" {
                         res.provider = "custom-local".to_owned();
                         res.network = "offline";
@@ -402,7 +690,7 @@ pub fn translate_sentence_with_profiles(
                 #[cfg(desktop)]
                 {
                     if let Some((py, root)) = find_local_argos(app_data_dir) {
-                        if let Ok(out) = run_local_argos(&py, &root, trimmed) {
+                        if let Ok(out) = run_local_argos(&py, &root, trimmed, &pair) {
                             return out;
                         }
                     }
@@ -420,11 +708,17 @@ pub fn translate_sentence_with_profiles(
         #[cfg(mobile)]
         let msg = "Enable online translation in Settings → Translation (MyMemory, DeepL, AI Profile, or Custom).".to_owned();
         #[cfg(desktop)]
-        let msg = "Offline engine unavailable; install offline model or enable online fallback in Settings → Translation.".to_owned();
+        let msg = if pair.source_code == "ru" || pair.target_code == "ru" {
+            "Offline Russian pack unavailable; install the Russian offline pack (RU ↔ EN) or enable online fallback in Settings → Translation.".to_owned()
+        } else {
+            "Offline engine unavailable; install offline model or enable online fallback in Settings → Translation.".to_owned()
+        };
         return TranslationResult {
             source: text.to_owned(),
             translation: String::new(),
             segments: Vec::new(),
+            source_lang: pair.source_code.to_owned(),
+            target_lang: pair.target_code,
             status: "offline_unavailable",
             provider: "none".to_owned(),
             provider_id: None,
@@ -453,7 +747,7 @@ pub fn translate_sentence_with_profiles(
     };
 
     match resolved.kind.as_str() {
-        "deepl" => call_deepl(trimmed, &resolved.id, &label),
+        "deepl" => call_deepl(trimmed, &pair, &resolved.id, &label),
         "ai-profile" => {
             let target_ai_id = if resolved.ai_profile_id.trim().is_empty() {
                 active_ai_profile_id
@@ -469,6 +763,8 @@ pub fn translate_sentence_with_profiles(
                     source: text.to_owned(),
                     translation: String::new(),
                     segments: Vec::new(),
+                    source_lang: pair.source_code.to_owned(),
+                    target_lang: pair.target_code,
                     status: "not_configured",
                     provider: label,
                     provider_id: Some(resolved.id),
@@ -482,6 +778,8 @@ pub fn translate_sentence_with_profiles(
                     source: text.to_owned(),
                     translation: String::new(),
                     segments: Vec::new(),
+                    source_lang: pair.source_code.to_owned(),
+                    target_lang: pair.target_code,
                     status: "not_configured",
                     provider: label,
                     provider_id: Some(resolved.id),
@@ -496,6 +794,7 @@ pub fn translate_sentence_with_profiles(
                 profile.model.trim(),
                 key.as_deref(),
                 trimmed,
+                &pair,
                 false,
                 &label,
                 Some(resolved.id),
@@ -510,6 +809,8 @@ pub fn translate_sentence_with_profiles(
                     source: text.to_owned(),
                     translation: String::new(),
                     segments: Vec::new(),
+                    source_lang: pair.source_code.to_owned(),
+                    target_lang: pair.target_code,
                     status: "endpoint_not_configured",
                     provider: label,
                     provider_id: Some(resolved.id),
@@ -522,82 +823,187 @@ pub fn translate_sentence_with_profiles(
                 };
             }
             let key = read_profile_key(&resolved.id);
-            call_libretranslate_endpoint(endpoint, key.as_deref(), trimmed, &label, Some(resolved.id))
+            call_libretranslate_endpoint(
+                endpoint,
+                key.as_deref(),
+                trimmed,
+                &pair,
+                &label,
+                Some(resolved.id),
+            )
         }
-        _ => call_mymemory(trimmed, &label, Some(resolved.id)),
+        _ => call_mymemory(trimmed, &pair, &label, Some(resolved.id)),
     }
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct OfflineModelStatus {
-    /// `"installed_appdata"` | `"installed_dev"` | `"not_installed"`
+    /// `"installed_appdata"` | `"installed_partial"` | `"installed_dev"` | `"not_installed"` | `"unsupported_mobile"`
     pub state: &'static str,
     pub path: Option<String>,
     pub detail: String,
+    pub en_zh_installed: bool,
+    pub zh_en_installed: bool,
+    pub ru_en_installed: bool,
+    pub en_ru_installed: bool,
+    /// `"installed"` | `"partial"` | `"not_installed"` | `"unsupported_mobile"`
+    pub ru_state: &'static str,
+    pub ru_detail: String,
 }
 
 #[cfg_attr(mobile, allow(dead_code))]
-fn installed_argos_directions(root: &Path) -> (bool, bool) {
+pub fn installed_argos_packs(root: &Path) -> ArgosInstalledPacks {
     let pkg_dir = root.join("argos-packages");
     if !pkg_dir.is_dir() {
-        return (false, false);
+        return ArgosInstalledPacks::default();
     }
-    let mut has_en_zh = false;
-    let mut has_zh_en = false;
+    let mut packs = ArgosInstalledPacks::default();
     if let Ok(rd) = std::fs::read_dir(&pkg_dir) {
         for entry in rd.flatten() {
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
             if name.contains("en_zh") {
-                has_en_zh = true;
+                packs.en_zh = true;
             }
             if name.contains("zh_en") {
-                has_zh_en = true;
+                packs.zh_en = true;
+            }
+            if name.contains("ru_en") {
+                packs.ru_en = true;
+            }
+            if name.contains("en_ru") {
+                packs.en_ru = true;
             }
         }
     }
-    (has_en_zh, has_zh_en)
+    packs
+}
+
+#[cfg_attr(any(mobile, not(test)), allow(dead_code))]
+fn installed_argos_directions(root: &Path) -> (bool, bool) {
+    let p = installed_argos_packs(root);
+    (p.en_zh, p.zh_en)
+}
+
+#[cfg(desktop)]
+fn ru_pack_status(packs: ArgosInstalledPacks) -> (&'static str, String) {
+    if packs.ru_en && packs.en_ru {
+        if packs.en_zh && packs.zh_en {
+            (
+                "installed",
+                "Installed (RU ↔ EN; offline RU ↔ ZH pivot ready)".to_owned(),
+            )
+        } else {
+            (
+                "installed",
+                "Installed (RU ↔ EN; install EN ↔ ZH to also enable offline RU ↔ ZH pivot)"
+                    .to_owned(),
+            )
+        }
+    } else if packs.ru_en || packs.en_ru {
+        let missing = if packs.ru_en {
+            "EN → RU (~60 MB)"
+        } else {
+            "RU → EN (~57 MB)"
+        };
+        ("partial", format!("Partial Russian pack; missing {missing}"))
+    } else {
+        (
+            "not_installed",
+            "Optional (~117 MB RU ↔ EN; pivots RU ↔ ZH offline when EN ↔ ZH is installed)"
+                .to_owned(),
+        )
+    }
 }
 
 #[cfg(desktop)]
 pub fn offline_model_status(app_data_dir: &Path) -> OfflineModelStatus {
     let app_py = venv_python(&app_data_dir.join("argos-venv"));
     if app_py.is_file() {
-        let (en_zh, zh_en) = installed_argos_directions(app_data_dir);
-        if en_zh && zh_en {
+        let packs = installed_argos_packs(app_data_dir);
+        let (ru_state, ru_detail) = ru_pack_status(packs);
+        if packs.en_zh && packs.zh_en {
             return OfflineModelStatus {
                 state: "installed_appdata",
                 path: Some(app_data_dir.display().to_string()),
                 detail: "Installed in App Data (Argos EN ↔ ZH bidirectional)".to_owned(),
+                en_zh_installed: packs.en_zh,
+                zh_en_installed: packs.zh_en,
+                ru_en_installed: packs.ru_en,
+                en_ru_installed: packs.en_ru,
+                ru_state,
+                ru_detail,
             };
         }
-        if en_zh || zh_en {
-            let missing = if en_zh { "ZH → EN (~71 MB)" } else { "EN → ZH (~67 MB)" };
+        if packs.en_zh || packs.zh_en {
+            let missing = if packs.en_zh {
+                "ZH → EN (~71 MB)"
+            } else {
+                "EN → ZH (~67 MB)"
+            };
             return OfflineModelStatus {
                 state: "installed_partial",
                 path: Some(app_data_dir.display().to_string()),
                 detail: format!("Available: {missing}"),
+                en_zh_installed: packs.en_zh,
+                zh_en_installed: packs.zh_en,
+                ru_en_installed: packs.ru_en,
+                en_ru_installed: packs.en_ru,
+                ru_state,
+                ru_detail,
+            };
+        }
+        if packs.ru_en || packs.en_ru {
+            return OfflineModelStatus {
+                state: "not_installed",
+                path: Some(app_data_dir.display().to_string()),
+                detail: "EN ↔ ZH not installed (~138 MB); Russian pack present in App Data"
+                    .to_owned(),
+                en_zh_installed: packs.en_zh,
+                zh_en_installed: packs.zh_en,
+                ru_en_installed: packs.ru_en,
+                en_ru_installed: packs.en_ru,
+                ru_state,
+                ru_detail,
             };
         }
     }
     if let Some((_, root)) = find_local_argos(app_data_dir) {
-        let (en_zh, zh_en) = installed_argos_directions(&root);
-        let label = if en_zh && zh_en {
+        let packs = installed_argos_packs(&root);
+        let (ru_state, ru_detail) = ru_pack_status(packs);
+        let label = if packs.en_zh && packs.zh_en {
             "EN ↔ ZH"
-        } else if en_zh {
+        } else if packs.en_zh {
             "EN → ZH"
-        } else {
+        } else if packs.zh_en {
             "ZH → EN"
+        } else {
+            "RU ↔ EN"
         };
         return OfflineModelStatus {
             state: "installed_dev",
             path: Some(root.display().to_string()),
-            detail: format!("Using workspace .tools ({label}; click Install to set up full EN ↔ ZH in App Data)"),
+            detail: format!(
+                "Using workspace .tools ({label}; click Install to set up full EN ↔ ZH in App Data)"
+            ),
+            en_zh_installed: packs.en_zh,
+            zh_en_installed: packs.zh_en,
+            ru_en_installed: packs.ru_en,
+            en_ru_installed: packs.en_ru,
+            ru_state,
+            ru_detail,
         };
     }
     OfflineModelStatus {
         state: "not_installed",
         path: None,
         detail: "Not installed (~138 MB EN ↔ ZH bidirectional offline models)".to_owned(),
+        en_zh_installed: false,
+        zh_en_installed: false,
+        ru_en_installed: false,
+        en_ru_installed: false,
+        ru_state: "not_installed",
+        ru_detail: "Optional (~117 MB RU ↔ EN; pivots RU ↔ ZH offline when EN ↔ ZH is installed)"
+            .to_owned(),
     }
 }
 
@@ -607,12 +1013,30 @@ pub fn offline_model_status(_app_data_dir: &Path) -> OfflineModelStatus {
         state: "unsupported_mobile",
         path: None,
         detail: "Python Argos runtime is desktop-only. Use a LAN Ollama/LM Studio server or Online Fallback on mobile.".to_owned(),
+        en_zh_installed: false,
+        zh_en_installed: false,
+        ru_en_installed: false,
+        en_ru_installed: false,
+        ru_state: "unsupported_mobile",
+        ru_detail: "Desktop-only offline pack.".to_owned(),
     }
 }
 
 #[cfg(mobile)]
 pub fn install_offline_model<F>(
+    app_data_dir: &Path,
+    on_progress: F,
+) -> Result<OfflineModelStatus, String>
+where
+    F: FnMut(&str),
+{
+    install_offline_model_pack(app_data_dir, "en-zh", on_progress)
+}
+
+#[cfg(mobile)]
+pub fn install_offline_model_pack<F>(
     _app_data_dir: &Path,
+    _pack: &str,
     _on_progress: F,
 ) -> Result<OfflineModelStatus, String>
 where
@@ -623,6 +1047,14 @@ where
 
 #[cfg(mobile)]
 pub fn remove_offline_model(app_data_dir: &Path) -> Result<OfflineModelStatus, String> {
+    Ok(offline_model_status(app_data_dir))
+}
+
+#[cfg(mobile)]
+pub fn remove_offline_model_pack(
+    app_data_dir: &Path,
+    _pack: Option<&str>,
+) -> Result<OfflineModelStatus, String> {
     Ok(offline_model_status(app_data_dir))
 }
 
@@ -762,7 +1194,7 @@ if "minisbd" not in sys.modules:
     _ms = types.ModuleType("minisbd")
     _msm = types.ModuleType("minisbd.models")
     _msm.cache_dir = ""
-    _msm.list_models = lambda: ["en", "zh", "zh-hans"]
+    _msm.list_models = lambda: ["en", "zh", "zh-hans", "ru"]
     class _SBDetect:
         def __init__(self, *a, **kw):
             pass
@@ -838,13 +1270,30 @@ where
 }
 
 #[cfg(desktop)]
+#[allow(dead_code)]
 pub fn install_offline_model<F>(
     app_data_dir: &Path,
+    on_progress: F,
+) -> Result<OfflineModelStatus, String>
+where
+    F: FnMut(&str),
+{
+    install_offline_model_pack(app_data_dir, "en-zh", on_progress)
+}
+
+#[cfg(desktop)]
+pub fn install_offline_model_pack<F>(
+    app_data_dir: &Path,
+    pack: &str,
     mut on_progress: F,
 ) -> Result<OfflineModelStatus, String>
 where
     F: FnMut(&str),
 {
+    let pack_norm = pack.trim().to_ascii_lowercase();
+    let want_en_zh = matches!(pack_norm.as_str(), "" | "en-zh" | "en_zh" | "default" | "all");
+    let want_ru = matches!(pack_norm.as_str(), "ru" | "ru-en" | "ru_en" | "ru-zh" | "all");
+
     std::fs::create_dir_all(app_data_dir)
         .map_err(|e| format!("Failed to create app data dir: {e}"))?;
     let target_venv = app_data_dir.join("argos-venv");
@@ -863,9 +1312,11 @@ where
                 crate::platform::copy_dir_recursive(&dev_root.join("argos-venv"), &target_venv)
                     .map_err(|e| format!("Failed to copy argos-venv into App Data: {e}"))?;
             }
-            let (has_en_zh, has_zh_en) = installed_argos_directions(app_data_dir);
-            if has_en_zh && has_zh_en {
-                on_progress("Bidirectional EN ↔ ZH offline models ready in App Data ✓");
+            let packs = installed_argos_packs(app_data_dir);
+            let en_zh_done = !want_en_zh || (packs.en_zh && packs.zh_en);
+            let ru_done = !want_ru || (packs.ru_en && packs.en_ru);
+            if en_zh_done && ru_done {
+                on_progress("Offline models ready in App Data ✓");
                 return Ok(offline_model_status(app_data_dir));
             }
         }
@@ -937,7 +1388,7 @@ where
     }
 
     std::fs::create_dir_all(&target_pkgs).map_err(|e| e.to_string())?;
-    let (has_en_zh, has_zh_en) = installed_argos_directions(app_data_dir);
+    let packs = installed_argos_packs(app_data_dir);
 
     struct ArgosModelSpec {
         label: &'static str,
@@ -949,26 +1400,47 @@ where
         to_code: &'static str,
     }
 
-    let models = [
-        ArgosModelSpec {
+    let mut models: Vec<ArgosModelSpec> = Vec::new();
+    if want_en_zh {
+        models.push(ArgosModelSpec {
             label: "EN → ZH",
             filename: "translate-en_zh-1_9.argosmodel",
             size_hint: "~67 MB",
-            already_installed: has_en_zh,
+            already_installed: packs.en_zh,
             smoke_text: "hello",
             from_code: "en",
             to_code: "zh",
-        },
-        ArgosModelSpec {
+        });
+        models.push(ArgosModelSpec {
             label: "ZH → EN",
             filename: "translate-zh_en-1_9.argosmodel",
             size_hint: "~71 MB",
-            already_installed: has_zh_en,
+            already_installed: packs.zh_en,
             smoke_text: "你好",
             from_code: "zh",
             to_code: "en",
-        },
-    ];
+        });
+    }
+    if want_ru {
+        models.push(ArgosModelSpec {
+            label: "RU → EN",
+            filename: "translate-ru_en-1_9.argosmodel",
+            size_hint: "~57 MB",
+            already_installed: packs.ru_en,
+            smoke_text: "привет",
+            from_code: "ru",
+            to_code: "en",
+        });
+        models.push(ArgosModelSpec {
+            label: "EN → RU",
+            filename: "translate-en_ru-1_9.argosmodel",
+            size_hint: "~60 MB",
+            already_installed: packs.en_ru,
+            smoke_text: "hello",
+            from_code: "en",
+            to_code: "ru",
+        });
+    }
 
     for spec in models {
         if spec.already_installed {
@@ -1078,12 +1550,45 @@ where
         }
     }
 
-    on_progress("Bidirectional EN ↔ ZH offline models installed & verified ✓");
+    if want_ru && !want_en_zh {
+        on_progress("Russian offline pack (RU ↔ EN) installed & verified ✓");
+    } else if want_ru && want_en_zh {
+        on_progress("Offline EN ↔ ZH and RU ↔ EN models installed & verified ✓");
+    } else {
+        on_progress("Bidirectional EN ↔ ZH offline models installed & verified ✓");
+    }
     Ok(offline_model_status(app_data_dir))
 }
 
 #[cfg(desktop)]
+#[allow(dead_code)]
 pub fn remove_offline_model(app_data_dir: &Path) -> Result<OfflineModelStatus, String> {
+    remove_offline_model_pack(app_data_dir, None)
+}
+
+#[cfg(desktop)]
+pub fn remove_offline_model_pack(
+    app_data_dir: &Path,
+    pack: Option<&str>,
+) -> Result<OfflineModelStatus, String> {
+    let pack_norm = pack.unwrap_or("").trim().to_ascii_lowercase();
+    if matches!(pack_norm.as_str(), "ru" | "ru-en" | "ru_en" | "ru-zh") {
+        let pkg_dir = app_data_dir.join("argos-packages");
+        if let Ok(rd) = std::fs::read_dir(&pkg_dir) {
+            for entry in rd.flatten() {
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if name.contains("ru_en") || name.contains("en_ru") {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        let _ = std::fs::remove_dir_all(&path);
+                    } else {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+            }
+        }
+        return Ok(offline_model_status(app_data_dir));
+    }
     let _ = std::fs::remove_dir_all(app_data_dir.join("argos-packages"));
     let _ = std::fs::remove_dir_all(app_data_dir.join("argos-venv"));
     Ok(offline_model_status(app_data_dir))
@@ -1137,33 +1642,34 @@ fn find_local_argos(app_data_dir: &Path) -> Option<(PathBuf, PathBuf)> {
 }
 
 #[cfg(desktop)]
-fn run_local_argos(py: &Path, root: &Path, text: &str) -> Result<TranslationResult, ()> {
-    let zh_to_en = is_primarily_chinese(text);
-    let (has_en_zh, has_zh_en) = installed_argos_directions(root);
-    if zh_to_en && !has_zh_en {
-        return Err(());
-    }
-    if !zh_to_en && !has_en_zh {
-        return Err(());
-    }
-    let (from_code, to_code, joiner) = if zh_to_en {
-        ("zh", "en", " ")
-    } else {
-        ("en", "zh", "")
-    };
+fn run_local_argos(
+    py: &Path,
+    root: &Path,
+    text: &str,
+    pair: &ResolvedLangPair,
+) -> Result<TranslationResult, ()> {
+    let packs = installed_argos_packs(root);
+    let steps = argos_pivot_steps(packs, pair.source_code, &pair.target_code).ok_or(())?;
+    let steps_spec = steps
+        .iter()
+        .map(|(s, t)| format!("{s}:{t}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let joiner = if pair.target_code == "zh" { "" } else { " " };
 
     let body = r#"
 import json, re
 import argostranslate.translate
 
 FROM_CODE = sys.argv[1]
-TO_CODE = sys.argv[2]
+STEPS = [tuple(p.split(":")) for p in sys.argv[2].split(",") if ":" in p]
 JOINER = sys.argv[3]
 
 ABBREVS = {
     "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "vs.", "etc.",
     "e.g.", "i.e.", "fig.", "no.", "inc.", "ltd.", "st.", "u.s.", "u.k.",
-    "jan.", "feb.", "mar.", "apr.", "aug.", "sep.", "sept.", "oct.", "nov.", "dec."
+    "jan.", "feb.", "mar.", "apr.", "aug.", "sep.", "sept.", "oct.", "nov.", "dec.",
+    "г.", "гг.", "т.д.", "т.п.", "т.е.", "др.", "ул.", "стр.", "руб.", "см.", "н.э."
 }
 
 def split_sentences(line):
@@ -1171,7 +1677,7 @@ def split_sentences(line):
         parts = re.split(r'(?<=[。！？!?]["\'”’)\]]*)', line.strip())
         sents = [p.strip() for p in parts if p.strip()]
         return sents if sents else [line.strip()]
-    # Offline, zero-latency abbreviation-aware English sentence splitter.
+    # Offline, zero-latency abbreviation-aware sentence splitter (EN / RU / Latin / Cyrillic).
     tokens = re.split(r'(\s+)', line.strip())
     sents = []
     buf = []
@@ -1182,13 +1688,13 @@ def split_sentences(line):
         stripped = tok.strip()
         if not stripped:
             continue
-        low = stripped.rstrip('"\'”’)]').lower()
+        low = stripped.rstrip('"\'”’»)]').lower()
         if low in ABBREVS:
             continue
-        # Ignore single-letter initials (e.g. "J. K.") and decimals/filenames ("v1.2", "Node.js")
-        if re.match(r'^[a-z]\.$', low):
+        # Ignore single-letter initials (e.g. "J. K.", "А. С.") and decimals/filenames ("v1.2", "Node.js")
+        if re.match(r'^[a-zа-яё]\.$', low):
             continue
-        if re.search(r'[.!?。！？]["\'”’)\]]*$', stripped) and not re.search(r'\d\.\d', stripped):
+        if re.search(r'[.!?。！？]["\'”’»)\]]*$', stripped) and not re.search(r'\d\.\d', stripped):
             sent = "".join(buf).strip()
             if sent:
                 sents.append(sent)
@@ -1197,6 +1703,14 @@ def split_sentences(line):
     if tail:
         sents.append(tail)
     return sents if sents else [line.strip()]
+
+def translate_hops(sent):
+    cur = sent
+    for src, tgt in STEPS:
+        cur = argostranslate.translate.translate(cur, src, tgt).strip()
+        if not cur:
+            break
+    return cur
 
 list_re = re.compile(r'^(\s*(?:[-*•–—]|\d+[.)]|\([a-zA-Z0-9]+\)|[a-zA-Z][.)])\s+)(.*)$')
 raw = sys.stdin.read().replace("\r\n", "\n").replace("\r", "\n")
@@ -1219,7 +1733,7 @@ for raw_line in raw.split("\n"):
     sents = split_sentences(body)
     tr_parts = []
     for idx, sent in enumerate(sents):
-        tr = argostranslate.translate.translate(sent, FROM_CODE, TO_CODE).strip()
+        tr = translate_hops(sent)
         segments.append({
             "prefix": prefix if idx == 0 else "",
             "source": sent,
@@ -1234,7 +1748,7 @@ print(json.dumps({"translation": full_tr, "segments": segments}, ensure_ascii=Tr
 "#;
     let script = format!("{ARGOS_STUB_PRELUDE}\n{body}");
     let mut child = crate::platform::command(py)
-        .args(["-c", &script, from_code, to_code, joiner])
+        .args(["-c", &script, pair.source_code, &steps_spec, joiner])
         .env("XDG_DATA_HOME", root.join("argos-data"))
         .env("XDG_CONFIG_HOME", root.join("argos-config"))
         .env("XDG_CACHE_HOME", root.join("argos-cache"))
@@ -1272,6 +1786,8 @@ print(json.dumps({"translation": full_tr, "segments": segments}, ensure_ascii=Tr
         source: text.to_owned(),
         translation: tr.to_owned(),
         segments,
+        source_lang: pair.source_code.to_owned(),
+        target_lang: pair.target_code.clone(),
         status: "translated",
         provider: "argos-local".to_owned(),
         provider_id: None,
@@ -1325,12 +1841,19 @@ fn percent_encode_utf8(input: &str) -> String {
     out
 }
 
-fn call_deepl(text: &str, profile_id: &str, provider_label: &str) -> TranslationResult {
+fn call_deepl(
+    text: &str,
+    pair: &ResolvedLangPair,
+    profile_id: &str,
+    provider_label: &str,
+) -> TranslationResult {
     let Some(key) = read_profile_key(profile_id) else {
         return TranslationResult {
             source: text.to_owned(),
             translation: String::new(),
             segments: Vec::new(),
+            source_lang: pair.source_code.to_owned(),
+            target_lang: pair.target_code.clone(),
             status: "not_configured",
             provider: provider_label.to_owned(),
             provider_id: Some(profile_id.to_owned()),
@@ -1347,7 +1870,7 @@ fn call_deepl(text: &str, profile_id: &str, provider_label: &str) -> Translation
     } else {
         "https://api.deepl.com/v2/translate"
     };
-    let target_lang = if is_primarily_chinese(text) { "EN" } else { "ZH" };
+    let target_lang = deepl_target_lang(&pair.target_code);
     let payload = serde_json::json!({
         "text": [text],
         "target_lang": target_lang,
@@ -1370,6 +1893,8 @@ fn call_deepl(text: &str, profile_id: &str, provider_label: &str) -> Translation
                         source: text.to_owned(),
                         translation: tr.to_owned(),
                         segments,
+                        source_lang: pair.source_code.to_owned(),
+                        target_lang: pair.target_code.clone(),
                         status: "translated",
                         provider: provider_label.to_owned(),
                         provider_id: Some(profile_id.to_owned()),
@@ -1383,6 +1908,8 @@ fn call_deepl(text: &str, profile_id: &str, provider_label: &str) -> Translation
                         source: text.to_owned(),
                         translation: String::new(),
                         segments: Vec::new(),
+                        source_lang: pair.source_code.to_owned(),
+                        target_lang: pair.target_code.clone(),
                         status: "provider_error",
                         provider: provider_label.to_owned(),
                         provider_id: Some(profile_id.to_owned()),
@@ -1396,6 +1923,8 @@ fn call_deepl(text: &str, profile_id: &str, provider_label: &str) -> Translation
                 source: text.to_owned(),
                 translation: String::new(),
                 segments: Vec::new(),
+                source_lang: pair.source_code.to_owned(),
+                target_lang: pair.target_code.clone(),
                 status: "provider_error",
                 provider: provider_label.to_owned(),
                 provider_id: Some(profile_id.to_owned()),
@@ -1413,6 +1942,8 @@ fn call_deepl(text: &str, profile_id: &str, provider_label: &str) -> Translation
                 source: text.to_owned(),
                 translation: String::new(),
                 segments: Vec::new(),
+                source_lang: pair.source_code.to_owned(),
+                target_lang: pair.target_code.clone(),
                 status: "provider_error",
                 provider: provider_label.to_owned(),
                 provider_id: Some(profile_id.to_owned()),
@@ -1425,6 +1956,8 @@ fn call_deepl(text: &str, profile_id: &str, provider_label: &str) -> Translation
             source: text.to_owned(),
             translation: String::new(),
             segments: Vec::new(),
+            source_lang: pair.source_code.to_owned(),
+            target_lang: pair.target_code.clone(),
             status: "network_error",
             provider: provider_label.to_owned(),
             provider_id: Some(profile_id.to_owned()),
@@ -1440,6 +1973,7 @@ fn call_openai_translate(
     model: &str,
     api_key: Option<&str>,
     text: &str,
+    pair: &ResolvedLangPair,
     is_local: bool,
     provider: &str,
     provider_id: Option<String>,
@@ -1450,15 +1984,7 @@ fn call_openai_translate(
     } else {
         format!("{base}/chat/completions")
     };
-    let direction = if is_primarily_chinese(text) {
-        "Simplified Chinese to natural English"
-    } else {
-        "English to natural Simplified Chinese"
-    };
-    let sys = format!(
-        "You are a precise translator. Translate from {direction}. \
-         Preserve all line breaks and list markers exactly. Output ONLY the translation, nothing else."
-    );
+    let sys = openai_translate_system_prompt(pair.detected, &pair.target_code);
     let payload = serde_json::json!({
         "model": model,
         "temperature": 0.1,
@@ -1483,6 +2009,8 @@ fn call_openai_translate(
                 source: text.to_owned(),
                 translation: String::new(),
                 segments: Vec::new(),
+                source_lang: pair.source_code.to_owned(),
+                target_lang: pair.target_code.clone(),
                 status: "network_error",
                 provider: provider.to_owned(),
                 provider_id,
@@ -1518,6 +2046,8 @@ fn call_openai_translate(
                     source: text.to_owned(),
                     translation: tr.to_owned(),
                     segments,
+                    source_lang: pair.source_code.to_owned(),
+                    target_lang: pair.target_code.clone(),
                     status: "translated",
                     provider: provider.to_owned(),
                     provider_id,
@@ -1533,6 +2063,8 @@ fn call_openai_translate(
         source: text.to_owned(),
         translation: String::new(),
         segments: Vec::new(),
+        source_lang: pair.source_code.to_owned(),
+        target_lang: pair.target_code.clone(),
         status: "provider_error",
         provider: provider.to_owned(),
         provider_id,
@@ -1542,12 +2074,13 @@ fn call_openai_translate(
     }
 }
 
-fn call_mymemory(text: &str, provider_label: &str, provider_id: Option<String>) -> TranslationResult {
-    let langpair = if is_primarily_chinese(text) {
-        "zh-CN%7Cen"
-    } else {
-        "en%7Czh-CN"
-    };
+fn call_mymemory(
+    text: &str,
+    pair: &ResolvedLangPair,
+    provider_label: &str,
+    provider_id: Option<String>,
+) -> TranslationResult {
+    let langpair = percent_encode_utf8(&mymemory_langpair(pair.detected, &pair.target_code));
     let url = format!(
         "https://api.mymemory.translated.net/get?q={}&langpair={langpair}",
         percent_encode_utf8(text)
@@ -1568,6 +2101,8 @@ fn call_mymemory(text: &str, provider_label: &str, provider_id: Option<String>) 
                         source: text.to_owned(),
                         translation: tr.to_owned(),
                         segments: Vec::new(),
+                        source_lang: pair.source_code.to_owned(),
+                        target_lang: pair.target_code.clone(),
                         status: "translated",
                         provider: provider_label.to_owned(),
                         provider_id,
@@ -1581,6 +2116,8 @@ fn call_mymemory(text: &str, provider_label: &str, provider_id: Option<String>) 
                 source: text.to_owned(),
                 translation: String::new(),
                 segments: Vec::new(),
+                source_lang: pair.source_code.to_owned(),
+                target_lang: pair.target_code.clone(),
                 status: "provider_error",
                 provider: provider_label.to_owned(),
                 provider_id,
@@ -1593,6 +2130,8 @@ fn call_mymemory(text: &str, provider_label: &str, provider_id: Option<String>) 
             source: text.to_owned(),
             translation: String::new(),
             segments: Vec::new(),
+            source_lang: pair.source_code.to_owned(),
+            target_lang: pair.target_code.clone(),
             status: "network_error",
             provider: provider_label.to_owned(),
             provider_id,
@@ -1610,14 +2149,11 @@ fn call_libretranslate_endpoint(
     endpoint: &str,
     api_key: Option<&str>,
     text: &str,
+    pair: &ResolvedLangPair,
     provider_label: &str,
     provider_id: Option<String>,
 ) -> TranslationResult {
-    let (src_lang, tgt_lang) = if is_primarily_chinese(text) {
-        ("zh", "en")
-    } else {
-        ("en", "zh")
-    };
+    let (src_lang, tgt_lang) = libretranslate_lang_pair(pair.detected, &pair.target_code);
     let mut payload = serde_json::json!({
         "q": text,
         "source": src_lang,
@@ -1650,6 +2186,8 @@ fn call_libretranslate_endpoint(
                         source: text.to_owned(),
                         translation: tr.to_owned(),
                         segments: Vec::new(),
+                        source_lang: pair.source_code.to_owned(),
+                        target_lang: pair.target_code.clone(),
                         status: "translated",
                         provider: provider_label.to_owned(),
                         provider_id,
@@ -1663,6 +2201,8 @@ fn call_libretranslate_endpoint(
                 source: text.to_owned(),
                 translation: String::new(),
                 segments: Vec::new(),
+                source_lang: pair.source_code.to_owned(),
+                target_lang: pair.target_code.clone(),
                 status: "provider_error",
                 provider: provider_label.to_owned(),
                 provider_id,
@@ -1675,6 +2215,8 @@ fn call_libretranslate_endpoint(
             source: text.to_owned(),
             translation: String::new(),
             segments: Vec::new(),
+            source_lang: pair.source_code.to_owned(),
+            target_lang: pair.target_code.clone(),
             status: "network_error",
             provider: provider_label.to_owned(),
             provider_id,
@@ -1808,6 +2350,138 @@ mod tests {
         assert!(is_primarily_chinese("她决定退出这笔交易。"));
         assert!(!is_primarily_chinese("She decided to back out of the deal."));
 
+        // Independent RU pack status & selective removal
+        assert_eq!(full.ru_state, "not_installed");
+        std::fs::create_dir_all(pkgs.join("translate-ru_en-1_9")).unwrap();
+        let ru_partial = offline_model_status(&dir);
+        assert_eq!(ru_partial.state, "installed_appdata");
+        assert_eq!(ru_partial.ru_state, "partial");
+        assert!(ru_partial.ru_en_installed && !ru_partial.en_ru_installed);
+
+        std::fs::create_dir_all(pkgs.join("translate-en_ru-1_9")).unwrap();
+        let ru_full = offline_model_status(&dir);
+        assert_eq!(ru_full.state, "installed_appdata");
+        assert_eq!(ru_full.ru_state, "installed");
+        assert!(ru_full.ru_en_installed && ru_full.en_ru_installed);
+        assert!(ru_full.ru_detail.contains("RU ↔ ZH pivot ready"));
+
+        let after_ru_rm = remove_offline_model_pack(&dir, Some("ru")).unwrap();
+        assert_eq!(after_ru_rm.state, "installed_appdata");
+        assert_eq!(after_ru_rm.ru_state, "not_installed");
+        assert!(after_ru_rm.en_zh_installed && after_ru_rm.zh_en_installed);
+
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detects_scripts_and_routes_ru_zh_en_with_cache_isolation() {
+        assert_eq!(detect_language("Привет, как дела?"), DetectedLang::Ru);
+        assert_eq!(detect_language("Я использую Rust каждый день."), DetectedLang::Ru);
+        assert_eq!(detect_language("她决定退出这笔交易。"), DetectedLang::Zh);
+        assert_eq!(detect_language("用 Python 写一段脚本"), DetectedLang::Zh);
+        assert_eq!(detect_language("She decided to back out of the deal."), DetectedLang::En);
+        assert_eq!(detect_language("12345 !@#"), DetectedLang::Other);
+
+        let mut settings = TranslationSettings::default();
+        // Default ZH <-> EN mode
+        let ru_auto = resolve_lang_pair("Привет, мир!", &settings, None);
+        assert_eq!(ru_auto.source_code, "ru");
+        assert_eq!(ru_auto.target_code, "zh");
+
+        let en_auto = resolve_lang_pair("Hello world!", &settings, None);
+        assert_eq!(en_auto.source_code, "en");
+        assert_eq!(en_auto.target_code, "zh");
+
+        let zh_en = resolve_lang_pair("你好世界", &settings, None);
+        assert_eq!(zh_en.source_code, "zh");
+        assert_eq!(zh_en.target_code, "en");
+
+        // Switch preferred foreign language to Russian (ZH <-> RU mode)
+        settings.foreign_target_lang = "ru".to_owned();
+        let zh_ru = resolve_lang_pair("你好世界", &settings, None);
+        assert_eq!(zh_ru.source_code, "zh");
+        assert_eq!(zh_ru.target_code, "ru");
+
+        // Explicit target override: RU -> EN
+        let ru_en = resolve_lang_pair("Привет, мир!", &settings, Some("en"));
+        assert_eq!(ru_en.source_code, "ru");
+        assert_eq!(ru_en.target_code, "en");
+
+        // Cache key isolation across target languages
+        let k_zh = translation_cache_key(&settings, "mymemory", "Привет, мир!", Some("zh"));
+        let k_en = translation_cache_key(&settings, "mymemory", "Привет, мир!", Some("en"));
+        assert_ne!(k_zh, k_en);
+        assert!(k_zh.contains("|ru->zh|"));
+        assert!(k_en.contains("|ru->en|"));
+
+        // Settings normalization preserves legacy JSON without language fields
+        let mut legacy: TranslationSettings =
+            serde_json::from_str(r#"{"online_enabled": false}"#).unwrap();
+        legacy.normalize();
+        assert_eq!(legacy.default_target_lang, "auto");
+        assert_eq!(legacy.foreign_target_lang, "en");
+    }
+
+    #[test]
+    fn generates_provider_language_pairs_and_argos_pivots() {
+        // DeepL
+        assert_eq!(deepl_target_lang("zh"), "ZH");
+        assert_eq!(deepl_target_lang("en"), "EN");
+        assert_eq!(deepl_target_lang("ru"), "RU");
+        assert_eq!(deepl_target_lang("ja"), "JA");
+
+        // MyMemory
+        assert_eq!(mymemory_langpair(DetectedLang::Ru, "zh"), "ru|zh-CN");
+        assert_eq!(mymemory_langpair(DetectedLang::Zh, "ru"), "zh-CN|ru");
+        assert_eq!(mymemory_langpair(DetectedLang::En, "zh"), "en|zh-CN");
+        assert_eq!(mymemory_langpair(DetectedLang::Zh, "en"), "zh-CN|en");
+        assert_eq!(mymemory_langpair(DetectedLang::Ru, "en"), "ru|en");
+        assert_eq!(mymemory_langpair(DetectedLang::En, "ru"), "en|ru");
+        assert_eq!(mymemory_langpair(DetectedLang::Ru, "ru"), "Autodetect|ru");
+
+        // OpenAI / Local LLM prompts
+        let p_ru_zh = openai_translate_system_prompt(DetectedLang::Ru, "zh");
+        assert!(p_ru_zh.contains("Russian (Русский)"));
+        assert!(p_ru_zh.contains("Simplified Chinese"));
+        let p_zh_ru = openai_translate_system_prompt(DetectedLang::Zh, "ru");
+        assert!(p_zh_ru.contains("Simplified Chinese"));
+        assert!(p_zh_ru.contains("Russian (Русский)"));
+
+        // LibreTranslate
+        assert_eq!(
+            libretranslate_lang_pair(DetectedLang::Ru, "zh"),
+            ("ru", "zh".to_owned())
+        );
+
+        // Argos direct and 2-hop pivot planning
+        let full = ArgosInstalledPacks {
+            en_zh: true,
+            zh_en: true,
+            ru_en: true,
+            en_ru: true,
+        };
+        assert_eq!(
+            argos_pivot_steps(full, "ru", "zh"),
+            Some(vec![("ru", "en"), ("en", "zh")])
+        );
+        assert_eq!(
+            argos_pivot_steps(full, "zh", "ru"),
+            Some(vec![("zh", "en"), ("en", "ru")])
+        );
+        assert_eq!(argos_pivot_steps(full, "ru", "en"), Some(vec![("ru", "en")]));
+        assert_eq!(argos_pivot_steps(full, "en", "ru"), Some(vec![("en", "ru")]));
+
+        let only_en_zh = ArgosInstalledPacks {
+            en_zh: true,
+            zh_en: true,
+            ru_en: false,
+            en_ru: false,
+        };
+        assert_eq!(argos_pivot_steps(only_en_zh, "ru", "zh"), None);
+        assert_eq!(argos_pivot_steps(only_en_zh, "zh", "ru"), None);
+        assert_eq!(
+            argos_pivot_steps(only_en_zh, "en", "zh"),
+            Some(vec![("en", "zh")])
+        );
     }
 }

@@ -304,11 +304,16 @@ try {
     if ($null -eq $engine) {
         $langs = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
         if ($langs.Count -gt 0) {
-            $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langs[0])
+            $preferred = $langs | Where-Object { $_.LanguageTag -match '^(ru|en|zh)' } | Select-Object -First 1
+            if ($null -ne $preferred) {
+                $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($preferred)
+            } else {
+                $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langs[0])
+            }
         }
     }
     if ($null -eq $engine) {
-        Write-Output '{"error":"No Windows OCR language pack installed. Install English/Chinese language pack in Windows Settings, or switch to Vision AI Profile."}'
+        Write-Output '{"error":"No Windows OCR language pack installed. Install English/Chinese/Russian language pack in Windows Settings, or switch to Vision AI Profile."}'
         exit 0
     }
 
@@ -404,12 +409,12 @@ fn join_ocr_lines_text(prev: &str, next: &str) -> String {
         let prev_alpha = stripped
             .chars()
             .last()
-            .map(|c| c.is_ascii_alphabetic())
+            .map(|c| c.is_alphabetic() && !('\u{4E00}'..='\u{9FFF}').contains(&c))
             .unwrap_or(false);
         let next_lower = n
             .chars()
             .next()
-            .map(|c| c.is_ascii_lowercase())
+            .map(|c| c.is_lowercase())
             .unwrap_or(false);
         if prev_alpha && next_lower {
             return format!("{stripped}{n}");
@@ -483,6 +488,7 @@ pub fn group_ocr_lines(mut lines: Vec<OcrLine>) -> Vec<OcrGroup> {
 
 pub fn run_native_ocr_translate(
     image_data_url: &str,
+    target_lang: &str,
     settings: &TranslationSettings,
     app_data_dir: &Path,
     ai_profile: Option<&AiProfile>,
@@ -520,11 +526,21 @@ pub fn run_native_ocr_translate(
     let mut segments = Vec::new();
     let mut tr_provider = String::new();
     let mut tr_warning: Option<String> = None;
+    let target_override = {
+        let t = target_lang.trim();
+        if t.is_empty() { None } else { Some(t) }
+    };
 
     for group in &groups {
         let sentences = doc_translate::split_sentences(&group.text);
         let joined = sentences.join("\n");
-        let res = translate::translate_sentence_with_ai(&joined, settings, app_data_dir, ai_profile);
+        let res = translate::translate_sentence_with_ai_target(
+            &joined,
+            settings,
+            app_data_dir,
+            ai_profile,
+            target_override,
+        );
 
         if res.status == "translated" {
             if tr_provider.is_empty() {
@@ -602,12 +618,14 @@ pub fn run_native_ocr_translate(
         format!("{display} + {tr_provider}")
     };
 
+    let detected_lang = translate::detect_language(&source_text).as_code().to_owned();
+
     PhotoTranslateResponse {
         status: "ok",
         provenance: prov,
         profile_name: display.to_owned(),
         model: model_label,
-        detected_lang: "auto".to_owned(),
+        detected_lang,
         segments,
         source_text,
         translation_text,
@@ -750,9 +768,32 @@ fn extract_api_error(body: &[u8]) -> String {
         .unwrap_or_else(|| trimmed.chars().take(260).collect())
 }
 
+pub fn vlm_target_instruction(target_lang: &str, foreign_target_lang: &str) -> String {
+    match translate::normalize_target_lang(target_lang).as_str() {
+        "zh" => "Translate all extracted text into natural Simplified Chinese.".to_owned(),
+        "en" => "Translate all extracted text into natural English.".to_owned(),
+        "ru" => "Translate all extracted text into natural Russian (Русский).".to_owned(),
+        "ja" => "Translate all extracted text into natural Japanese.".to_owned(),
+        "ko" => "Translate all extracted text into natural Korean.".to_owned(),
+        "fr" => "Translate all extracted text into natural French.".to_owned(),
+        "de" => "Translate all extracted text into natural German.".to_owned(),
+        "es" => "Translate all extracted text into natural Spanish.".to_owned(),
+        _ => {
+            let foreign_name = translate::lang_display_name(
+                &translate::normalize_foreign_target_lang(foreign_target_lang),
+            );
+            format!(
+                "If the image text is primarily Chinese, translate into natural {foreign_name}; \
+                 otherwise (including Russian, English, or other languages) translate into natural Simplified Chinese."
+            )
+        }
+    }
+}
+
 pub fn run_photo_translate(
     image_data_url: &str,
     target_lang: &str,
+    foreign_target_lang: &str,
     profile: &AiProfile,
 ) -> PhotoTranslateResponse {
     let model = profile.model.trim().to_owned();
@@ -796,18 +837,14 @@ pub fn run_photo_translate(
         );
     }
 
-    let target_instruction = match target_lang.trim().to_ascii_lowercase().as_str() {
-        "zh" => "Translate all extracted text into natural Simplified Chinese.",
-        "en" => "Translate all extracted text into natural English.",
-        _ => "If the image text is primarily Chinese, translate into natural English; otherwise translate into natural Simplified Chinese.",
-    };
+    let target_instruction = vlm_target_instruction(target_lang, foreign_target_lang);
 
     let system_prompt = format!(
         "You are an accurate OCR and bilingual translator. Read all text from the image in natural reading order \
          (respecting columns, headings, lists, captions, and paragraph breaks). {target_instruction}\n\
          Split paragraphs into sentence-level bilingual pairs. Keep code blocks or raw equations intact in `source` (set `kind` to `code`).\n\
          Return ONLY valid JSON with this exact schema (no markdown fences, no commentary):\n\
-         {{\"detected_lang\":\"en|zh|other\",\"segments\":[{{\"prefix\":\"\",\"source\":\"original sentence\",\"translation\":\"translated sentence\",\"line_break\":true,\"kind\":\"heading|list|paragraph|caption|code\"}}]}}\n\
+         {{\"detected_lang\":\"en|zh|ru|other\",\"segments\":[{{\"prefix\":\"\",\"source\":\"original sentence\",\"translation\":\"translated sentence\",\"line_break\":true,\"kind\":\"heading|list|paragraph|caption|code\"}}]}}\n\
          If no readable text exists in the image, return {{\"detected_lang\":\"none\",\"segments\":[]}}."
     );
 
@@ -968,8 +1005,226 @@ mod tests {
         let res = run_photo_translate(
             "data:image/jpeg;base64,AAAA1234BBBB5678==",
             "auto",
+            "en",
             &cfg.profiles[0],
         );
         assert_eq!(res.status, "not_configured");
+    }
+
+    #[test]
+    fn builds_vlm_instructions_for_russian_and_auto_foreign_target() {
+        assert!(vlm_target_instruction("ru", "en").contains("Russian (Русский)"));
+        assert!(vlm_target_instruction("zh", "en").contains("Simplified Chinese"));
+        assert!(vlm_target_instruction("auto", "ru").contains("Russian (Русский)"));
+        assert!(vlm_target_instruction("auto", "en").contains("English"));
+    }
+
+    #[cfg(target_os = "macos")]
+    fn encode_rgb_png(width: u32, height: u32, gray_pixels: &[u8]) -> Vec<u8> {
+        fn crc32(data: &[u8]) -> u32 {
+            let mut crc: u32 = 0xFFFF_FFFF;
+            for &b in data {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    let mask = (crc & 1).wrapping_neg();
+                    crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+                }
+            }
+            !crc
+        }
+        fn push_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            let start = out.len();
+            out.extend_from_slice(tag);
+            out.extend_from_slice(data);
+            let c = crc32(&out[start..]);
+            out.extend_from_slice(&c.to_be_bytes());
+        }
+        // Raw RGB scanlines (filter=0 per row) wrapped in stored (uncompressed) zlib blocks
+        let mut raw = Vec::with_capacity((width as usize * 3 + 1) * height as usize);
+        for y in 0..height as usize {
+            raw.push(0);
+            for &g in &gray_pixels[y * width as usize..(y + 1) * width as usize] {
+                raw.push(g);
+                raw.push(g);
+                raw.push(g);
+            }
+        }
+        let mut zlib = vec![0x78, 0x01];
+        let mut s1: u32 = 1;
+        let mut s2: u32 = 0;
+        for &b in &raw {
+            s1 = (s1 + u32::from(b)) % 65521;
+            s2 = (s2 + s1) % 65521;
+        }
+        let mut pos = 0usize;
+        while pos < raw.len() {
+            let end = (pos + 65535).min(raw.len());
+            let len = (end - pos) as u16;
+            let is_final = u8::from(end == raw.len());
+            zlib.push(is_final);
+            zlib.extend_from_slice(&len.to_le_bytes());
+            zlib.extend_from_slice(&(!len).to_le_bytes());
+            zlib.extend_from_slice(&raw[pos..end]);
+            pos = end;
+        }
+        let adler = (s2 << 16) | s1;
+        zlib.extend_from_slice(&adler.to_be_bytes());
+
+        let mut png = vec![137, 80, 78, 71, 13, 10, 26, 10];
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]); // 8-bit RGB
+        push_chunk(&mut png, b"IHDR", &ihdr);
+        push_chunk(&mut png, b"IDAT", &zlib);
+        push_chunk(&mut png, b"IEND", &[]);
+        png
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apple_vision_recognizes_rendered_cyrillic_png() {
+        // Render crisp high-contrast Cyrillic text ("ПРИВЕТ МИР") onto a white PNG canvas.
+        let glyph = |ch: char| -> [&'static str; 9] {
+            match ch {
+                'П' => [
+                    "#######",
+                    "#.....#",
+                    "#.....#",
+                    "#.....#",
+                    "#.....#",
+                    "#.....#",
+                    "#.....#",
+                    "#.....#",
+                    "#.....#",
+                ],
+                'Р' => [
+                    "######.",
+                    "#.....#",
+                    "#.....#",
+                    "#.....#",
+                    "######.",
+                    "#......",
+                    "#......",
+                    "#......",
+                    "#......",
+                ],
+                'И' => [
+                    "#.....#",
+                    "#....##",
+                    "#...#.#",
+                    "#..#..#",
+                    "#.#...#",
+                    "##....#",
+                    "#.....#",
+                    "#.....#",
+                    "#.....#",
+                ],
+                'В' => [
+                    "#####..",
+                    "#....#.",
+                    "#....#.",
+                    "#....#.",
+                    "#####..",
+                    "#.....#",
+                    "#.....#",
+                    "#.....#",
+                    "######.",
+                ],
+                'Е' => [
+                    "#######",
+                    "#......",
+                    "#......",
+                    "#......",
+                    "######.",
+                    "#......",
+                    "#......",
+                    "#......",
+                    "#######",
+                ],
+                'Т' => [
+                    "#######",
+                    "...#...",
+                    "...#...",
+                    "...#...",
+                    "...#...",
+                    "...#...",
+                    "...#...",
+                    "...#...",
+                    "...#...",
+                ],
+                'М' => [
+                    "#.....#",
+                    "##...##",
+                    "#.#.#.#",
+                    "#..#..#",
+                    "#.....#",
+                    "#.....#",
+                    "#.....#",
+                    "#.....#",
+                    "#.....#",
+                ],
+                _ => [
+                    ".......",
+                    ".......",
+                    ".......",
+                    ".......",
+                    ".......",
+                    ".......",
+                    ".......",
+                    ".......",
+                    ".......",
+                ],
+            }
+        };
+
+        let text = "ПРИВЕТ МИР";
+        let scale = 6usize;
+        let pad_x = 60usize;
+        let pad_y = 60usize;
+        let char_adv = 10usize * scale;
+        let w = pad_x * 2 + text.chars().count() * char_adv;
+        let h = pad_y * 2 + 9 * scale;
+        let mut pixels = vec![255u8; w * h];
+
+        for (idx, ch) in text.chars().enumerate() {
+            let rows = glyph(ch);
+            let ox = pad_x + idx * char_adv;
+            for (ry, row) in rows.iter().enumerate() {
+                for (rx, b) in row.bytes().enumerate() {
+                    if b == b'#' {
+                        for dy in 0..scale {
+                            for dx in 0..scale {
+                                let py = pad_y + ry * scale + dy;
+                                let px = ox + rx * scale + dx;
+                                pixels[py * w + px] = 0;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let png = encode_rgb_png(w as u32, h as u32, &pixels);
+        let lines = match run_native_ocr_bytes(&png) {
+            Ok(l) => l,
+            Err(e) if std::env::var_os("CI").is_some() && e.contains("CVPixelBuffer") => {
+                eprintln!("Skipping live Vision OCR assertion on headless CI VM without GPU: {e}");
+                return;
+            }
+            Err(e) => panic!("Apple Vision OCR failed on Cyrillic PNG: {e:?}"),
+        };
+        let joined: String = lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        eprintln!("Apple Vision Cyrillic OCR output: {joined:?}");
+        let has_cyrillic = joined.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
+        assert!(
+            has_cyrillic,
+            "Expected Apple Vision ru-RU OCR to recognize Cyrillic characters, got: {joined:?}"
+        );
     }
 }
