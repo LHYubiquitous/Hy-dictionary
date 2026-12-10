@@ -38,7 +38,6 @@
   const photoClearBtn = document.getElementById("photo-clear-btn");
   const photoTargetLang = document.getElementById("photo-target-lang");
   const photoEngine = document.getElementById("photo-engine");
-  const photoTranslateBtn = document.getElementById("photo-translate-btn");
   const photoResult = document.getElementById("photo-result");
   const historyStrip = document.getElementById("history-strip");
   const statusLine = document.getElementById("status-line");
@@ -206,8 +205,6 @@
     photoResult.replaceChildren();
     photoResult.classList.add("hy-hidden");
     photoPanel.classList.add("hy-hidden");
-    photoTranslateBtn.disabled = false;
-    photoTranslateBtn.textContent = "Translate 翻译图片";
     if (photoFileInput) photoFileInput.value = "";
   }
 
@@ -264,8 +261,11 @@
 
   async function loadPhotoBlob(blob) {
     if (!blob || !String(blob.type || "").startsWith("image/")) return;
+    const loadSeq = ++photoSeq;
     try {
+      statusLine.textContent = "Preparing image…";
       const { dataUrl, width, height } = await compressImageBlob(blob);
+      if (loadSeq !== photoSeq) return;
       pendingPhotoDataUrl = dataUrl;
       lastPhotoResponse = null;
       photoPreview.src = dataUrl;
@@ -274,8 +274,9 @@
       photoResult.replaceChildren();
       photoResult.classList.add("hy-hidden");
       photoPanel.classList.remove("hy-hidden");
-      statusLine.textContent = "Image ready · click Translate 翻译图片";
+      runPhotoTranslate();
     } catch (err) {
+      if (loadSeq !== photoSeq) return;
       statusLine.textContent = err?.message || "Failed to load image.";
     }
   }
@@ -288,12 +289,18 @@
       photoResult.appendChild(
         el(document, "div", "hy-muted-msg", res?.message || "Photo translation failed.")
       );
+      const errActions = el(document, "div", "photo-controls hy-mt-6");
       if (res?.status === "not_configured" || res?.status === "auth_error") {
-        const optBtn = el(document, "button", "hy-btn hy-btn-xs hy-mt-6", "Options 设置");
+        const optBtn = el(document, "button", "hy-btn hy-btn-xs", "Options 设置");
         optBtn.type = "button";
         optBtn.addEventListener("click", () => sendMessage({ type: "HY_OPEN_OPTIONS" }));
-        photoResult.appendChild(optBtn);
+        errActions.appendChild(optBtn);
       }
+      const retryBtn = el(document, "button", "hy-btn hy-btn-primary hy-btn-xs", "Retry 重试");
+      retryBtn.type = "button";
+      retryBtn.addEventListener("click", runPhotoTranslate);
+      errActions.appendChild(retryBtn);
+      photoResult.appendChild(errActions);
       return;
     }
 
@@ -376,10 +383,9 @@
   async function runPhotoTranslate() {
     if (!pendingPhotoDataUrl) return;
     const seq = ++photoSeq;
-    photoTranslateBtn.disabled = true;
-    photoTranslateBtn.textContent = "Translating…";
     photoResult.classList.remove("hy-hidden");
     photoResult.replaceChildren(el(document, "div", "hy-muted-msg", "Recognizing & translating image…"));
+    statusLine.textContent = "Recognizing & translating image…";
 
     const resp = await sendMessage({
       type: "HY_TRANSLATE_PHOTO",
@@ -389,8 +395,6 @@
       explicitUserAction: true,
     });
     if (seq !== photoSeq) return;
-    photoTranslateBtn.disabled = false;
-    photoTranslateBtn.textContent = "Translate 翻译图片";
 
     if (resp?.ok && resp.result) {
       renderPhotoResult(resp.result);
@@ -477,9 +481,15 @@
   clearBtn.addEventListener("click", clearAll);
   photoPickBtn.addEventListener("click", () => photoFileInput.click());
   photoClearBtn.addEventListener("click", clearPhoto);
-  photoTranslateBtn.addEventListener("click", runPhotoTranslate);
+  photoEngine.addEventListener("change", () => {
+    if (pendingPhotoDataUrl) runPhotoTranslate();
+  });
+  photoTargetLang.addEventListener("change", () => {
+    if (pendingPhotoDataUrl) runPhotoTranslate();
+  });
   photoFileInput.addEventListener("change", () => {
     const file = photoFileInput.files?.[0];
+    photoFileInput.value = "";
     if (file) loadPhotoBlob(file);
   });
 

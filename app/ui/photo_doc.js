@@ -1,5 +1,5 @@
-// Phase A: Photo Translate (VLM) & Document Import Translate (.md / .txt / .html)
-// Strictly manual-only triggers (D-03 / D-003). Zero innerHTML anywhere.
+// Phase A: Photo Translate (Native OCR / VLM) & Document Import Translate (.md / .txt / .html)
+// Photo upload/capture or engine switch acts as the explicit user trigger; zero innerHTML anywhere.
 
 (function initPhotoDocWorkspaces() {
   const ui = window.__hyUi;
@@ -21,7 +21,6 @@
   const photoEngineSel = document.getElementById('photo-engine');
   const photoProfileSel = document.getElementById('photo-profile');
   const photoLangSel = document.getElementById('photo-lang');
-  const photoRunBtn = document.getElementById('photo-run');
   const photoDropzone = document.getElementById('photo-dropzone');
   const photoFileInput = document.getElementById('photo-file-input');
   const photoCameraInput = document.getElementById('photo-camera-input');
@@ -92,23 +91,34 @@
   docBackBtn.addEventListener('click', () => setWorkspace('dict'));
 
   // =========================================================================
-  // 1. PHOTO TRANSLATE (VLM)
+  // 1. PHOTO TRANSLATE (Native OCR / VLM)
   // =========================================================================
   let photoDataUrl = '';
   let photoRes = null;
   let photoDisplayMode = localStorage.getItem('hy_photo_mode') || 'bilingual';
-  let photoBusy = false;
+  let photoReqId = 0;
+  let lastSyncedVlmSig = null;
   let isMobilePlatform = false;
   let hasNativeOcr = false;
   let showPhotoOverlay = true;
 
   let nativeOcrLabel = 'Offline Native OCR';
 
+  function isUsingNativePhotoOcr() {
+    return hasNativeOcr && photoEngineSel.value === 'apple-vision';
+  }
+
+  function photoVlmProfileSig(cfg, profileId) {
+    const p = (cfg?.profiles || []).find((item) => item.id === profileId);
+    if (!p) return '';
+    return `${p.id}|${p.base_url || ''}|${p.model || ''}|${p.has_api_key ? '1' : '0'}`;
+  }
+
   function syncPhotoEngineControls() {
-    const isNative = hasNativeOcr && photoEngineSel.value === 'apple-vision';
+    const isNative = isUsingNativePhotoOcr();
     photoProfileSel.classList.toggle('hidden', isNative);
     photoLangSel.classList.toggle('hidden', isNative);
-    photoEngineBadge.textContent = isNative ? nativeOcrLabel : 'Vision AI · Manual';
+    photoEngineBadge.textContent = isNative ? 'Offline OCR' : 'Vision AI';
   }
 
   function syncPlatformInfo(info) {
@@ -141,6 +151,14 @@
   photoEngineSel.addEventListener('change', () => {
     localStorage.setItem('hy_photo_engine', photoEngineSel.value);
     syncPhotoEngineControls();
+    if (photoDataUrl) runPhotoTranslate();
+  });
+  photoProfileSel.addEventListener('change', () => {
+    lastSyncedVlmSig = photoVlmProfileSig(ui.getAiConfig(), photoProfileSel.value);
+    if (photoDataUrl && !isUsingNativePhotoOcr()) runPhotoTranslate();
+  });
+  photoLangSel.addEventListener('change', () => {
+    if (photoDataUrl && !isUsingNativePhotoOcr()) runPhotoTranslate();
   });
   syncPhotoEngineControls();
 
@@ -154,6 +172,7 @@
   function syncAiProfiles(cfg) {
     const config = cfg || ui.getAiConfig();
     if (!config || !Array.isArray(config.profiles)) return;
+    const prevSig = lastSyncedVlmSig;
     const prev = photoProfileSel.value;
     photoProfileSel.replaceChildren();
     for (const p of config.profiles) {
@@ -166,6 +185,17 @@
       photoProfileSel.value = prev;
     } else if (config.active_profile_id) {
       photoProfileSel.value = config.active_profile_id;
+    }
+    const nextSig = photoVlmProfileSig(config, photoProfileSel.value);
+    lastSyncedVlmSig = nextSig;
+    if (
+      prevSig !== null &&
+      nextSig !== prevSig &&
+      activeWorkspace === 'photo' &&
+      photoDataUrl &&
+      !isUsingNativePhotoOcr()
+    ) {
+      runPhotoTranslate();
     }
   }
 
@@ -240,6 +270,7 @@
   }
 
   async function loadPhotoDataUrlDirectly(dataUrl, label) {
+    photoReqId += 1;
     photoDataUrl = dataUrl;
     photoRes = null;
     photoPreview.src = dataUrl;
@@ -249,20 +280,22 @@
     photoOverlayToggle.classList.add('hidden');
     photoEmpty.classList.add('hidden');
     photoMetaBar.classList.remove('hidden');
-    photoMetaText.textContent = label || 'Captured page image (ready)';
-    photoRunBtn.disabled = false;
+    photoMetaText.textContent = label || 'Captured page image';
     photoCopySrcBtn.disabled = true;
     photoCopyBiBtn.disabled = true;
     photoOutput.replaceChildren();
     photoFoot.classList.add('hidden');
     photoStatus.textContent = '';
     setWorkspace('photo');
+    runPhotoTranslate();
   }
 
   async function loadPhotoFile(file) {
+    const loadId = ++photoReqId;
     try {
       photoStatus.textContent = 'Preparing image locally…';
       const prepared = await compressImageFile(file);
+      if (loadId !== photoReqId) return;
       photoDataUrl = prepared.dataUrl;
       photoRes = null;
       photoPreview.src = photoDataUrl;
@@ -272,19 +305,21 @@
       photoOverlayToggle.classList.add('hidden');
       photoEmpty.classList.add('hidden');
       photoMetaBar.classList.remove('hidden');
-      photoMetaText.textContent = `${prepared.width}×${prepared.height} · ${formatBytes(prepared.bytes)} JPEG (ready)`;
-      photoRunBtn.disabled = false;
+      photoMetaText.textContent = `${prepared.width}×${prepared.height} · ${formatBytes(prepared.bytes)} JPEG`;
       photoCopySrcBtn.disabled = true;
       photoCopyBiBtn.disabled = true;
       photoOutput.replaceChildren();
       photoFoot.classList.add('hidden');
       photoStatus.textContent = '';
+      runPhotoTranslate();
     } catch (e) {
+      if (loadId !== photoReqId) return;
       photoStatus.textContent = String(e.message || e);
     }
   }
 
   function clearPhoto() {
+    photoReqId += 1;
     photoDataUrl = '';
     photoRes = null;
     photoFileInput.value = '';
@@ -296,7 +331,6 @@
     photoOverlayToggle.classList.add('hidden');
     photoEmpty.classList.remove('hidden');
     photoMetaBar.classList.add('hidden');
-    photoRunBtn.disabled = true;
     photoCopySrcBtn.disabled = true;
     photoCopyBiBtn.disabled = true;
     photoOutput.replaceChildren();
@@ -409,14 +443,23 @@
       const msg = document.createElement('div');
       msg.textContent = photoRes.message || `Vision error: ${photoRes.status}`;
       box.append(msg);
+      const actions = document.createElement('div');
+      actions.className = 'ws-inline-actions';
       if (photoRes.status === 'not_configured') {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'btn-sm btn-primary';
         btn.textContent = 'Open AI Providers Settings';
         btn.addEventListener('click', () => openSettings('ai'));
-        box.append(btn);
+        actions.append(btn);
       }
+      const retryBtn = document.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.className = photoRes.status === 'not_configured' ? 'btn-sm' : 'btn-sm btn-primary';
+      retryBtn.textContent = 'Retry';
+      retryBtn.addEventListener('click', () => runPhotoTranslate());
+      actions.append(retryBtn);
+      box.append(actions);
       photoOutput.append(box);
       return;
     }
@@ -426,12 +469,20 @@
       warn.className = 'ws-error-box';
       const msg = document.createElement('div');
       msg.textContent = `OCR succeeded, translation notice: ${photoRes.message}`;
+      const actions = document.createElement('div');
+      actions.className = 'ws-inline-actions';
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn-sm';
       btn.textContent = 'Open Translation Settings';
       btn.addEventListener('click', () => openSettings('translation'));
-      warn.append(msg, btn);
+      const retryBtn = document.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.className = 'btn-sm';
+      retryBtn.textContent = 'Retry';
+      retryBtn.addEventListener('click', () => runPhotoTranslate());
+      actions.append(btn, retryBtn);
+      warn.append(msg, actions);
       photoOutput.append(warn);
     }
 
@@ -486,10 +537,15 @@
     photoFoot.classList.remove('hidden');
   }
 
-  photoRunBtn.addEventListener('click', async () => {
-    if (!photoDataUrl || photoBusy) return;
-    photoBusy = true;
-    photoRunBtn.disabled = true;
+  async function runPhotoTranslate() {
+    if (!photoDataUrl) return;
+    const reqId = ++photoReqId;
+    photoRes = null;
+    photoCopySrcBtn.disabled = true;
+    photoCopyBiBtn.disabled = true;
+    photoOverlayLayer.replaceChildren();
+    photoOverlayLayer.classList.add('hidden');
+    photoOverlayToggle.classList.add('hidden');
     photoStatus.textContent = 'Recognizing & translating photo…';
     photoOutput.replaceChildren();
     photoFoot.classList.add('hidden');
@@ -500,6 +556,7 @@
         profileId: photoProfileSel.value || null,
         engine: photoEngineSel.value || 'vlm',
       });
+      if (reqId !== photoReqId) return;
       photoRes = res;
       if (res.status === 'ok') {
         photoStatus.textContent = `${res.segments.length} segments`;
@@ -510,12 +567,16 @@
       }
       renderPhotoResult();
     } catch (e) {
-      photoStatus.textContent = `Photo translate error: ${e}`;
-    } finally {
-      photoBusy = false;
-      photoRunBtn.disabled = !photoDataUrl;
+      if (reqId !== photoReqId) return;
+      const errText = String(e);
+      photoRes = {
+        status: /No AI profile/i.test(errText) ? 'not_configured' : 'error',
+        message: `Photo translate error: ${errText}`,
+      };
+      photoStatus.textContent = '';
+      renderPhotoResult();
     }
-  });
+  }
 
   photoCopySrcBtn.addEventListener('click', () => {
     if (!photoRes?.source_text) return;
@@ -1029,6 +1090,9 @@
   docExportHtmlBtn.addEventListener('click', () => exportCurrentDocument('html'));
 
   async function onTranslationSettingsChanged() {
+    if (activeWorkspace === 'photo' && photoDataUrl && isUsingNativePhotoOcr()) {
+      runPhotoTranslate();
+    }
     if (window.__hyPdfReader?.isActive?.()) {
       await window.__hyPdfReader.onTranslationSettingsChanged();
       return;

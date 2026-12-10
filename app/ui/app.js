@@ -2446,6 +2446,7 @@ function renderTrProfileCards(expandAndFocusId = null) {
         pill.textContent = trProfileBadgeText(savedView);
       }
       syncActiveTrDropdown();
+      window.__hyPhotoDoc?.onTranslationSettingsChanged?.();
       return next;
     };
 
@@ -2460,6 +2461,7 @@ function renderTrProfileCards(expandAndFocusId = null) {
         updateKeyPlaceholder(true, kindSel.value);
         pill.textContent = trProfileBadgeText({ ...p, kind: kindSel.value, has_api_key: true });
         msg.textContent = `Key saved in ${platformInfo.secret_storage} ✓`;
+        window.__hyPhotoDoc?.onTranslationSettingsChanged?.();
       } catch (e) { msg.textContent = String(e); }
     });
 
@@ -2472,6 +2474,7 @@ function renderTrProfileCards(expandAndFocusId = null) {
         updateKeyPlaceholder(false, kindSel.value);
         pill.textContent = trProfileBadgeText({ ...p, kind: kindSel.value, has_api_key: false });
         msg.textContent = 'Key cleared.';
+        window.__hyPhotoDoc?.onTranslationSettingsChanged?.();
       } catch (e) { msg.textContent = String(e); }
     });
 
@@ -2764,6 +2767,7 @@ function renderAiProfileCards(expandAndFocusId = null) {
         keyIn.value = '';
         keyIn.placeholder = 'Key saved ✓ (enter new to replace)';
         msg.textContent = 'Key saved.';
+        syncActiveProfileDropdown();
       } catch (e) { msg.textContent = String(e); }
     });
 

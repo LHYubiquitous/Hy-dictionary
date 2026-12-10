@@ -1,5 +1,5 @@
 //! Cross-platform Photo / Screenshot translation module (Desktop + iOS + Android).
-//! Strictly manual-only (D-03): never invoked automatically on paste or image pick.
+//! Triggered only by explicit user action inside Photo Translate (photo upload/capture or engine switch).
 //! Uses pure-Rust `crate::http::post_json` (zero `curl` subprocesses) for VLM requests,
 //! native Apple Vision offline OCR on macOS & iOS, and native WinRT offline OCR on Windows.
 

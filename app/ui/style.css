@@ -1143,6 +1143,8 @@ body.is-mobile .pdf-toolbar .btn-sm { min-height: 36px; padding: 6px 10px; }
 @media (max-width: 780px) {
   .workspace-wrap { padding: 10px 12px 48px; }
   .photo-grid { grid-template-columns: 1fr; }
+  .photo-dropzone { min-height: 180px; padding: 12px; }
+  .photo-preview { max-height: 300px; }
   .pdf-split { grid-template-columns: 1fr; height: auto; min-height: 0; }
   .pdf-pane { max-height: 70vh; }
   .doc-bilingual { padding: 14px 12px 28px; }
