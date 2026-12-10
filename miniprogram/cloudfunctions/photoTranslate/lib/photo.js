@@ -39,8 +39,19 @@ function targetInstruction(targetLang, foreignTargetLang) {
   return `Auto-detect the primary language in the image: if it is English, Russian, or another foreign language, translate into Simplified Chinese; if it is Chinese, translate into ${foreignName}.`;
 }
 
+function extractMessageText(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part === 'string' ? part : (part && part.text ? String(part.text) : '')))
+      .filter(Boolean)
+      .join('\n');
+  }
+  return '';
+}
+
 function extractVlmPayload(rawText) {
-  const cleaned = String(rawText || '')
+  const cleaned = extractMessageText(rawText)
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
     .trim();
 
@@ -121,62 +132,63 @@ async function handlePhotoTranslate(event = {}, deps = {}) {
   const downloadFile = deps.downloadFile;
   const deleteFile = deps.deleteFile;
 
-  const flag = String(env.ENABLE_PHOTO_VLM || 'true').trim().toLowerCase();
-  if (flag === 'false' || flag === '0' || flag === 'off' || flag === 'no') {
-    return {
-      ok: false,
-      code: 'PHOTO_VLM_DISABLED',
-      message: 'Photo VLM translation is disabled by server feature flag (ENABLE_PHOTO_VLM=false).',
-    };
-  }
-
-  const baseUrl = String(env.VLM_BASE_URL || env.AI_BASE_URL || '').trim().replace(/\/+$/, '');
-  const apiKey = String(env.VLM_API_KEY || env.AI_API_KEY || '').trim();
-  const model = String(env.VLM_MODEL || env.AI_MODEL || '').trim();
-
-  if (!baseUrl || !model) {
-    return {
-      ok: false,
-      code: 'VLM_NOT_CONFIGURED',
-      message: 'CloudBase VLM_BASE_URL/AI_BASE_URL and VLM_MODEL/AI_MODEL are not configured.',
-    };
-  }
-  if (!apiKey && !/^https?:\/\/(127\.0\.0\.1|localhost)/i.test(baseUrl)) {
-    return {
-      ok: false,
-      code: 'VLM_KEY_MISSING',
-      message: 'CloudBase VLM_API_KEY/AI_API_KEY is not configured.',
-    };
-  }
-
-  let dataUrl;
+  let timer = null;
   try {
-    dataUrl = await resolveImageDataUrl(event, { downloadFile });
-  } catch (err) {
-    return {
-      ok: false,
-      code: 'INVALID_IMAGE',
-      message: err && err.message ? err.message : String(err),
-    };
-  }
+    const flag = String(env.ENABLE_PHOTO_VLM || 'true').trim().toLowerCase();
+    if (flag === 'false' || flag === '0' || flag === 'off' || flag === 'no') {
+      return {
+        ok: false,
+        code: 'PHOTO_VLM_DISABLED',
+        message: 'Photo VLM translation is disabled by server feature flag (ENABLE_PHOTO_VLM=false).',
+      };
+    }
 
-  const targetLang = ['auto', 'zh', 'en', 'ru'].includes(event.targetLang) ? event.targetLang : 'auto';
-  const foreignTargetLang = event.foreignTargetLang === 'ru' ? 'ru' : 'en';
+    const baseUrl = String(env.VLM_BASE_URL || env.AI_BASE_URL || '').trim().replace(/\/+$/, '');
+    const apiKey = String(env.VLM_API_KEY || env.AI_API_KEY || '').trim();
+    const model = String(env.VLM_MODEL || env.AI_MODEL || '').trim();
 
-  const systemPrompt = [
-    'You are an accurate multilingual OCR and translation assistant for Hy-dictionary (supporting English, Russian/Cyrillic, and Chinese).',
-    'Extract all readable text from the image in natural reading order, preserving headings, list prefixes, and paragraphs.',
-    targetInstruction(targetLang, foreignTargetLang),
-    'Return ONLY strict JSON with no extra commentary:',
-    '{"detected_lang":"en|ru|zh|mixed","segments":[{"kind":"heading|list|paragraph|caption|code","prefix":"","source":"exact source text","translation":"translated text","line_break":true}]}',
-    'If no readable text exists in the image, return {"detected_lang":"none","segments":[]}.',
-  ].join(' ');
+    if (!baseUrl || !model) {
+      return {
+        ok: false,
+        code: 'VLM_NOT_CONFIGURED',
+        message: 'CloudBase VLM_BASE_URL/AI_BASE_URL and VLM_MODEL/AI_MODEL are not configured.',
+      };
+    }
+    if (!apiKey && !/^https?:\/\/(127\.0\.0\.1|localhost)/i.test(baseUrl)) {
+      return {
+        ok: false,
+        code: 'VLM_KEY_MISSING',
+        message: 'CloudBase VLM_API_KEY/AI_API_KEY is not configured.',
+      };
+    }
 
-  const controller = new AbortController();
-  const timeoutMs = Number(env.VLM_TIMEOUT_MS) || 45000;
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let dataUrl;
+    try {
+      dataUrl = await resolveImageDataUrl(event, { downloadFile });
+    } catch (err) {
+      return {
+        ok: false,
+        code: 'INVALID_IMAGE',
+        message: err && err.message ? err.message : String(err),
+      };
+    }
 
-  try {
+    const targetLang = ['auto', 'zh', 'en', 'ru'].includes(event.targetLang) ? event.targetLang : 'auto';
+    const foreignTargetLang = event.foreignTargetLang === 'ru' ? 'ru' : 'en';
+
+    const systemPrompt = [
+      'You are an accurate multilingual OCR and translation assistant for Hy-dictionary (supporting English, Russian/Cyrillic, and Chinese).',
+      'Extract all readable text from the image in natural reading order, preserving headings, list prefixes, and paragraphs.',
+      targetInstruction(targetLang, foreignTargetLang),
+      'Return ONLY strict JSON with no extra commentary:',
+      '{"detected_lang":"en|ru|zh|mixed","segments":[{"kind":"heading|list|paragraph|caption|code","prefix":"","source":"exact source text","translation":"translated text","line_break":true}]}',
+      'If no readable text exists in the image, return {"detected_lang":"none","segments":[]}.',
+    ].join(' ');
+
+    const controller = new AbortController();
+    const timeoutMs = Number(env.VLM_TIMEOUT_MS) || 45000;
+    timer = setTimeout(() => controller.abort(), timeoutMs);
+
     const endpoint = baseUrl.endsWith('/chat/completions') ? baseUrl : `${baseUrl}/chat/completions`;
     const headers = { 'Content-Type': 'application/json' };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
@@ -208,9 +220,11 @@ async function handlePhotoTranslate(event = {}, deps = {}) {
       return { ok: false, code: 'VLM_HTTP_ERROR', message: String(errMsg) };
     }
 
-    const content = data && data.choices && data.choices[0] && data.choices[0].message
-      ? data.choices[0].message.content
-      : '';
+    const content = extractMessageText(
+      data && data.choices && data.choices[0] && data.choices[0].message
+        ? data.choices[0].message.content
+        : ''
+    );
     const extracted = extractVlmPayload(content);
 
     const sourceText = extracted.segments.map((s) => `${s.prefix}${s.source}`).join('\n');
@@ -235,7 +249,7 @@ async function handlePhotoTranslate(event = {}, deps = {}) {
       message: isAbort ? 'Photo translation timed out.' : (err && err.message ? err.message : String(err)),
     };
   } finally {
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
     if (event.fileID && event.cleanupTempFile && typeof deleteFile === 'function') {
       try {
         await deleteFile({ fileList: [event.fileID] });

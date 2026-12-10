@@ -104,11 +104,11 @@ Page({
 
   onApplyEnv() {
     const envId = String(this.data.envInput || '').trim();
-    this.updateSettings({ cloudEnvId: envId });
     const app = getApp();
     if (app && typeof app.initCloud === 'function') {
       app.initCloud(envId);
     }
+    this.updateSettings({ cloudEnvId: envId });
     wx.showToast({ title: 'Cloud Env saved', icon: 'success' });
     this.onTestCloud();
   },

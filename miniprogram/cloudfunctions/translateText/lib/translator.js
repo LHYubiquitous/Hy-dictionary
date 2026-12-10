@@ -141,7 +141,32 @@ async function fetchWithTimeout(fetchImpl, url, options, timeoutMs) {
   }
 }
 
-async function translateWithDeepL(segments, { sourceLang, targetLang, env, fetchImpl, timeoutMs }) {
+function extractMessageText(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part === 'string' ? part : (part && part.text ? String(part.text) : '')))
+      .filter(Boolean)
+      .join('\n');
+  }
+  return '';
+}
+
+function clampUtf8Bytes(str, maxBytes) {
+  const input = String(str || '');
+  if (Buffer.byteLength(input, 'utf8') <= maxBytes) return input;
+  let bytes = 0;
+  let end = 0;
+  for (const ch of input) {
+    const chBytes = Buffer.byteLength(ch, 'utf8');
+    if (bytes + chBytes > maxBytes) break;
+    bytes += chBytes;
+    end += ch.length;
+  }
+  return input.slice(0, end);
+}
+
+async function translateWithDeepL(segments, { sourceLang, targetLang, detected, env, fetchImpl, timeoutMs }) {
   const apiKey = String(env.DEEPL_API_KEY || '').trim();
   if (!apiKey) throw new Error('DEEPL_API_KEY is not configured');
 
@@ -152,7 +177,7 @@ async function translateWithDeepL(segments, { sourceLang, targetLang, env, fetch
     text: segments.map((s) => s.source),
     target_lang: mapDeepLLang(targetLang),
   };
-  if (sourceLang && sourceLang !== targetLang) {
+  if (detected && detected !== 'other' && sourceLang && sourceLang !== targetLang) {
     body.source_lang = mapDeepLLang(sourceLang);
   }
 
@@ -274,7 +299,7 @@ async function translateWithMyMemory(segments, { sourceLang, targetLang, env, fe
 
   for (const seg of segments) {
     const params = new URLSearchParams({
-      q: seg.source.slice(0, 500),
+      q: clampUtf8Bytes(seg.source, 480),
       langpair,
     });
     if (email) params.set('de', email);
@@ -342,8 +367,10 @@ async function translateWithAi(segments, { sourceLang, targetLang, env, fetchImp
     throw new Error(String(errMsg));
   }
 
-  const content = String(
-    (data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || ''
+  const content = extractMessageText(
+    data && data.choices && data.choices[0] && data.choices[0].message
+      ? data.choices[0].message.content
+      : ''
   ).replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
 
   const fenced = content.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -434,7 +461,7 @@ async function handleTranslateText(event = {}, deps = {}) {
   for (const provider of providerOrder) {
     try {
       let translations;
-      const ctx = { sourceLang, targetLang, env, fetchImpl, timeoutMs, nowSec: deps.nowSec };
+      const ctx = { sourceLang, targetLang, detected, env, fetchImpl, timeoutMs, nowSec: deps.nowSec };
       if (provider === 'deepl') translations = await translateWithDeepL(segments, ctx);
       else if (provider === 'tmt') translations = await translateWithTencentTmt(segments, ctx);
       else if (provider === 'mymemory') translations = await translateWithMyMemory(segments, ctx);
@@ -478,6 +505,7 @@ module.exports = {
   splitIntoSegments,
   mapDeepLLang,
   mapMyMemoryLang,
+  clampUtf8Bytes,
   buildTencentTc3Headers,
   buildProviderOrder,
   handleTranslateText,

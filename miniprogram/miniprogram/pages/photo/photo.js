@@ -199,11 +199,24 @@ Page({
     });
   },
 
+  inferMimeFromPath(path) {
+    const lower = String(path || '').toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    return 'image/jpeg';
+  },
+
   fallbackCompress(filePath, width, height) {
     return new Promise((resolve, reject) => {
       const doneRead = (path) => {
         this.readFileBase64(path)
-          .then((base64) => resolve({ tempFilePath: path, base64, mimeType: 'image/jpeg', width, height }))
+          .then((base64) => resolve({
+            tempFilePath: path,
+            base64,
+            mimeType: this.inferMimeFromPath(path),
+            width,
+            height,
+          }))
           .catch(reject);
       };
       if (typeof wx.compressImage === 'function') {
@@ -399,7 +412,12 @@ Page({
       },
     });
 
-    const res = await cloud.lookupDictionary(word);
+    let res;
+    try {
+      res = await cloud.lookupDictionary(word);
+    } catch (_err) {
+      res = { hits: [] };
+    }
     if (lookupId !== this._lookupReqId) return;
 
     const entry = res && Array.isArray(res.hits) && res.hits[0] ? res.hits[0] : null;

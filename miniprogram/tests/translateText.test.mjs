@@ -6,6 +6,7 @@ const require = createRequire(import.meta.url);
 const {
   handleTranslateText,
   buildTencentTc3Headers,
+  clampUtf8Bytes,
 } = require('../cloudfunctions/translateText/lib/translator.js');
 
 test('translateText routes RU->ZH via DeepL Free endpoint (:fx) in batch', async () => {
@@ -178,4 +179,12 @@ test('translateText handles AI provider structured JSON and rejects empty text',
   assert.equal(aiRes.dataBoundary, 'ai_translation');
   assert.equal(aiRes.segments[0].translation, 'Dictionary');
   assert.equal(aiRes.segments[1].translation, 'Translation');
+});
+
+test('clampUtf8Bytes bounds CJK and Cyrillic text safely by UTF-8 bytes without splitting characters', () => {
+  const longZh = '汉'.repeat(300); // 900 UTF-8 bytes
+  const clamped = clampUtf8Bytes(longZh, 480);
+  assert.equal(Buffer.byteLength(clamped, 'utf8'), 480);
+  assert.equal(clamped.length, 160);
+  assert.equal(clamped.includes('\uFFFD'), false);
 });

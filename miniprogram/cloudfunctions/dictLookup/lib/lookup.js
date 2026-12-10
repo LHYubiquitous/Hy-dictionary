@@ -167,7 +167,9 @@ function formatRecord(doc, collectionMeta, matchKind, matchedFrom) {
   } else if (doc.phonetic) {
     const rawPh = String(doc.phonetic).trim();
     if (rawPh) {
-      phonetics = [{ region: collectionMeta.defaultPhoneticRegion || 'IPA', ipa: rawPh.startsWith('/') ? rawPh : `/${rawPh}/` }];
+      const region = collectionMeta.defaultPhoneticRegion || 'IPA';
+      const formattedPh = region === 'IPA' && !rawPh.startsWith('/') ? `/${rawPh}/` : rawPh;
+      phonetics = [{ region, ipa: formattedPh }];
     }
   }
 
@@ -321,8 +323,19 @@ async function runDictionaryLookup(query, { db, env = process.env } = {}) {
   };
 }
 
+function extractMessageText(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part === 'string' ? part : (part && part.text ? String(part.text) : '')))
+      .filter(Boolean)
+      .join('\n');
+  }
+  return '';
+}
+
 function stripThinkAndParseJson(rawContent) {
-  const cleaned = String(rawContent || '')
+  const cleaned = extractMessageText(rawContent)
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
     .trim();
 
@@ -391,10 +404,17 @@ async function runManualAiSupplement(event, { env = process.env, fetchImpl = get
     : ['term', 'context'];
   const tasks = requestedTasks.length > 0 ? requestedTasks : ['term', 'context'];
 
+  const targetLang = event.targetLang || 'auto';
+  const foreignLang = event.foreignTargetLang === 'ru' ? 'Russian (Русский)' : 'English';
+  let explanationLang = 'Simplified Chinese (with concise English/Russian examples where helpful)';
+  if (targetLang === 'ru') explanationLang = 'Russian (Русский) with Chinese/English cross-references where helpful';
+  else if (targetLang === 'en') explanationLang = 'English with concise Chinese/Russian cross-references where helpful';
+  else if (detectScript(query) === 'zh') explanationLang = `${foreignLang} and Simplified Chinese`;
+
   const taskInstructions = tasks.map((t) => `- "${t}": ${ALLOWED_AI_TASKS[t]}`).join('\n');
   const systemPrompt = [
     'You are a concise bilingual linguistic assistant for Hy-dictionary.',
-    'Explain clearly in Simplified Chinese with concise English/Russian examples where helpful.',
+    `Explain clearly in ${explanationLang}.`,
     'Return strict JSON only: {"summary":"1-line concise overview","sections":[{"key":"task_key","title":"Short Title","content":"Clear concise explanation"}]}.',
     'Never fabricate citations or pretend to be an official published dictionary.',
   ].join(' ');
@@ -435,9 +455,11 @@ async function runManualAiSupplement(event, { env = process.env, fetchImpl = get
       return { ok: false, code: 'AI_HTTP_ERROR', message: String(errMsg) };
     }
 
-    const content = data && data.choices && data.choices[0] && data.choices[0].message
-      ? data.choices[0].message.content
-      : '';
+    const content = extractMessageText(
+      data && data.choices && data.choices[0] && data.choices[0].message
+        ? data.choices[0].message.content
+        : ''
+    );
     const parsed = stripThinkAndParseJson(content);
     const sections = Array.isArray(parsed.sections) && parsed.sections.length > 0
       ? parsed.sections.map((s) => ({

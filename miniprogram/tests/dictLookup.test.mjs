@@ -172,3 +172,24 @@ test('offline starter sample supports EN, RU, ZH and English inflection without 
   assert.equal(zh.hits[0].headword, '算法');
   assert.equal(zh.hits[0].lang, 'zh');
 });
+
+test('dictLookup preserves clean Pinyin (without IPA slashes) for CC-CEDICT records', async () => {
+  const db = createMockDb({
+    dict_domain: [],
+    dict_ecdict: [],
+    dict_cedict: [
+      {
+        word: '算法',
+        word_lower: '算法',
+        phonetic: 'suan4 fa3',
+        translation: 'algorithm; method of calculation',
+        source: 'CC-CEDICT',
+        license: 'CC BY-SA 4.0',
+      },
+    ],
+  });
+  const res = await handleDictLookup({ action: 'lookup', query: '算法' }, { db, env: {} });
+  assert.equal(res.ok, true);
+  assert.equal(res.hits[0].phonetics[0].region, 'Pinyin');
+  assert.equal(res.hits[0].phonetics[0].ipa, 'suan4 fa3');
+});

@@ -131,3 +131,25 @@ test('photoTranslate enforces feature flag, missing image, and payload size ceil
   assert.equal(oversized.ok, false);
   assert.equal(oversized.code, 'INVALID_IMAGE');
 });
+
+test('photoTranslate cleans up transient fileID even on early config error and supports array message.content', async () => {
+  let deleted = null;
+  const early = await handlePhotoTranslate(
+    { fileID: 'cloud://env/tmp/orphan.jpg', cleanupTempFile: true },
+    {
+      env: {},
+      deleteFile: async ({ fileList }) => {
+        deleted = fileList;
+      },
+    }
+  );
+  assert.equal(early.ok, false);
+  assert.equal(early.code, 'VLM_NOT_CONFIGURED');
+  assert.deepEqual(deleted, ['cloud://env/tmp/orphan.jpg']);
+
+  const parsedArr = extractVlmPayload([
+    { type: 'text', text: '{"detected_lang":"zh","segments":[{"kind":"paragraph","source":"词典","translation":"dictionary"}]}' },
+  ]);
+  assert.equal(parsedArr.detectedLang, 'zh');
+  assert.equal(parsedArr.segments[0].translation, 'dictionary');
+});
