@@ -1,0 +1,166 @@
+<view class="page-root font-{{settings.fontSize}}">
+  <!-- Brand Header -->
+  <view class="card brand-card">
+    <image class="brand-logo" src="/assets/logo.png" mode="aspectFit" />
+    <view class="brand-info">
+      <view class="brand-name">Hy-dictionary</view>
+      <view class="brand-sub">WeChat Mini Program · Route A (CloudBase / 免域名)</view>
+    </view>
+  </view>
+
+  <!-- Language & Translation Preferences -->
+  <view class="card">
+    <view class="card-header">
+      <text class="card-title">Language & Translation</text>
+      <text class="badge badge-brand">EN · RU · ZH</text>
+    </view>
+
+    <view class="setting-row">
+      <view class="setting-label-wrap">
+        <text class="setting-label">Default Target Language</text>
+        <text class="setting-desc">Applies to Search translation</text>
+      </view>
+      <picker
+        mode="selector"
+        range="{{targetLangOptions}}"
+        range-key="label"
+        value="{{targetLangIndex}}"
+        bindchange="onTargetLangChange"
+      >
+        <view class="picker-pill">{{targetLangOptions[targetLangIndex].label}} ▾</view>
+      </picker>
+    </view>
+
+    <view class="setting-row">
+      <view class="setting-label-wrap">
+        <text class="setting-label">Foreign Language for Chinese</text>
+        <text class="setting-desc">When input is Chinese in Auto mode</text>
+      </view>
+      <view class="segment-row">
+        <view
+          class="segment-item {{settings.foreignTargetLang === 'en' ? 'active' : ''}}"
+          data-lang="en"
+          bindtap="onForeignLangTap"
+        >English</view>
+        <view
+          class="segment-item {{settings.foreignTargetLang === 'ru' ? 'active' : ''}}"
+          data-lang="ru"
+          bindtap="onForeignLangTap"
+        >Русский</view>
+      </view>
+    </view>
+
+    <view class="setting-row no-border">
+      <view class="setting-label-wrap">
+        <text class="setting-label">Translation Provider</text>
+        <text class="setting-desc">Executed server-side in CloudBase</text>
+      </view>
+      <picker
+        mode="selector"
+        range="{{providerOptions}}"
+        range-key="label"
+        value="{{providerIndex}}"
+        bindchange="onProviderChange"
+      >
+        <view class="picker-pill">{{providerOptions[providerIndex].label}} ▾</view>
+      </picker>
+    </view>
+  </view>
+
+  <!-- Display & AI Supplement -->
+  <view class="card">
+    <view class="card-header">
+      <text class="card-title">Display & AI Guardrails</text>
+    </view>
+
+    <view class="setting-row">
+      <view class="setting-label-wrap">
+        <text class="setting-label">Display Font Size</text>
+        <text class="setting-desc">Adjusts dictionary and bilingual readability</text>
+      </view>
+      <view class="segment-row">
+        <view
+          class="segment-item {{settings.fontSize === 'sm' ? 'active' : ''}}"
+          data-size="sm"
+          bindtap="onFontSizeTap"
+        >Small</view>
+        <view
+          class="segment-item {{settings.fontSize === 'md' ? 'active' : ''}}"
+          data-size="md"
+          bindtap="onFontSizeTap"
+        >Medium</view>
+        <view
+          class="segment-item {{settings.fontSize === 'lg' ? 'active' : ''}}"
+          data-size="lg"
+          bindtap="onFontSizeTap"
+        >Large</view>
+      </view>
+    </view>
+
+    <view class="setting-row no-border">
+      <view class="setting-label-wrap">
+        <text class="setting-label">Show Manual Ask AI Card</text>
+        <text class="setting-desc">AI never runs automatically (D-03). Turn off for strict dictionary-only mode.</text>
+      </view>
+      <switch
+        checked="{{settings.aiEnabled}}"
+        color="#7E1322"
+        bindchange="onAiToggle"
+      />
+    </view>
+  </view>
+
+  <!-- CloudBase Status -->
+  <view class="card">
+    <view class="card-header">
+      <text class="card-title">CloudBase Status</text>
+      <text class="badge {{cloudStatus.ok ? 'badge-success' : 'badge-warn'}}">{{cloudStatus.ok ? 'Connected' : 'Offline Starter'}}</text>
+    </view>
+
+    <view class="cloud-status-msg">{{cloudStatus.message}}</view>
+    <view wx:if="{{cloudStatus.collections.length > 0}}" class="cloud-collections">
+      Collections: {{cloudStatus.collectionsText}}
+    </view>
+
+    <view class="env-input-group">
+      <text class="env-label">CloudBase Environment ID (optional override)</text>
+      <view class="env-input-row">
+        <input
+          class="env-input"
+          value="{{envInput}}"
+          placeholder="Leave blank for default environment"
+          bindinput="onEnvInput"
+        />
+        <button class="btn-secondary env-save-btn" bindtap="onApplyEnv">Apply</button>
+      </view>
+    </view>
+
+    <button
+      class="btn-primary test-cloud-btn {{testingCloud ? 'btn-disabled' : ''}}"
+      disabled="{{testingCloud}}"
+      bindtap="onTestCloud"
+    >{{testingCloud ? 'Testing CloudBase…' : 'Test CloudBase Connection'}}</button>
+  </view>
+
+  <!-- Open-Source Data Attribution -->
+  <view class="card">
+    <view class="card-header">
+      <text class="card-title">Open-Source Attribution & Privacy</text>
+    </view>
+    <view class="license-item">
+      <text class="license-name">ECDICT (skywind3000/ECDICT)</text>
+      <text class="license-tag">MIT License</text>
+    </view>
+    <view class="license-item">
+      <text class="license-name">CC-CEDICT (MDBG)</text>
+      <text class="license-tag">CC BY-SA 4.0</text>
+    </view>
+    <view class="license-item">
+      <text class="license-name">Hy-Core Starter Sample</text>
+      <text class="license-tag">MIT / CC BY-SA 4.0</text>
+    </view>
+    <view class="privacy-note">
+      No commercial MDX/MDD files are bundled. API secrets are stored exclusively in CloudBase environment variables and never shipped in the Mini Program package.
+    </view>
+  </view>
+</view>

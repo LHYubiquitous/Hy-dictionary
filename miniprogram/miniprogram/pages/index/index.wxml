@@ -1,0 +1,273 @@
+<view class="page-root font-{{fontSize}}">
+  <!-- Search Panel -->
+  <view class="card search-card">
+    <view class="search-top-row">
+      <view class="segment-row">
+        <view
+          wx:for="{{modeOptions}}"
+          wx:key="value"
+          class="segment-item {{searchMode === item.value ? 'active' : ''}}"
+          data-mode="{{item.value}}"
+          bindtap="onSelectMode"
+        >{{item.label}}</view>
+      </view>
+
+      <picker
+        mode="selector"
+        range="{{targetLangOptions}}"
+        range-key="label"
+        value="{{targetLangIndex}}"
+        bindchange="onTargetLangChange"
+      >
+        <view class="lang-pill">
+          <text>{{targetLangOptions[targetLangIndex].shortLabel}}</text>
+          <text class="lang-caret">▾</text>
+        </view>
+      </picker>
+    </view>
+
+    <view class="input-box">
+      <textarea
+        class="search-textarea"
+        value="{{query}}"
+        placeholder="Search word, phrase, or sentence (EN / RU / ZH)..."
+        auto-height="{{true}}"
+        maxlength="4000"
+        confirm-type="search"
+        bindinput="onQueryInput"
+        bindconfirm="onSearchTap"
+      />
+      <view wx:if="{{query}}" class="clear-btn" bindtap="onClearTap">✕</view>
+    </view>
+
+    <view class="search-action-row">
+      <text class="mode-hint">{{statusHint}}</text>
+      <button
+        class="btn-primary search-submit-btn {{loading ? 'btn-disabled' : ''}}"
+        disabled="{{loading}}"
+        bindtap="onSearchTap"
+      >{{loading ? 'Searching…' : 'Search'}}</button>
+    </view>
+  </view>
+
+  <!-- Quick Demo Chips when empty -->
+  <view wx:if="{{!hasSearched && !loading}}" class="card">
+    <view class="card-header">
+      <text class="card-title">Quick Try · EN / RU / ZH</text>
+      <text class="badge badge-brand">CloudBase + Offline</text>
+    </view>
+    <view class="chip-row">
+      <view
+        wx:for="{{quickSamples}}"
+        wx:key="query"
+        class="chip"
+        data-query="{{item.query}}"
+        bindtap="onQuickSampleTap"
+      >{{item.label}}</view>
+    </view>
+    <view class="quick-note">
+      Instant offline starter sample works out of the box. Connect CloudBase for full ECDICT (MIT), CC-CEDICT (CC BY-SA 4.0), and EN/RU/ZH translation.
+    </view>
+  </view>
+
+  <!-- Notices / Errors -->
+  <view wx:if="{{errorMessage}}" class="error-banner">{{errorMessage}}</view>
+  <view wx:if="{{noticeMessage}}" class="info-banner">{{noticeMessage}}</view>
+
+  <!-- Translation Card (Sentence or multi-word phrase translation) -->
+  <view wx:if="{{translation}}" class="card trans-card">
+    <view class="card-header">
+      <view class="trans-title-wrap">
+        <text class="card-title">Translation</text>
+        <text class="badge badge-blue">{{translation.pairLabel}}</text>
+      </view>
+      <view class="segment-row">
+        <view
+          class="segment-item {{transViewMode === 'bilingual' ? 'active' : ''}}"
+          data-mode="bilingual"
+          bindtap="onTransViewChange"
+        >Bilingual</view>
+        <view
+          class="segment-item {{transViewMode === 'merged' ? 'active' : ''}}"
+          data-mode="merged"
+          bindtap="onTransViewChange"
+        >Merged</view>
+      </view>
+    </view>
+
+    <!-- Bilingual sentence-by-sentence with tap-to-lookup -->
+    <view wx:if="{{transViewMode === 'bilingual'}}" class="bi-list">
+      <view wx:for="{{translation.segments}}" wx:key="index" class="bi-item">
+        <view class="bi-source">
+          <text wx:if="{{item.prefix}}" class="bi-prefix">{{item.prefix}}</text>
+          <text
+            wx:for="{{item.tokens}}"
+            wx:for-item="tok"
+            wx:key="id"
+            class="{{tok.clickable ? 'tap-word' : ''}}"
+            data-word="{{tok.lookupWord}}"
+            bindtap="onTapLookupWord"
+          >{{tok.text}}</text>
+        </view>
+        <view class="bi-trans">{{item.prefix}}{{item.translation}}</view>
+      </view>
+    </view>
+
+    <!-- Merged translation view -->
+    <view wx:else class="merged-trans">
+      <text user-select="{{true}}">{{translation.fullTranslation}}</text>
+    </view>
+
+    <view class="trans-actions">
+      <text class="tap-tip">Tap any source word to look it up</text>
+      <button class="btn-ghost" bindtap="onCopyTranslation">Copy</button>
+    </view>
+
+    <view class="provenance-footer">
+      <text>Machine Translation · {{translation.providerLabel}}</text>
+      <text>{{translation.dataBoundary}}</text>
+    </view>
+  </view>
+
+  <!-- Translation Error (non-blocking) -->
+  <view wx:if="{{translationError}}" class="info-banner">
+    Translation unavailable: {{translationError}}
+  </view>
+
+  <!-- Structured Dictionary Cards -->
+  <view wx:for="{{entries}}" wx:key="uid" class="card entry-card">
+    <view class="entry-top">
+      <view class="entry-head-left">
+        <text class="entry-headword" user-select="{{true}}">{{item.headword}}</text>
+        <text wx:if="{{item.matchBadge}}" class="badge badge-warn">{{item.matchBadge}}</text>
+      </view>
+      <view class="entry-head-actions">
+        <view
+          class="icon-pill {{item.saved ? 'saved' : ''}}"
+          data-index="{{index}}"
+          bindtap="onToggleSaveEntry"
+        >{{item.saved ? '★ Saved' : '☆ Save'}}</view>
+        <view
+          class="icon-pill"
+          data-index="{{index}}"
+          bindtap="onToggleRawEntry"
+        >{{item.showRaw ? 'Structured' : 'Raw'}}</view>
+      </view>
+    </view>
+
+    <!-- Phonetics & tags -->
+    <view wx:if="{{item.phonetics.length > 0}}" class="phonetic-row">
+      <view wx:for="{{item.phonetics}}" wx:for-item="ph" wx:key="index" class="phonetic-pill">
+        <text wx:if="{{ph.region}}" class="ph-region">{{ph.region}}</text>
+        <text class="ph-ipa">{{ph.ipa}}</text>
+      </view>
+    </view>
+
+    <view wx:if="{{item.tags.length > 0}}" class="tag-row">
+      <text wx:for="{{item.tags}}" wx:for-item="tg" wx:key="*this" class="badge badge-neutral">{{tg}}</text>
+    </view>
+
+    <!-- Structured Primary View -->
+    <view wx:if="{{!item.showRaw}}">
+      <view wx:for="{{item.posGroups}}" wx:for-item="grp" wx:for-index="gIdx" wx:key="gIdx" class="pos-group">
+        <view class="pos-header">
+          <text class="pos-pill">{{grp.pos}}</text>
+          <text class="pos-count">{{grp.senses.length}} sense{{grp.senses.length > 1 ? 's' : ''}}</text>
+        </view>
+        <view
+          wx:for="{{grp.visibleSenses}}"
+          wx:for-item="sense"
+          wx:for-index="sIdx"
+          wx:key="sIdx"
+          class="sense-item"
+        >
+          <text class="sense-num">{{sIdx + 1}}.</text>
+          <view class="sense-body">
+            <view wx:if="{{sense.zh}}" class="sense-zh" user-select="{{true}}">{{sense.zh}}</view>
+            <view wx:if="{{sense.en}}" class="sense-en" user-select="{{true}}">{{sense.en}}</view>
+            <view wx:if="{{sense.exampleEn}}" class="sense-example">
+              <view class="ex-en">{{sense.exampleEn}}</view>
+              <view wx:if="{{sense.exampleZh}}" class="ex-zh">{{sense.exampleZh}}</view>
+            </view>
+          </view>
+        </view>
+        <view
+          wx:if="{{grp.hasMore}}"
+          class="expand-link"
+          data-entry="{{index}}"
+          data-group="{{gIdx}}"
+          bindtap="onExpandGroup"
+        >Show all {{grp.senses.length}} senses ▾</view>
+      </view>
+
+      <view wx:if="{{item.exchange}}" class="exchange-line">
+        <text class="exchange-label">Forms: </text>
+        <text>{{item.exchange}}</text>
+      </view>
+    </view>
+
+    <!-- Lossless Raw Fallback View -->
+    <view wx:else class="raw-box">
+      <text class="raw-text" user-select="{{true}}">{{item.rawText}}</text>
+    </view>
+
+    <view class="provenance-footer">
+      <text>{{item.source}} · {{item.license}}</text>
+      <text>Dictionary Entry</text>
+    </view>
+  </view>
+
+  <!-- No Dictionary Hit State -->
+  <view wx:if="{{hasSearched && !loading && entries.length === 0 && !translation}}" class="card empty-state">
+    <view class="empty-title">No dictionary entry found</view>
+    <view class="empty-desc">
+      Try switching to Sentence mode to translate, or tap Ask AI below for a manual explanation.
+    </view>
+  </view>
+
+  <!-- Manual-Only AI Supplement Card (D-03: NEVER auto-invoked) -->
+  <view wx:if="{{hasSearched && query && showAiCard}}" class="card ai-card">
+    <view class="card-header">
+      <view class="ai-title-wrap">
+        <text class="card-title">AI Supplement</text>
+        <text class="badge badge-warn">Manual Only</text>
+      </view>
+      <button
+        class="btn-primary ai-ask-btn {{aiLoading ? 'btn-disabled' : ''}}"
+        disabled="{{aiLoading}}"
+        bindtap="onAskAi"
+      >{{aiLoading ? 'Asking AI…' : 'Ask AI'}}</button>
+    </view>
+
+    <view class="chip-row ai-chips">
+      <view
+        wx:for="{{aiTaskOptions}}"
+        wx:key="key"
+        class="chip {{item.selected ? 'active' : ''}}"
+        data-key="{{item.key}}"
+        bindtap="onToggleAiTask"
+      >{{item.label}}</view>
+    </view>
+
+    <view wx:if="{{!aiResult && !aiLoading && !aiError}}" class="ai-idle-note">
+      AI is never called automatically. Tap Ask AI above to request bilingual explanations via CloudBase.
+    </view>
+
+    <view wx:if="{{aiError}}" class="error-banner ai-err">{{aiError}}</view>
+
+    <view wx:if="{{aiResult}}" class="ai-result">
+      <view wx:if="{{aiResult.summary}}" class="ai-summary" user-select="{{true}}">{{aiResult.summary}}</view>
+      <view wx:for="{{aiResult.sections}}" wx:key="key" class="ai-section">
+        <view class="ai-sec-title">{{item.title}}</view>
+        <view class="ai-sec-body" user-select="{{true}}">{{item.content}}</view>
+      </view>
+      <view class="ai-result-actions">
+        <button class="btn-ghost" bindtap="onCopyAiResult">Copy AI Notes</button>
+      </view>
+      <view class="provenance-footer">
+        <text>{{aiResult.disclaimer}}</text>
+        <text>{{aiResult.model}}</text>
+      </view>
+    </view>
+  </view>
+</view>

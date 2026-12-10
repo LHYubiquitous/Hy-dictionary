@@ -1,0 +1,9 @@
+{
+  "name": "dictLookup",
+  "version": "1.0.0",
+  "description": "Hy-dictionary CloudBase dictionary lookup (ECDICT / CC-CEDICT / domain packs) and manual-only AI supplement",
+  "main": "index.js",
+  "dependencies": {
+    "wx-server-sdk": "~2.6.3"
+  }
+}
