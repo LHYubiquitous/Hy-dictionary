@@ -91,17 +91,17 @@
     mono: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
   });
 
-  // Neutral white/gray/black depths + muted low-saturation Morandi tones
+  // Neutral white/gray/black depths (preserving brand crimson #7e1322 accent bar) + muted tones
   const IMMERSIVE_COLOR_PALETTE = Object.freeze({
-    auto: { light: "inherit", dark: "inherit", accent: "#8c959f" },
-    ink: { light: "#1f2328", dark: "#f3f4f6", accent: "#6e7781" },
-    slate: { light: "#4b5563", dark: "#cbd5e1", accent: "#94a3b8" },
-    ash: { light: "#6e7781", dark: "#94a3b8", accent: "#9ca3af" },
-    mist: { light: "#8c959f", dark: "#7d8590", accent: "#94a3b8" },
+    auto: { light: "inherit", dark: "inherit", accent: "#7e1322" },
+    ink: { light: "#1f2328", dark: "#f3f4f6", accent: "#7e1322" },
+    slate: { light: "#4b5563", dark: "#cbd5e1", accent: "#7e1322" },
+    ash: { light: "#6e7781", dark: "#94a3b8", accent: "#7e1322" },
+    mist: { light: "#8c959f", dark: "#7d8590", accent: "#7e1322" },
     sage: { light: "#4a6457", dark: "#9db8a8", accent: "#7b9687" },
     steel: { light: "#455d7a", dark: "#9cb3cc", accent: "#7890ab" },
     taupe: { light: "#6e5c4f", dark: "#c2b2a3", accent: "#9c8979" },
-    rosewood: { light: "#7a4b52", dark: "#c99da4", accent: "#9e6d74" },
+    rosewood: { light: "#7a4b52", dark: "#c99da4", accent: "#7e1322" },
   });
 
   function normalizeImmersiveStyle(raw) {
@@ -188,7 +188,7 @@
 
     if (st.preset === "left-bar") {
       elNode.style.paddingLeft = "8px";
-      elNode.style.borderLeft = `2px solid ${hexToRgba(accentColor, isDark ? 0.55 : 0.48)}`;
+      elNode.style.borderLeft = `2.5px solid ${accentColor}`;
     } else if (st.preset === "card") {
       elNode.style.marginTop = "5px";
       elNode.style.padding = "5px 9px";
@@ -197,10 +197,10 @@
       elNode.style.border = `1px solid ${hexToRgba(accentColor, isDark ? 0.24 : 0.16)}`;
     } else if (st.preset === "underline") {
       elNode.style.paddingBottom = "2px";
-      elNode.style.borderBottom = `1px dashed ${hexToRgba(accentColor, isDark ? 0.52 : 0.48)}`;
+      elNode.style.borderBottom = `1px dashed ${hexToRgba(accentColor, isDark ? 0.65 : 0.6)}`;
     } else if (st.preset === "blur-hover") {
       elNode.style.paddingLeft = "8px";
-      elNode.style.borderLeft = `2px solid ${hexToRgba(accentColor, 0.42)}`;
+      elNode.style.borderLeft = `2.5px solid ${accentColor}`;
       elNode.style.cursor = "pointer";
       elNode.setAttribute("data-hy-blur-hover", "1");
       if (elNode.getAttribute("data-hy-blur-revealed") !== "1") {

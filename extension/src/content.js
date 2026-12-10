@@ -474,12 +474,12 @@
     const swatches = el(document, "div", "hy-fab-swatches");
     for (const sw of [
       { id: "ink", bg: "linear-gradient(135deg, #1f2328 50%, #e5e7eb 50%)", title: "Ink 深墨 / 亮白" },
-      { id: "slate", bg: "#4b5563", title: "Slate 中性深灰" },
-      { id: "ash", bg: "#7d8590", title: "Ash 浅烟灰" },
-      { id: "mist", bg: "#b0b8c1", title: "Mist 极淡雾灰" },
-      { id: "sage", bg: "#7b9687", title: "Sage 莫兰迪灰绿" },
-      { id: "steel", bg: "#7890ab", title: "Steel 莫兰迪雾蓝" },
-      { id: "taupe", bg: "#9c8979", title: "Taupe 莫兰迪暖褐" },
+      { id: "slate", bg: "#4b5563", title: "Slate 深灰" },
+      { id: "ash", bg: "#7d8590", title: "Ash 烟灰" },
+      { id: "mist", bg: "#b0b8c1", title: "Mist 雾灰" },
+      { id: "sage", bg: "#7b9687", title: "Sage 灰绿" },
+      { id: "steel", bg: "#7890ab", title: "Steel 雾蓝" },
+      { id: "taupe", bg: "#9c8979", title: "Taupe 暖褐" },
       { id: "rosewood", bg: "#9e6d74", title: "Rosewood 烟粉褐" },
     ]) {
       const dot = el(document, "button", `hy-swatch${curStyle.color === sw.id ? " active" : ""}`);
