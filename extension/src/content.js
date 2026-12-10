@@ -105,8 +105,10 @@
   ]);
   const DESCENDANT_BLOCK_SELECTOR =
     "p, h1, h2, h3, h4, h5, h6, li, div, article, section, main, aside, blockquote, table, tr, td, th, ul, ol, dd, dt, summary, figcaption, iframe";
+  // Protect code editors, math formulas, and inputs, but do NOT let page-level `translate="no"` /
+  // `.notranslate` wrappers (used by EdStem/LMS shells) block explicit user-triggered page translation.
   const SKIP_ANCESTOR_SELECTOR =
-    "pre, code, kbd, samp, script, style, noscript, svg, math, textarea, input, select, [contenteditable='true'], [contenteditable=''], [translate='no'], .notranslate, .katex, .MathJax, [data-hy-dict-root], [data-hy-tr-block]";
+    "pre, code, kbd, samp, script, style, noscript, svg, math, textarea, input, select, [contenteditable='true'], [contenteditable=''], .katex, .MathJax, .monaco-editor, .cm-editor, .CodeMirror, .ace_editor, [data-hy-dict-root], [data-hy-tr-block]";
   const NOISE_TEXT_SELECTOR =
     "[data-hy-tr-block], .katex-mathml, .MJX_Assistive_MathML, mjx-assistive-mml, annotation, script, style, noscript, template";
 
@@ -471,12 +473,14 @@
 
     const swatches = el(document, "div", "hy-fab-swatches");
     for (const sw of [
-      { id: "auto", bg: "linear-gradient(135deg, #64748b 50%, #cbd5e1 50%)", title: "Auto 跟随正文" },
-      { id: "crimson", bg: "#9f1239", title: "Crimson 酒红" },
-      { id: "blue", bg: "#2563eb", title: "Blue 蓝色" },
-      { id: "green", bg: "#16a34a", title: "Green 绿色" },
-      { id: "amber", bg: "#d97706", title: "Amber 琥珀" },
-      { id: "muted", bg: "#64748b", title: "Muted 柔和灰" },
+      { id: "ink", bg: "linear-gradient(135deg, #1f2328 50%, #e5e7eb 50%)", title: "Ink 深墨 / 亮白" },
+      { id: "slate", bg: "#4b5563", title: "Slate 中性深灰" },
+      { id: "ash", bg: "#7d8590", title: "Ash 浅烟灰" },
+      { id: "mist", bg: "#b0b8c1", title: "Mist 极淡雾灰" },
+      { id: "sage", bg: "#7b9687", title: "Sage 莫兰迪灰绿" },
+      { id: "steel", bg: "#7890ab", title: "Steel 莫兰迪雾蓝" },
+      { id: "taupe", bg: "#9c8979", title: "Taupe 莫兰迪暖褐" },
+      { id: "rosewood", bg: "#9e6d74", title: "Rosewood 烟粉褐" },
     ]) {
       const dot = el(document, "button", `hy-swatch${curStyle.color === sw.id ? " active" : ""}`);
       dot.type = "button";
@@ -764,10 +768,18 @@
       if (!node || node.nodeType !== 1) return;
       if (SKIP_TAGS.has(node.tagName)) return;
       if (node.hasAttribute?.("data-hy-dict-root") || node.hasAttribute?.("data-hy-tr-block")) return;
-      if (node.getAttribute?.("translate") === "no" || node.classList?.contains("notranslate")) return;
       const ceAttr = node.getAttribute?.("contenteditable");
       if (ceAttr !== "false" && (node.isContentEditable || ceAttr === "true" || ceAttr === "")) return;
-      if (node.classList?.contains("katex") || node.classList?.contains("MathJax")) return;
+      if (
+        node.classList?.contains("katex") ||
+        node.classList?.contains("MathJax") ||
+        node.classList?.contains("monaco-editor") ||
+        node.classList?.contains("cm-editor") ||
+        node.classList?.contains("CodeMirror") ||
+        node.classList?.contains("ace_editor")
+      ) {
+        return;
+      }
       if (node.getAttribute?.("aria-hidden") === "true") return;
 
       // Same-origin / srcdoc / React-portal iframe fallback when content script wasn't injected there
@@ -1067,12 +1079,42 @@
     }
   }
 
+  function isNearViewport(node) {
+    try {
+      const rect = node.getBoundingClientRect?.();
+      if (!rect) return true;
+      const vh = window.innerHeight || 900;
+      const vw = window.innerWidth || 1280;
+      return rect.bottom >= -320 && rect.top <= vh + 320 && rect.right >= -100 && rect.left <= vw + 100;
+    } catch {
+      return true;
+    }
+  }
+
   function observeBlocks(blocks, session) {
     if (blocks.length === 0) return;
     pageTrTotal += blocks.length;
     syncFabUi();
 
-    if (typeof IntersectionObserver === "function") {
+    const eager = [];
+    const deferred = [];
+    for (const b of blocks) {
+      queuedNodes.add(b.node);
+      // Enqueue visible / near-viewport blocks and same-origin iframe blocks immediately
+      // so nested scroll panes (e.g. EdStem) or cross-document nodes never stall waiting on IntersectionObserver.
+      if (b.node.ownerDocument !== document || isNearViewport(b.node)) {
+        eager.push(b);
+      } else {
+        deferred.push(b);
+      }
+    }
+
+    if (eager.length > 0) {
+      pendingQueue.push(...eager);
+      scheduleQueueFlush(session);
+    }
+
+    if (deferred.length > 0 && typeof IntersectionObserver === "function") {
       if (!intersectionObs) {
         intersectionObs = new IntersectionObserver(
           (entries) => {
@@ -1092,15 +1134,11 @@
           { rootMargin: "320px 0px" }
         );
       }
-      for (const b of blocks) {
-        queuedNodes.add(b.node);
+      for (const b of deferred) {
         intersectionObs.observe(b.node);
       }
-    } else {
-      for (const b of blocks) {
-        queuedNodes.add(b.node);
-        pendingQueue.push(b);
-      }
+    } else if (deferred.length > 0) {
+      pendingQueue.push(...deferred);
       scheduleQueueFlush(session);
     }
   }

@@ -28,12 +28,33 @@ export const DEFAULT_SHORTCUTS = Object.freeze({
   translateSelection: Object.freeze({ altKey: true, ctrlKey: false, shiftKey: false, metaKey: false, code: "KeyS" }),
 });
 
+const LEGACY_COLOR_MAP = Object.freeze({
+  crimson: "rosewood",
+  blue: "steel",
+  green: "sage",
+  amber: "taupe",
+  muted: "ash",
+});
+
+const VALID_STYLE_COLORS = new Set([
+  "auto",
+  "ink",
+  "slate",
+  "ash",
+  "mist",
+  "sage",
+  "steel",
+  "taupe",
+  "rosewood",
+  "custom",
+]);
+
 export const DEFAULT_IMMERSIVE_STYLE = Object.freeze({
   preset: "left-bar", // "left-bar" | "plain" | "card" | "underline" | "blur-hover"
   fontFamily: "inherit", // "inherit" | "sans" | "serif" | "mono"
   fontSize: 95, // 80..130 (%)
-  color: "auto", // "auto" | "crimson" | "blue" | "green" | "amber" | "muted" | "custom"
-  customColor: "#7e1322",
+  color: "slate", // neutral grays ("auto" | "ink" | "slate" | "ash" | "mist") + low-sat ("sage" | "steel" | "taupe" | "rosewood") | "custom"
+  customColor: "#64748b",
   opacity: 92, // 60..100 (%)
 });
 
@@ -83,8 +104,9 @@ export function normalizeImmersiveStyle(raw) {
   const fontSize = Number.isFinite(rawSize)
     ? Math.max(80, Math.min(130, Math.round(rawSize)))
     : DEFAULT_IMMERSIVE_STYLE.fontSize;
-  const color = ["auto", "crimson", "blue", "green", "amber", "muted", "custom"].includes(src.color)
-    ? src.color
+  const mappedColor = LEGACY_COLOR_MAP[src.color] || src.color;
+  const color = VALID_STYLE_COLORS.has(mappedColor)
+    ? mappedColor
     : DEFAULT_IMMERSIVE_STYLE.color;
   const customRaw = String(src.customColor || "").trim();
   const customColor = /^#[0-9a-fA-F]{6}$/.test(customRaw)

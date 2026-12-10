@@ -1092,7 +1092,7 @@ test("EX-01..03: all_frames manifest, multi-frame broadcast, live bilingual styl
     preset: "blur-hover",
     fontFamily: "serif",
     fontSize: 110,
-    color: "blue",
+    color: "steel",
     customColor: DEFAULT_IMMERSIVE_STYLE.customColor,
     opacity: 88,
   });
@@ -1119,12 +1119,12 @@ test("EX-01..03: all_frames manifest, multi-frame broadcast, live bilingual styl
 
   shared.applyImmersiveBlockStyle(
     fakeNode,
-    { preset: "card", fontFamily: "mono", fontSize: 90, color: "green", opacity: 95 },
+    { preset: "card", fontFamily: "mono", fontSize: 90, color: "sage", opacity: 95 },
     { displayMode: "bilingual", theme: "dark" }
   );
   assert.equal(fakeNode.style.filter, "none");
   assert.equal(fakeNode.style.borderRadius, "6px");
-  assert.equal(fakeNode.style.color, "#86efac");
+  assert.equal(fakeNode.style.color, "#9db8a8");
   assert.equal(fakeAttrs.has("data-hy-blur-hover"), false);
 
   shared.applyImmersiveBlockStyle(

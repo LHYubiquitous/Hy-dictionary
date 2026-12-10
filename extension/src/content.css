@@ -744,8 +744,7 @@
 
 .hy-fab-look-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
   gap: 6px;
 }
 
@@ -764,9 +763,10 @@
 }
 
 .hy-fab-swatches {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 5px;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .hy-swatch {

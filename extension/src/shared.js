@@ -67,12 +67,20 @@
     return text;
   }
 
+  const LEGACY_COLOR_MAP = Object.freeze({
+    crimson: "rosewood",
+    blue: "steel",
+    green: "sage",
+    amber: "taupe",
+    muted: "ash",
+  });
+
   const DEFAULT_IMMERSIVE_STYLE = Object.freeze({
     preset: "left-bar",
     fontFamily: "inherit",
     fontSize: 95,
-    color: "auto",
-    customColor: "#7e1322",
+    color: "slate",
+    customColor: "#64748b",
     opacity: 92,
   });
 
@@ -83,13 +91,17 @@
     mono: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
   });
 
+  // Neutral white/gray/black depths + muted low-saturation Morandi tones
   const IMMERSIVE_COLOR_PALETTE = Object.freeze({
-    auto: { light: "inherit", dark: "inherit", accent: "#7e1322" },
-    crimson: { light: "#9f1239", dark: "#fda4af", accent: "#9f1239" },
-    blue: { light: "#1d4ed8", dark: "#93c5fd", accent: "#2563eb" },
-    green: { light: "#15803d", dark: "#86efac", accent: "#16a34a" },
-    amber: { light: "#b45309", dark: "#fcd34d", accent: "#d97706" },
-    muted: { light: "#64748b", dark: "#94a3b8", accent: "#64748b" },
+    auto: { light: "inherit", dark: "inherit", accent: "#8c959f" },
+    ink: { light: "#1f2328", dark: "#f3f4f6", accent: "#6e7781" },
+    slate: { light: "#4b5563", dark: "#cbd5e1", accent: "#94a3b8" },
+    ash: { light: "#6e7781", dark: "#94a3b8", accent: "#9ca3af" },
+    mist: { light: "#8c959f", dark: "#7d8590", accent: "#94a3b8" },
+    sage: { light: "#4a6457", dark: "#9db8a8", accent: "#7b9687" },
+    steel: { light: "#455d7a", dark: "#9cb3cc", accent: "#7890ab" },
+    taupe: { light: "#6e5c4f", dark: "#c2b2a3", accent: "#9c8979" },
+    rosewood: { light: "#7a4b52", dark: "#c99da4", accent: "#9e6d74" },
   });
 
   function normalizeImmersiveStyle(raw) {
@@ -104,9 +116,11 @@
     const fontSize = Number.isFinite(rawSize)
       ? Math.max(80, Math.min(130, Math.round(rawSize)))
       : DEFAULT_IMMERSIVE_STYLE.fontSize;
-    const color = ["auto", "crimson", "blue", "green", "amber", "muted", "custom"].includes(src.color)
-      ? src.color
-      : DEFAULT_IMMERSIVE_STYLE.color;
+    const mappedColor = LEGACY_COLOR_MAP[src.color] || src.color;
+    const color =
+      mappedColor === "custom" || Object.prototype.hasOwnProperty.call(IMMERSIVE_COLOR_PALETTE, mappedColor)
+        ? mappedColor
+        : DEFAULT_IMMERSIVE_STYLE.color;
     const customRaw = String(src.customColor || "").trim();
     const customColor = /^#[0-9a-fA-F]{6}$/.test(customRaw)
       ? customRaw.toLowerCase()
@@ -174,19 +188,19 @@
 
     if (st.preset === "left-bar") {
       elNode.style.paddingLeft = "8px";
-      elNode.style.borderLeft = `2.5px solid ${accentColor}`;
+      elNode.style.borderLeft = `2px solid ${hexToRgba(accentColor, isDark ? 0.55 : 0.48)}`;
     } else if (st.preset === "card") {
       elNode.style.marginTop = "5px";
       elNode.style.padding = "5px 9px";
       elNode.style.borderRadius = "6px";
-      elNode.style.background = hexToRgba(accentColor, isDark ? 0.16 : 0.08);
-      elNode.style.border = `1px solid ${hexToRgba(accentColor, isDark ? 0.34 : 0.22)}`;
+      elNode.style.background = hexToRgba(accentColor, isDark ? 0.11 : 0.06);
+      elNode.style.border = `1px solid ${hexToRgba(accentColor, isDark ? 0.24 : 0.16)}`;
     } else if (st.preset === "underline") {
       elNode.style.paddingBottom = "2px";
-      elNode.style.borderBottom = `1.5px dashed ${hexToRgba(accentColor, isDark ? 0.72 : 0.65)}`;
+      elNode.style.borderBottom = `1px dashed ${hexToRgba(accentColor, isDark ? 0.52 : 0.48)}`;
     } else if (st.preset === "blur-hover") {
       elNode.style.paddingLeft = "8px";
-      elNode.style.borderLeft = `2px solid ${hexToRgba(accentColor, 0.55)}`;
+      elNode.style.borderLeft = `2px solid ${hexToRgba(accentColor, 0.42)}`;
       elNode.style.cursor = "pointer";
       elNode.setAttribute("data-hy-blur-hover", "1");
       if (elNode.getAttribute("data-hy-blur-revealed") !== "1") {
