@@ -1,4 +1,8 @@
-//! Dictionary core: bounded MDX lookup with redirect resolution.
+//! Dictionary core: unified multi-format dictionary engine supporting:
+//! - MDict (`.mdx` / `.mdd`) with bounded `@@@LINK=` redirect resolution and persistent `.aaidx` index
+//! - Glossary / domain term lists (`.csv`, `.tsv`, `.json`)
+//! - StarDict (`.ifo` + `.idx`/`.idx.gz` + `.dict`/`.dict.dz`)
+//! - Compact gzipped built-in packs (`.hydict.tsv.gz`, `.hydict.json.gz`)
 //!
 //! `raw` is the unmodified dictionary source text for an entry; it is never
 //! interpreted here. Callers must treat it as untrusted.
@@ -11,11 +15,17 @@ use std::collections::HashSet;
 use std::path::Path;
 
 pub mod catalog;
+pub mod glossary;
 pub mod language;
 pub mod resources;
 pub mod sanitize;
 pub mod sentence;
+pub mod stardict;
 pub mod structured;
+
+use catalog::SourceFormat;
+use glossary::GlossaryDictionary;
+use stardict::StarDictDictionary;
 
 const LINK_PREFIX: &str = "@@@LINK=";
 const MAX_REDIRECT_HOPS: usize = 8;
@@ -88,45 +98,22 @@ impl From<MdictError> for LookupError {
     }
 }
 
-pub struct Dictionary {
+/// Unified dictionary backend trait implemented by MDX, Glossary/HyDict, and StarDict readers.
+pub trait DictionarySource: Send + Sync {
+    fn entry_count(&self) -> u64;
+    fn lookup_exact(&self, headword: &str, match_kind: MatchKind) -> Result<Vec<Hit>, LookupError>;
+    fn has_persistent_index(&self) -> bool {
+        false
+    }
+}
+
+struct MdxBackend {
     mdx: MdxFile,
     index: Option<KeyIndex>,
 }
 
-/// How a persistent key index was obtained when opening.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum IndexState {
-    /// An existing sidecar matched the source and was reused (no rebuild).
-    Reused,
-    /// A new sidecar was built; `reason` is why the old one was not used.
-    Rebuilt { reason: String },
-}
-
-pub(crate) fn replace_file(tmp: &Path, dst: &Path) -> std::io::Result<()> {
-    match std::fs::rename(tmp, dst) {
-        Ok(()) => Ok(()),
-        #[cfg(target_os = "windows")]
-        Err(_) if dst.exists() => {
-            let _ = std::fs::remove_file(dst);
-            std::fs::rename(tmp, dst)
-        }
-        Err(e) => Err(e),
-    }
-}
-
-fn sidecar_path(index_dir: &Path, mdx: &Path) -> std::path::PathBuf {
-    // FNV-1a of the MDX path: stable across Rust versions and runs.
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for b in mdx.to_string_lossy().as_bytes() {
-        hash ^= u64::from(*b);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    index_dir.join(format!("{hash:016x}.aaidx"))
-}
-
-impl Dictionary {
-    /// Opens an MDX with checksum verification, no persistent index.
-    pub fn open(path: &Path) -> Result<Self, LookupError> {
+impl MdxBackend {
+    fn open(path: &Path) -> Result<Self, LookupError> {
         let options = OpenOptions::new().with_checksum_policy(ChecksumPolicy::Verify);
         Ok(Self {
             mdx: MdxFile::open_with_options(path, &options)?,
@@ -134,11 +121,7 @@ impl Dictionary {
         })
     }
 
-    /// Opens an MDX and a persistent key index stored in `index_dir`. The
-    /// sidecar is bound to the source's identity (length etc.); if it is
-    /// missing, stale or damaged it is rebuilt atomically (temp file, rename).
-    /// Any index failure beyond rebuild falls back to unindexed lookup.
-    pub fn open_indexed(path: &Path, index_dir: &Path) -> Result<(Self, IndexState), LookupError> {
+    fn open_indexed(path: &Path, index_dir: &Path) -> Result<(Self, IndexState), LookupError> {
         let mut dict = Self::open(path)?;
         std::fs::create_dir_all(index_dir).map_err(|e| LookupError::Dictionary(e.to_string()))?;
         let sidecar = sidecar_path(index_dir, path);
@@ -159,10 +142,6 @@ impl Dictionary {
                 .open_key_index(&sidecar, &build.source_identity(), &index_options)?,
         );
         Ok((dict, IndexState::Rebuilt { reason }))
-    }
-
-    pub fn has_persistent_index(&self) -> bool {
-        self.index.is_some()
     }
 
     fn locate(&self, query: &str) -> Result<Option<KeyMatches>, MdictError> {
@@ -187,77 +166,6 @@ impl Dictionary {
             }
         }
         Ok(None)
-    }
-
-    pub fn entry_count(&self) -> u64 {
-        self.mdx.len() as u64
-    }
-
-    /// Exact, phrase, and inflection lookup. Exact (and case-variant) matches
-    /// are always tried first; if none exist, inflected base forms and then
-    /// shorter phrase prefixes are tried.
-    pub fn lookup(&self, query: &str) -> Result<Vec<Hit>, LookupError> {
-        let normalized = language::normalize_query(query);
-        if normalized.is_empty() {
-            return Err(LookupError::EmptyQuery);
-        }
-        if normalized.chars().count() > MAX_QUERY_CHARS {
-            return Err(LookupError::QueryTooLong);
-        }
-
-        let exact = self.lookup_exact(&normalized, MatchKind::Exact)?;
-        if !exact.is_empty() {
-            return Ok(exact);
-        }
-
-        let is_phrase = normalized.contains(' ');
-        let inflections = if is_phrase {
-            language::phrase_inflection_candidates(&normalized)
-        } else {
-            language::inflection_candidates(&normalized)
-        };
-        for lemma in inflections {
-            let hits = self.lookup_exact(
-                &lemma,
-                MatchKind::Inflection {
-                    lemma: lemma.clone(),
-                },
-            )?;
-            if !hits.is_empty() {
-                return Ok(hits);
-            }
-        }
-
-        if is_phrase {
-            for prefix in language::phrase_prefixes(&normalized) {
-                let hits = self.lookup_exact(
-                    &prefix,
-                    MatchKind::PhraseFallback {
-                        matched: prefix.clone(),
-                    },
-                )?;
-                if !hits.is_empty() {
-                    return Ok(hits);
-                }
-            }
-        }
-
-        Ok(Vec::new())
-    }
-
-    fn lookup_exact(&self, headword: &str, match_kind: MatchKind) -> Result<Vec<Hit>, LookupError> {
-        let Some(matches) = self.locate(headword)? else {
-            return Ok(Vec::new());
-        };
-        let mut hits = Vec::new();
-        for ordinal in matches.iter() {
-            let Some(entry) = self.mdx.entry_at(ordinal)? else {
-                continue;
-            };
-            let text = entry.text().to_owned();
-            hits.push(self.resolve(headword, text, match_kind.clone())?);
-        }
-        Ok(hits)
     }
 
     fn resolve(
@@ -316,6 +224,197 @@ impl Dictionary {
     }
 }
 
+impl DictionarySource for MdxBackend {
+    fn entry_count(&self) -> u64 {
+        self.mdx.len() as u64
+    }
+
+    fn has_persistent_index(&self) -> bool {
+        self.index.is_some()
+    }
+
+    fn lookup_exact(&self, headword: &str, match_kind: MatchKind) -> Result<Vec<Hit>, LookupError> {
+        let Some(matches) = self.locate(headword)? else {
+            return Ok(Vec::new());
+        };
+        let mut hits = Vec::new();
+        for ordinal in matches.iter() {
+            let Some(entry) = self.mdx.entry_at(ordinal)? else {
+                continue;
+            };
+            let text = entry.text().to_owned();
+            hits.push(self.resolve(headword, text, match_kind.clone())?);
+        }
+        Ok(hits)
+    }
+}
+
+enum Backend {
+    Mdx(MdxBackend),
+    Glossary(GlossaryDictionary),
+    StarDict(StarDictDictionary),
+}
+
+impl DictionarySource for Backend {
+    fn entry_count(&self) -> u64 {
+        match self {
+            Self::Mdx(b) => b.entry_count(),
+            Self::Glossary(b) => b.entry_count(),
+            Self::StarDict(b) => b.entry_count(),
+        }
+    }
+
+    fn has_persistent_index(&self) -> bool {
+        match self {
+            Self::Mdx(b) => b.has_persistent_index(),
+            Self::Glossary(b) => b.has_persistent_index(),
+            Self::StarDict(b) => b.has_persistent_index(),
+        }
+    }
+
+    fn lookup_exact(&self, headword: &str, match_kind: MatchKind) -> Result<Vec<Hit>, LookupError> {
+        match self {
+            Self::Mdx(b) => b.lookup_exact(headword, match_kind),
+            Self::Glossary(b) => b.lookup_exact(headword, match_kind),
+            Self::StarDict(b) => b.lookup_exact(headword, match_kind),
+        }
+    }
+}
+
+pub struct Dictionary {
+    backend: Backend,
+}
+
+/// How a persistent key index was obtained when opening.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IndexState {
+    /// An existing sidecar matched the source and was reused (no rebuild).
+    Reused,
+    /// A new sidecar was built; `reason` is why the old one was not used.
+    Rebuilt { reason: String },
+}
+
+pub(crate) fn replace_file(tmp: &Path, dst: &Path) -> std::io::Result<()> {
+    match std::fs::rename(tmp, dst) {
+        Ok(()) => Ok(()),
+        #[cfg(target_os = "windows")]
+        Err(_) if dst.exists() => {
+            let _ = std::fs::remove_file(dst);
+            std::fs::rename(tmp, dst)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn sidecar_path(index_dir: &Path, mdx: &Path) -> std::path::PathBuf {
+    // FNV-1a of the MDX path: stable across Rust versions and runs.
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in mdx.to_string_lossy().as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    index_dir.join(format!("{hash:016x}.aaidx"))
+}
+
+impl Dictionary {
+    /// Opens any supported dictionary format (`.mdx`, `.ifo`, `.csv`, `.tsv`, `.json`, `.hydict.*.gz`).
+    pub fn open(path: &Path) -> Result<Self, LookupError> {
+        let format = SourceFormat::from_path(path).ok_or_else(|| {
+            LookupError::Dictionary(format!("unsupported dictionary format: {}", path.display()))
+        })?;
+        let backend = match format {
+            SourceFormat::Mdx => Backend::Mdx(MdxBackend::open(path)?),
+            SourceFormat::StarDict => {
+                Backend::StarDict(StarDictDictionary::open(path).map_err(LookupError::Dictionary)?)
+            }
+            SourceFormat::Csv | SourceFormat::Tsv | SourceFormat::Json | SourceFormat::HyDict => {
+                Backend::Glossary(GlossaryDictionary::open(path).map_err(LookupError::Dictionary)?)
+            }
+        };
+        Ok(Self { backend })
+    }
+
+    /// Opens a dictionary, using a persistent `.aaidx` sidecar index for `.mdx` files.
+    /// Non-MDX formats load directly into fast in-memory / random-access indexes.
+    pub fn open_indexed(path: &Path, index_dir: &Path) -> Result<(Self, IndexState), LookupError> {
+        let format = SourceFormat::from_path(path).ok_or_else(|| {
+            LookupError::Dictionary(format!("unsupported dictionary format: {}", path.display()))
+        })?;
+        match format {
+            SourceFormat::Mdx => {
+                let (mdx_backend, state) = MdxBackend::open_indexed(path, index_dir)?;
+                Ok((
+                    Self {
+                        backend: Backend::Mdx(mdx_backend),
+                    },
+                    state,
+                ))
+            }
+            _ => Ok((Self::open(path)?, IndexState::Reused)),
+        }
+    }
+
+    pub fn has_persistent_index(&self) -> bool {
+        self.backend.has_persistent_index()
+    }
+
+    pub fn entry_count(&self) -> u64 {
+        self.backend.entry_count()
+    }
+
+    /// Exact, phrase, and inflection lookup. Exact (and case-variant) matches
+    /// are always tried first; if none exist, inflected base forms and then
+    /// shorter phrase prefixes are tried.
+    pub fn lookup(&self, query: &str) -> Result<Vec<Hit>, LookupError> {
+        let normalized = language::normalize_query(query);
+        if normalized.is_empty() {
+            return Err(LookupError::EmptyQuery);
+        }
+        if normalized.chars().count() > MAX_QUERY_CHARS {
+            return Err(LookupError::QueryTooLong);
+        }
+
+        let exact = self.backend.lookup_exact(&normalized, MatchKind::Exact)?;
+        if !exact.is_empty() {
+            return Ok(exact);
+        }
+
+        let is_phrase = normalized.contains(' ');
+        let inflections = if is_phrase {
+            language::phrase_inflection_candidates(&normalized)
+        } else {
+            language::inflection_candidates(&normalized)
+        };
+        for lemma in inflections {
+            let hits = self.backend.lookup_exact(
+                &lemma,
+                MatchKind::Inflection {
+                    lemma: lemma.clone(),
+                },
+            )?;
+            if !hits.is_empty() {
+                return Ok(hits);
+            }
+        }
+
+        if is_phrase {
+            for prefix in language::phrase_prefixes(&normalized) {
+                let hits = self.backend.lookup_exact(
+                    &prefix,
+                    MatchKind::PhraseFallback {
+                        matched: prefix.clone(),
+                    },
+                )?;
+                if !hits.is_empty() {
+                    return Ok(hits);
+                }
+            }
+        }
+
+        Ok(Vec::new())
+    }
+}
+
 /// `None` = not a redirect; `Some(None)` = malformed (empty target);
 /// `Some(Some(t))` = redirect to `t`.
 fn link_target(text: &str) -> Option<Option<String>> {
@@ -327,6 +426,8 @@ fn link_target(text: &str) -> Option<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::glossary::{write_hydict_tsv_gz, GlossaryEntry, GlossaryMetadata};
+    use crate::stardict::write_stardict;
     use mdictlib::MdxBuilder;
 
     struct TestDict {
@@ -516,5 +617,72 @@ mod tests {
         // Never degrades a multi-word phrase down to a single unrelated first word.
         let no_single_fallback = d.lookup("back away slowly").unwrap();
         assert!(no_single_fallback.is_empty());
+    }
+
+    #[test]
+    fn unified_dictionary_supports_glossary_hydict_and_stardict_with_inflection() {
+        let dir = std::env::temp_dir().join(format!("hy-core-unified-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Compact .hydict.tsv.gz
+        let gz = dir.join("core.hydict.tsv.gz");
+        write_hydict_tsv_gz(
+            &gz,
+            &GlossaryMetadata {
+                name: Some("Core".into()),
+                license: Some("MIT".into()),
+                ..Default::default()
+            },
+            &[
+                GlossaryEntry {
+                    headword: "run".into(),
+                    phonetic: Some("rʌn".into()),
+                    definition: Some("v. move fast on foot".into()),
+                    translation: Some("v. 跑；运行".into()),
+                    ..Default::default()
+                },
+                GlossaryEntry {
+                    headword: "go".into(),
+                    translation: Some("v. 去；前往".into()),
+                    ..Default::default()
+                },
+            ],
+        )
+        .unwrap();
+        let (d_gz, _) = Dictionary::open_indexed(&gz, &dir.join("idx")).unwrap();
+        assert_eq!(d_gz.entry_count(), 2);
+        let running = d_gz.lookup("running").unwrap();
+        assert_eq!(running[0].headword, "run");
+        assert_eq!(
+            running[0].match_kind,
+            MatchKind::Inflection {
+                lemma: "run".into()
+            }
+        );
+        let went = d_gz.lookup("WENT").unwrap();
+        assert_eq!(went[0].headword, "go");
+
+        // StarDict .ifo + .idx + .dict.dz
+        let ifo = write_stardict(
+            &dir,
+            "sd",
+            "Test StarDict",
+            "m",
+            &[("algorithm", "n. step-by-step procedure\nn. 算法")],
+            true,
+        )
+        .unwrap();
+        let (d_sd, _) = Dictionary::open_indexed(&ifo, &dir.join("idx")).unwrap();
+        let alg = d_sd.lookup("algorithms").unwrap();
+        assert_eq!(alg[0].headword, "algorithm");
+        assert_eq!(
+            alg[0].match_kind,
+            MatchKind::Inflection {
+                lemma: "algorithm".into()
+            }
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

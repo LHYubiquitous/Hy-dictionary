@@ -230,18 +230,32 @@ fn extract_fixture_groups(raw: &str) -> Vec<PosGroup> {
         let pos_val = attr_value(open_tag, "data-pos").filter(|s| !s.is_empty());
         let mut defs = Vec::new();
         collect_class_texts(body, &["definition"], 16, &mut defs);
+        let mut trans = Vec::new();
+        collect_class_texts(body, &["translation"], 16, &mut trans);
         let mut ex_texts = Vec::new();
         collect_class_texts(body, &["example"], 16, &mut ex_texts);
+        let mut ex_zh_texts = Vec::new();
+        collect_class_texts(body, &["example-zh"], 16, &mut ex_zh_texts);
         let examples: Vec<StructuredExample> = ex_texts
             .into_iter()
-            .map(|en| StructuredExample { en, zh: None })
+            .enumerate()
+            .map(|(i, en)| StructuredExample {
+                en,
+                zh: ex_zh_texts.get(i).cloned(),
+            })
             .collect();
 
-        for def in defs {
+        let count = defs.len().max(trans.len());
+        for i in 0..count {
+            let def_en = defs.get(i).cloned().unwrap_or_default();
+            let def_zh = trans.get(i).cloned();
+            if def_en.is_empty() && def_zh.is_none() {
+                continue;
+            }
             let sense = StructuredSense {
-                definition_en: def,
-                definition_zh: None,
-                examples: examples.clone(),
+                definition_en: def_en,
+                definition_zh: def_zh,
+                examples: if i == 0 { examples.clone() } else { Vec::new() },
             };
             if let Some(g) = groups.iter_mut().find(|g| g.pos == pos_val) {
                 g.senses.push(sense);
