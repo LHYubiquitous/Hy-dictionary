@@ -130,18 +130,18 @@ def score_row(row: dict) -> tuple[bool, int]:
         score += collins * 6_000
     if tag:
         score += 15_000 + len(tag.split()) * 2_000
-    if 1 <= frq <= 25_000:
-        score += max(0, 26_000 - frq)
-    if 1 <= bnc <= 25_000:
-        score += max(0, 26_000 - bnc)
+    if 1 <= frq <= 50_000:
+        score += max(0, 51_000 - frq)
+    if 1 <= bnc <= 50_000:
+        score += max(0, 51_000 - bnc)
 
     include = (
         low in MUST_INCLUDE
         or oxford
         or collins >= 1
         or bool(tag)
-        or (1 <= frq <= 20_000)
-        or (1 <= bnc <= 20_000)
+        or (1 <= frq <= 45_000)
+        or (1 <= bnc <= 45_000)
     )
     # Require Chinese translation for general core words unless must-include
     if not trans and low not in MUST_INCLUDE:

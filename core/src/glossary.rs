@@ -58,6 +58,8 @@ pub enum GlossaryKind {
     HyDictJsonGz,
     HyDictTsv,
     HyDictJson,
+    Cedict,
+    CedictGz,
 }
 
 impl GlossaryKind {
@@ -75,6 +77,15 @@ impl GlossaryKind {
         if name.ends_with(".hydict.json") {
             return Some(Self::HyDictJson);
         }
+        if name.ends_with(".cedict.gz")
+            || name.ends_with(".u8.gz")
+            || (name.contains("cedict") && name.ends_with(".txt.gz"))
+        {
+            return Some(Self::CedictGz);
+        }
+        if name.ends_with(".cedict") || name.ends_with(".u8") {
+            return Some(Self::Cedict);
+        }
         match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
             "csv" => Some(Self::Csv),
             "tsv" => Some(Self::Tsv),
@@ -84,7 +95,10 @@ impl GlossaryKind {
     }
 
     pub fn is_gzipped(self) -> bool {
-        matches!(self, Self::HyDictTsvGz | Self::HyDictJsonGz)
+        matches!(
+            self,
+            Self::HyDictTsvGz | Self::HyDictJsonGz | Self::CedictGz
+        )
     }
 }
 
@@ -114,6 +128,7 @@ impl GlossaryDictionary {
             GlossaryKind::Json | GlossaryKind::HyDictJson | GlossaryKind::HyDictJsonGz => {
                 parse_json_glossary(&text)?
             }
+            GlossaryKind::Cedict | GlossaryKind::CedictGz => parse_cedict(&text)?,
         };
 
         if entries.is_empty() {
@@ -123,8 +138,17 @@ impl GlossaryDictionary {
         let mut index: HashMap<String, Vec<usize>> = HashMap::with_capacity(entries.len());
         for (i, e) in entries.iter().enumerate() {
             let key = normalize_key(&e.headword);
+            let extra_key = e
+                .domain_or_note
+                .as_deref()
+                .and_then(|n| n.strip_prefix("Traditional: "))
+                .map(|s| normalize_key(s.split(" · ").next().unwrap_or(s)))
+                .filter(|tkey| !tkey.is_empty() && *tkey != key);
             if !key.is_empty() {
                 index.entry(key).or_default().push(i);
+            }
+            if let Some(tkey) = extra_key {
+                index.entry(tkey).or_default().push(i);
             }
         }
         if index.is_empty() {
@@ -522,6 +546,62 @@ fn parse_csv_rows(text: &str) -> Result<Vec<Vec<String>>, String> {
         rows.push(row);
     }
     Ok(rows)
+}
+
+fn parse_cedict(text: &str) -> Result<(GlossaryMetadata, Vec<GlossaryEntry>), String> {
+    let metadata = GlossaryMetadata {
+        name: Some("CC-CEDICT Chinese-English · CC BY-SA 4.0".to_owned()),
+        license: Some("CC BY-SA 4.0".to_owned()),
+        attribution_url: Some("https://www.mdbg.net/chinese/dictionary?page=cc-cedict".to_owned()),
+        domain: Some("General".to_owned()),
+    };
+    let mut entries = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        // Standard CC-CEDICT format: `Traditional Simplified [pin1 yin1] /gloss1/gloss2/`
+        let Some(lb) = trimmed.find('[') else {
+            continue;
+        };
+        let Some(rb_rel) = trimmed[lb + 1..].find(']') else {
+            continue;
+        };
+        let rb = lb + 1 + rb_rel;
+        let head_part = trimmed[..lb].trim();
+        let mut heads = head_part.split_whitespace();
+        let Some(trad) = heads.next() else { continue };
+        let simp = heads.next().unwrap_or(trad);
+        let pinyin = trimmed[lb + 1..rb].trim();
+        let rest = trimmed[rb + 1..].trim();
+        let defs: Vec<&str> = rest
+            .split('/')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if defs.is_empty() {
+            continue;
+        }
+        let domain_or_note = if trad != simp {
+            Some(format!("Traditional: {trad} · CC-CEDICT"))
+        } else {
+            Some("CC-CEDICT".to_owned())
+        };
+        entries.push(GlossaryEntry {
+            headword: simp.to_owned(),
+            phonetic: (!pinyin.is_empty()).then(|| pinyin.to_owned()),
+            pos: None,
+            definition: Some(defs.join("\n")),
+            translation: None,
+            domain_or_note,
+            examples: Vec::new(),
+        });
+    }
+    if entries.is_empty() {
+        return Err("CC-CEDICT file contains no valid entries".to_owned());
+    }
+    Ok((metadata, entries))
 }
 
 fn parse_json_glossary(text: &str) -> Result<(GlossaryMetadata, Vec<GlossaryEntry>), String> {

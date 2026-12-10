@@ -4,11 +4,11 @@
   "domain": "General",
   "format": "hydict",
   "filename": "starter-en-zh.hydict.tsv.gz",
-  "entry_count": 244,
-  "size_bytes": 16697,
+  "entry_count": 45000,
+  "size_bytes": 3003792,
   "license": "MIT",
-  "attribution": "Hy-dictionary Open Starter Seed (MIT; ECDICT-compatible schema)",
+  "attribution": "ECDICT (skywind3000/ECDICT, MIT)",
   "attribution_url": "https://github.com/skywind3000/ECDICT",
   "license_url": "https://github.com/skywind3000/ECDICT/blob/master/LICENSE",
-  "sha256": "a74f9714207a7da6ec8dcd56b64695e422198692c4a0f3c8a6a1937cb9e8a523"
+  "sha256": "e2f2e7762b52c8a193f464fdd45d525e6f2040404669b3c4fda252efd2f9d4eb"
 }

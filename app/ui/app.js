@@ -323,7 +323,13 @@ function syncClipboardBtn() {
     ? `Copy Popup: ON (${modeLabel}) · ${scLabel}`
     : `Copy Popup: OFF (${modeLabel}) · ${scLabel}`;
   if (clipboardHintEl) {
-    clipboardHintEl.textContent = on ? '弹窗监听 · 开' : '复制弹窗 · 关';
+    if (!on) {
+      clipboardHintEl.textContent = '复制弹窗 · 关';
+    } else if (clipSettings.trigger_mode === 'single') {
+      clipboardHintEl.textContent = '复制即查 · 开';
+    } else {
+      clipboardHintEl.textContent = platformInfo.os === 'macos' ? '双击 2×⌘C · 开' : '双击 2×Ctrl+C · 开';
+    }
   }
   if (clipEnabledInput) clipEnabledInput.checked = on;
   if (clipTriggerSelect) clipTriggerSelect.value = clipSettings.trigger_mode || 'double';
@@ -2323,9 +2329,9 @@ function renderDictPacks(list) {
       btn.type = 'button';
       btn.className = 'btn-primary btn-sm';
       if (!p.installable) {
-        btn.textContent = 'Needs Checksum';
+        btn.textContent = 'Coming Soon';
         btn.disabled = true;
-        btn.title = 'Click Refresh Catalog once this release pack publishes its SHA-256 checksum.';
+        btn.title = 'Not yet published in the remote release manifest. Click Refresh Catalog to check for updates.';
       } else {
         btn.textContent = isBusy ? 'Installing…' : (p.bundled_available ? 'Install' : 'Download & Install');
         btn.disabled = isBusy;
@@ -3326,8 +3332,7 @@ function applyPlatformInfo(info) {
   };
   document.body.classList.toggle('is-mobile', platformInfo.is_mobile);
   if (!platformInfo.supports_clipboard_watch) {
-    stopClipboardWatch();
-    if (clipEnabled) pollClipboardOnce();
+    if (mobileClipEnabled) pollMobileClipboardOnce();
   }
   syncClipboardBtn();
   if (sourcesHint && platformInfo.is_mobile) {

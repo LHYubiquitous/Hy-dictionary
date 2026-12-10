@@ -59,14 +59,15 @@ All reported permissive license expressions compatible with redistribution.
 
 ### Bundled & downloadable open-source dictionary packs (zero commercial MDX/MDD data)
 - Upstream `skywind3000/ECDICT` `LICENSE` was retrieved on 2026-12-10 and confirmed as `MIT License` (`Copyright (c) 2025 Linwei`).
-- `scripts/build_starter_dict.py` reproducibly filters `skywind3000/ECDICT` (`ecdict.csv`, `MIT`) and/or `scripts/starter_seed_en_zh.tsv` (`MIT`) into a compact `<= 4 MiB` `.hydict.tsv.gz` starter pack. Because outbound GitHub/SourceForge bandwidth was severely throttled (~2 KB/s) during this build session, the currently bundled starter artifact is built from the MIT starter seed (244 curated bilingual entries) and upgrades cleanly to the full 45,000-entry ECDICT core pack by running `python3 scripts/build_starter_dict.py` on a normal network link.
+- Full upstream `skywind3000/ECDICT` `ecdict.csv` (770,611 entries, 66,009,548 bytes) and official MDBG `CC-CEDICT` `cedict_1_0_ts_utf-8_mdbg.txt.gz` (125,568 entries, 3,990,591 bytes, `CC BY-SA 4.0`) were downloaded to ignored `.tools/scratch/ecdict/` and SHA-256 verified on 2026-12-11.
+- `scripts/build_starter_dict.py` reproducibly filtered `skywind3000/ECDICT` (`ecdict.csv`, `MIT`) merged with `scripts/starter_seed_en_zh.tsv` (`MIT`) into the bundled 45,000-entry core starter pack (`2.86 MiB`, strictly `<= 4 MiB`).
 
 | Pack ID | File | Entries | Size (bytes) | License | Attribution | SHA-256 |
 | --- | --- | ---: | ---: | --- | --- | --- |
-| `hy-starter-en-zh` | `app/src-tauri/resources/starter-en-zh.hydict.tsv.gz` | 244 | 16,697 | MIT | Hy-dictionary Open Starter Seed / ECDICT (`https://github.com/skywind3000/ECDICT`) | `a74f9714207a7da6ec8dcd56b64695e422198692c4a0f3c8a6a1937cb9e8a523` |
+| `hy-starter-en-zh` | `app/src-tauri/resources/starter-en-zh.hydict.tsv.gz` | 45,000 | 3,003,792 | MIT | ECDICT (`https://github.com/skywind3000/ECDICT`) | `e2f2e7762b52c8a193f464fdd45d525e6f2040404669b3c4fda252efd2f9d4eb` |
 | `cs-terms` | `app/src-tauri/resources/packs/cs-terms.hydict.tsv.gz` | 34 | 2,649 | MIT | Hy-dictionary curated CS glossary (`scripts/build_domain_packs.py`) | `42ba30fe9a9f3b7cf00d5b9284fab09e788156ee9372815885aba9d447d3adca` |
 | `math-stats` | `app/src-tauri/resources/packs/math-stats.hydict.tsv.gz` | 31 | 2,293 | MIT | Hy-dictionary curated Math & Stats glossary (`scripts/build_domain_packs.py`) | `64465f60ba46be6bdb15732ee8026da865d7fffa5d1bcb48cd1a248e5022dfac` |
 | `ml-ai` | `app/src-tauri/resources/packs/ml-ai.hydict.tsv.gz` | 32 | 2,531 | MIT | Hy-dictionary curated AI/ML glossary (`scripts/build_domain_packs.py`) | `2f92bdfd26073af95c0a03ab50ecb20067257fadfbcaa02ccc8e5eae012e6d2d` |
 | `ru-zh-core` | `app/src-tauri/resources/packs/ru-zh-core.hydict.tsv.gz` | 32 | 1,698 | MIT | Hy-dictionary curated RU-ZH vocabulary (`scripts/build_domain_packs.py`) | `76a36e791ffaf86ed690d483943527a14ded5160125d7dc7f8850ebbd01a7736` |
-| `ecdict-full` | Remote download (`ecdict.csv`) | ~770,611 | ~67.2 MB | MIT | `https://github.com/skywind3000/ECDICT` | Enforced via remote manifest SHA-256 before activation |
-| `cc-cedict` | Remote download (`cc-cedict.hydict.tsv.gz`) | ~124,000 | ~3.85 MB | CC BY-SA 4.0 | `https://www.mdbg.net/chinese/dictionary?page=cc-cedict` | Enforced via remote manifest SHA-256 before activation |
+| `ecdict-full` | Remote download (`ecdict.csv`) | 770,611 | 66,009,548 | MIT | `https://github.com/skywind3000/ECDICT` | `d1ecbdf9ee2b920afb6f430ca6b6bb9f559588cf0dff86e04bd255f9390843cc` |
+| `cc-cedict` | Remote download (`cedict_1_0_ts_utf-8_mdbg.txt.gz`) | 125,568 | 3,990,591 | CC BY-SA 4.0 | `https://www.mdbg.net/chinese/dictionary?page=cc-cedict` | `9d0a4298c2fb70f2a6b2dcbfa5f9389628be79c42282f9e8511fc4201577b477` |

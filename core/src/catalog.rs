@@ -39,7 +39,9 @@ impl SourceFormat {
                 GlossaryKind::HyDictTsvGz
                 | GlossaryKind::HyDictJsonGz
                 | GlossaryKind::HyDictTsv
-                | GlossaryKind::HyDictJson => Self::HyDict,
+                | GlossaryKind::HyDictJson
+                | GlossaryKind::Cedict
+                | GlossaryKind::CedictGz => Self::HyDict,
             });
         }
         match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
@@ -446,6 +448,14 @@ impl Catalog {
         };
         src.mdd = mdd;
         src.resource_count = resource_count;
+        true
+    }
+
+    pub fn update_entry_count(&mut self, id: u32, entry_count: u64) -> bool {
+        let Some(src) = self.sources.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        src.entry_count = entry_count;
         true
     }
 

@@ -582,21 +582,45 @@ where
 }
 
 /// Auto-registers the built-in MIT starter dictionary on first launch (only when
-/// `catalog.starter_initialized == false`). Returns `Some(source_id)` if registered.
+/// `catalog.starter_initialized == false`). Also upgrades an already-installed
+/// starter dictionary in place when a newer bundled starter pack (different SHA-256)
+/// ships with an app update, preserving the user's priority, alias, and toggles.
+/// Returns `Some(source_id)` if the catalog was created or updated.
 pub fn ensure_starter_dictionary(
     app_data_dir: &Path,
     resource_dir: Option<&Path>,
     catalog: &mut Catalog,
 ) -> Option<u32> {
+    let manifest = embedded_manifest();
+    let starter_spec = manifest.packs.iter().find(|p| p.id == STARTER_PACK_ID)?;
+
+    if let Some(existing) = catalog.find_by_pack_id(STARTER_PACK_ID) {
+        let existing_id = existing.id;
+        let existing_path = existing.mdx.clone();
+        let expected_sha = starter_spec.sha256.trim().to_ascii_lowercase();
+        if is_valid_sha256_hex(&expected_sha) {
+            let current_sha = Sha256::hash_file(&existing_path).ok();
+            if current_sha.as_deref() != Some(expected_sha.as_str()) {
+                if let Ok(upgraded) =
+                    install_pack_to_storage(app_data_dir, resource_dir, starter_spec, |_| {})
+                {
+                    catalog.update_entry_count(existing_id, upgraded.entry_count);
+                    catalog.starter_initialized = true;
+                    return Some(existing_id);
+                }
+            }
+        }
+        if !catalog.starter_initialized {
+            catalog.starter_initialized = true;
+            return Some(existing_id);
+        }
+        return None;
+    }
+
     if catalog.starter_initialized {
         return None;
     }
-    if catalog.find_by_pack_id(STARTER_PACK_ID).is_some() {
-        catalog.starter_initialized = true;
-        return None;
-    }
-    let manifest = embedded_manifest();
-    let starter_spec = manifest.packs.iter().find(|p| p.id == STARTER_PACK_ID)?;
+
     let source = match install_pack_to_storage(app_data_dir, resource_dir, starter_spec, |_| {}) {
         Ok(src) => src,
         Err(e) => {

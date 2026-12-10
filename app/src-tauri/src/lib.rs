@@ -61,6 +61,7 @@ struct Inner {
     history: HistoryStore,
     clipboard: ClipboardSettings,
     popup_pinned: bool,
+    popup_shown_at: Option<std::time::Instant>,
     self_copy_guard: Option<(std::time::Instant, String)>,
 }
 
@@ -1350,7 +1351,7 @@ fn spawn_clipboard_watcher(app: tauri::AppHandle, inner: Arc<Mutex<Inner>>) {
         let mut was_enabled = false;
 
         loop {
-            std::thread::sleep(std::time::Duration::from_millis(120));
+            std::thread::sleep(std::time::Duration::from_millis(60));
             let (settings, self_guard) = {
                 let Ok(guard) = inner.lock() else { continue };
                 (guard.clipboard.clone(), guard.self_copy_guard.clone())
@@ -1375,6 +1376,8 @@ fn spawn_clipboard_watcher(app: tauri::AppHandle, inner: Arc<Mutex<Inner>>) {
             if seq == last_seq {
                 continue;
             }
+            // If user pressed Cmd+C twice faster than one poll tick, count both events so double-copy triggers!
+            let delta = seq.saturating_sub(last_seq).clamp(1, 2);
             last_seq = seq;
 
             // Privacy guard: ignore copies from Hy-dictionary itself or password managers.
@@ -1394,12 +1397,21 @@ fn spawn_clipboard_watcher(app: tauri::AppHandle, inner: Arc<Mutex<Inner>>) {
                 }
             }
 
-            if let Some(triggered_query) =
-                detector.on_copy_event(trimmed, &settings, std::time::Instant::now())
-            {
+            let now = std::time::Instant::now();
+            let mut triggered_query = None;
+            for _ in 0..delta {
+                if let Some(q) = detector.on_copy_event(trimmed, &settings, now) {
+                    triggered_query = Some(q);
+                    break;
+                }
+            }
+            if let Some(triggered_query) = triggered_query {
                 if settings.action == "main" {
                     let _ = open_in_main_tab(triggered_query, app.clone());
                 } else {
+                    if let Ok(mut guard) = inner.lock() {
+                        guard.popup_shown_at = Some(std::time::Instant::now());
+                    }
                     show_popup_near_cursor(&app, triggered_query);
                 }
             }
@@ -2142,6 +2154,7 @@ fn build_state_with_resources(app_data_dir: PathBuf, resource_dir: Option<PathBu
         history,
         clipboard,
         popup_pinned: false,
+        popup_shown_at: None,
         self_copy_guard: None,
     };
     if let Some(e) = load_error {
@@ -2264,11 +2277,16 @@ pub fn run() {
                             let _ = pop_handle.hide();
                         }
                         tauri::WindowEvent::Focused(false) => {
-                            let pinned = state_for_pop
+                            let (pinned, recently_shown) = state_for_pop
                                 .lock()
-                                .map(|g| g.popup_pinned)
-                                .unwrap_or(false);
-                            if !pinned {
+                                .map(|g| {
+                                    let recent = g.popup_shown_at.is_some_and(|t| {
+                                        t.elapsed() < std::time::Duration::from_millis(500)
+                                    });
+                                    (g.popup_pinned, recent)
+                                })
+                                .unwrap_or((false, false));
+                            if !pinned && !recently_shown {
                                 let _ = pop_handle.hide();
                             }
                         }
@@ -2570,6 +2588,7 @@ mod tests {
             history: HistoryStore::default(),
             clipboard: ClipboardSettings::default(),
             popup_pinned: false,
+            popup_shown_at: None,
             self_copy_guard: None,
         };
         let res = execute_search(&inner, "run");

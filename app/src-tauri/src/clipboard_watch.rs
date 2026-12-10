@@ -188,8 +188,13 @@ pub fn clipboard_change_count() -> u64 {
 pub fn read_clipboard_native() -> Option<String> {
     use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
     let pb = NSPasteboard::generalPasteboard();
-    let ns_str = unsafe { pb.stringForType(NSPasteboardTypeString) }?;
-    Some(ns_str.to_string())
+    if let Some(ns_str) = unsafe { pb.stringForType(NSPasteboardTypeString) } {
+        let s = ns_str.to_string();
+        if !s.is_empty() {
+            return Some(s);
+        }
+    }
+    crate::clipboard::read_text().ok().filter(|s| !s.is_empty())
 }
 
 #[cfg(target_os = "macos")]

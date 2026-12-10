@@ -344,12 +344,12 @@ assert.ok(
   "offline refresh must preserve bundled catalog gracefully"
 );
 
-// 7. Test unverified pack shows disabled "Needs Checksum"
+// 7. Test unverified pack shows disabled "Coming Soon"
 await byId.get("packs-domain-filters").findAll((el) => el.tagName === "BUTTON")[0].click();
-const needsChecksumBtn = byId.get("packs-list").findAll(
-  (el) => el.tagName === "BUTTON" && el.textContent === "Needs Checksum"
+const comingSoonBtn = byId.get("packs-list").findAll(
+  (el) => el.tagName === "BUTTON" && el.textContent === "Coming Soon"
 );
-assert.equal(needsChecksumBtn.length, 1);
-assert.equal(needsChecksumBtn[0].disabled, true);
+assert.equal(comingSoonBtn.length, 1);
+assert.equal(comingSoonBtn[0].disabled, true);
 
 console.log("Open Dictionary Pack Center UI VM tests passed (7/7 scenarios + zero-innerHTML audit).");

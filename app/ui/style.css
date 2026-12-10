@@ -439,7 +439,14 @@ button:hover, select:hover { background: var(--surface-hover); }
 .panel-toolbar {
   display: flex; justify-content: space-between; align-items: center; gap: 12px;
 }
-.toolbar-info { display: flex; flex-direction: column; gap: 2px; }
+.toolbar-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.panel-toolbar > button,
+.panel-toolbar .btn-primary {
+  flex-shrink: 0;
+  white-space: nowrap;
+  height: auto;
+  min-height: 36px;
+}
 
 .settings-group {
   background: var(--surface);

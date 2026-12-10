@@ -104,6 +104,27 @@ fn csv_bom_crlf_ecdict_headers_and_json_map_variants() {
     let jgz_dict = Dictionary::open(&jgz).unwrap();
     assert_eq!(jgz_dict.lookup("ephemeral").unwrap().len(), 1);
 
+    // Native CC-CEDICT `.u8.gz` (Simplified + Traditional headwords + Pinyin)
+    let cedict_gz = d.join("cedict_ts.u8.gz");
+    let mut cenc = GzEncoder::new(Vec::new(), Compression::default());
+    cenc.write_all(
+        "# CC-CEDICT\n傳統 传统 [chuan2 tong3] /tradition/traditional/convention/\n算法 算法 [suan4 fa3] /algorithm/method of calculation/\n"
+            .as_bytes(),
+    )
+    .unwrap();
+    std::fs::write(&cedict_gz, cenc.finish().unwrap()).unwrap();
+    let csrc = catalog::inspect(&cedict_gz).unwrap();
+    assert_eq!(csrc.entry_count, 2);
+    assert_eq!(csrc.license.as_deref(), Some("CC BY-SA 4.0"));
+    let cdict = Dictionary::open(&cedict_gz).unwrap();
+    let simp = cdict.lookup("传统").unwrap();
+    assert_eq!(simp.len(), 1);
+    let trad = cdict.lookup("傳統").unwrap();
+    assert_eq!(trad.len(), 1);
+    let cst = structured::extract(&simp[0].raw);
+    assert_eq!(cst.status, StructuredStatus::Structured);
+    assert_eq!(cst.phonetics[0].ipa, "chuan2 tong3");
+
     let _ = std::fs::remove_dir_all(&d);
 }
 
