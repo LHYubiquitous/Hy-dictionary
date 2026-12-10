@@ -155,8 +155,9 @@ node scripts/convert_ecdict_to_jsonl.mjs \
    - [ ] **Photo Translate**: **Take Photo** & **Choose Album** both compress via Canvas 2D and auto-translate immediately; switching target language (`Auto / 中文 / EN / RU`) auto-refreshes; `Bilingual | Source | Translation` toggle, tap-to-lookup bottom sheet, and Copy all work.
    - [ ] **History & Settings**: history persists across restart, font size (`Small / Medium / Large`) updates all tabs, and CloudBase connection check reports **Connected**.
 
-### Public WeChat Review Note (Personal vs Enterprise Accounts)
+### Public WeChat Review & Privacy Guide Note
 
-Personal WeChat Mini Program accounts may face review restrictions on generative AI features. If submitting for public review without enterprise AIGC qualification:
-- Set `ENABLE_AI_SUPPLEMENT=false` in `dictLookup` CloudBase env vars (the client automatically hides the **Ask AI** card based on the server flag).
-- Optionally set `ENABLE_PHOTO_VLM=false` in `photoTranslate` or switch to standard OCR + machine translation.
+- **Privacy Declaration (`用户隐私保护指引`):** In `mp.weixin.qq.com → Settings → Service Content Declaration`, declare **Album / Camera (`选中的照片或视频信息`)** (for `wx.chooseMedia` in Photo Translate) and **Clipboard (`剪切板`)** (for Copy buttons), otherwise real-device Experience / Release builds may block `wx.chooseMedia`.
+- **Personal vs Enterprise AIGC Review:** Personal WeChat Mini Program accounts may face review restrictions on generative AI features. If submitting for public review without enterprise AIGC qualification:
+  - Set `ENABLE_AI_SUPPLEMENT=false` in `dictLookup` CloudBase env vars (the client automatically hides the **Ask AI** card based on the server flag).
+  - Optionally set `ENABLE_PHOTO_VLM=false` in `photoTranslate` or switch to standard OCR + machine translation.

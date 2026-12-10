@@ -3,6 +3,8 @@
  * Separated from wx-server-sdk so `node --test` can thoroughly verify all paths locally.
  */
 
+const { getDefaultFetch } = require('./httpFetch');
+
 const IRREGULAR_EN = {
   was: 'be', were: 'be', been: 'be', went: 'go', gone: 'go', goes: 'go',
   ran: 'run', did: 'do', done: 'do', had: 'have', made: 'make',
@@ -246,6 +248,12 @@ async function queryCollectionByTerm(db, collectionName, term, limit = 5) {
     if (res && Array.isArray(res.data) && res.data.length > 0) {
       return res.data;
     }
+    if (lower !== term) {
+      res = await col.where({ word: lower }).limit(limit).get();
+      if (res && Array.isArray(res.data) && res.data.length > 0) {
+        return res.data;
+      }
+    }
   } catch (_err) {
     // Missing collection or index should not crash other collections (source isolation)
   }
@@ -336,7 +344,7 @@ function stripThinkAndParseJson(rawContent) {
   };
 }
 
-async function runManualAiSupplement(event, { env = process.env, fetchImpl = globalThis.fetch } = {}) {
+async function runManualAiSupplement(event, { env = process.env, fetchImpl = getDefaultFetch() } = {}) {
   // Defensive D-03 gate: AI must never run without explicit user action
   if (event.userTriggered !== true) {
     return {

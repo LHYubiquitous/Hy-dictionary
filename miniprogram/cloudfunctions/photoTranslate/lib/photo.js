@@ -4,6 +4,8 @@
  * and returns structured bilingual segments for EN / RU / ZH photos.
  */
 
+const { getDefaultFetch } = require('./httpFetch');
+
 const MAX_BASE64_BYTES = Math.floor(5.5 * 1024 * 1024);
 const ALLOWED_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 const VALID_KINDS = new Set(['heading', 'list', 'paragraph', 'caption', 'code']);
@@ -115,7 +117,7 @@ async function resolveImageDataUrl(event, { downloadFile }) {
 
 async function handlePhotoTranslate(event = {}, deps = {}) {
   const env = deps.env || process.env;
-  const fetchImpl = deps.fetchImpl || globalThis.fetch;
+  const fetchImpl = deps.fetchImpl || getDefaultFetch();
   const downloadFile = deps.downloadFile;
   const deleteFile = deps.deleteFile;
 

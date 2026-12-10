@@ -138,7 +138,41 @@ if (secretHits.length === 0) {
   fail(`Potential hardcoded secret in: ${secretHits.join(', ')}`);
 }
 
-// 7. Syntax check all .js and .mjs files
+// 7. WXML static checks (no wx:key="index", no user-select on <view>)
+const wxmlFiles = mpFiles.filter((f) => f.endsWith('.wxml'));
+const wxmlIssues = [];
+for (const f of wxmlFiles) {
+  const src = fs.readFileSync(f, 'utf8');
+  if (/wx:key=["']index["']/.test(src)) {
+    wxmlIssues.push(`${path.relative(ROOT, f)}: uses wx:key="index" (use unique item property)`);
+  }
+  if (/<view\b[^>]*\buser-select=/.test(src)) {
+    wxmlIssues.push(`${path.relative(ROOT, f)}: user-select placed on <view> (must be on <text>)`);
+  }
+}
+if (wxmlIssues.length === 0) {
+  pass(`WXML static checks passed on ${wxmlFiles.length} templates`);
+} else {
+  fail(`WXML issues: ${wxmlIssues.join('; ')}`);
+}
+
+// 8. Cloud function self-containment check (no require escaping function directory)
+const cfRoot = path.join(ROOT, 'cloudfunctions');
+const cfFiles = walkFiles(cfRoot).filter((f) => f.endsWith('.js'));
+const cfEscapeIssues = [];
+for (const f of cfFiles) {
+  const src = fs.readFileSync(f, 'utf8');
+  if (/require\(\s*['"]\.\.\/\.\./.test(src)) {
+    cfEscapeIssues.push(path.relative(ROOT, f));
+  }
+}
+if (cfEscapeIssues.length === 0) {
+  pass(`All ${cfFiles.length} cloud function JS files are self-contained`);
+} else {
+  fail(`Cloud function requires escape folder: ${cfEscapeIssues.join(', ')}`);
+}
+
+// 9. Syntax check all .js and .mjs files
 const jsFiles = allFiles.filter((f) => /\.(js|mjs)$/.test(f));
 for (const f of jsFiles) {
   try {

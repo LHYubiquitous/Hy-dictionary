@@ -5,6 +5,7 @@
  */
 
 const lang = require('./lang');
+const storage = require('./storage');
 const starterData = require('../data/starter_sample.json');
 
 const STARTER_INDEX = new Map();
@@ -113,13 +114,19 @@ function lookupOfflineStarter(query) {
   };
 }
 
+function getCloudEnvConfig() {
+  const settings = storage.getSettings();
+  const env = String(settings.cloudEnvId || '').trim();
+  return env ? { env } : undefined;
+}
+
 function callCloudFunction(name, data) {
   return new Promise((resolve, reject) => {
     if (typeof wx === 'undefined' || !wx.cloud || typeof wx.cloud.callFunction !== 'function') {
       reject(new Error('CloudBase unavailable in current runtime'));
       return;
     }
-    wx.cloud.callFunction({
+    const opts = {
       name,
       data,
       success(res) {
@@ -129,7 +136,35 @@ function callCloudFunction(name, data) {
         const msg = err && (err.errMsg || err.message) ? (err.errMsg || err.message) : String(err);
         reject(new Error(msg));
       },
-    });
+    };
+    const config = getCloudEnvConfig();
+    if (config) opts.config = config;
+    wx.cloud.callFunction(opts);
+  });
+}
+
+function uploadTempPhoto(filePath) {
+  return new Promise((resolve, reject) => {
+    if (typeof wx === 'undefined' || !wx.cloud || typeof wx.cloud.uploadFile !== 'function') {
+      reject(new Error('CloudBase uploadFile unavailable'));
+      return;
+    }
+    const rand = Math.random().toString(36).slice(2, 8);
+    const opts = {
+      cloudPath: `hy-photo-tmp/${Date.now()}-${rand}.jpg`,
+      filePath,
+      success(res) {
+        if (res && res.fileID) resolve(res.fileID);
+        else reject(new Error('CloudBase uploadFile returned empty fileID'));
+      },
+      fail(err) {
+        const msg = err && (err.errMsg || err.message) ? (err.errMsg || err.message) : String(err);
+        reject(new Error(msg));
+      },
+    };
+    const config = getCloudEnvConfig();
+    if (config) opts.config = config;
+    wx.cloud.uploadFile(opts);
   });
 }
 
@@ -191,13 +226,14 @@ async function translateText({ text, targetLang, foreignTargetLang, provider }) 
   });
 }
 
-async function translatePhoto({ fileID, imageBase64, mimeType, targetLang, foreignTargetLang }) {
+async function translatePhoto({ fileID, imageBase64, mimeType, targetLang, foreignTargetLang, cleanupTempFile }) {
   return callCloudFunction('photoTranslate', {
     fileID: fileID || '',
     imageBase64: imageBase64 || '',
     mimeType: mimeType || 'image/jpeg',
     targetLang: targetLang || 'auto',
     foreignTargetLang: foreignTargetLang || 'en',
+    cleanupTempFile: Boolean(cleanupTempFile),
   });
 }
 
@@ -226,6 +262,7 @@ module.exports = {
   lookupDictionary,
   requestAiSupplement,
   translateText,
+  uploadTempPhoto,
   translatePhoto,
   checkCloudHealth,
 };

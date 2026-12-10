@@ -97,7 +97,7 @@
 
     <!-- Bilingual sentence-by-sentence with tap-to-lookup -->
     <view wx:if="{{transViewMode === 'bilingual'}}" class="bi-list">
-      <view wx:for="{{translation.segments}}" wx:key="index" class="bi-item">
+      <view wx:for="{{translation.segments}}" wx:key="id" class="bi-item">
         <view class="bi-source">
           <text wx:if="{{item.prefix}}" class="bi-prefix">{{item.prefix}}</text>
           <text
@@ -109,7 +109,7 @@
             bindtap="onTapLookupWord"
           >{{tok.text}}</text>
         </view>
-        <view class="bi-trans">{{item.prefix}}{{item.translation}}</view>
+        <view class="bi-trans"><text user-select="{{true}}">{{item.prefix}}{{item.translation}}</text></view>
       </view>
     </view>
 
@@ -157,7 +157,7 @@
 
     <!-- Phonetics & tags -->
     <view wx:if="{{item.phonetics.length > 0}}" class="phonetic-row">
-      <view wx:for="{{item.phonetics}}" wx:for-item="ph" wx:key="index" class="phonetic-pill">
+      <view wx:for="{{item.phonetics}}" wx:for-item="ph" wx:key="ipa" class="phonetic-pill">
         <text wx:if="{{ph.region}}" class="ph-region">{{ph.region}}</text>
         <text class="ph-ipa">{{ph.ipa}}</text>
       </view>
@@ -169,7 +169,7 @@
 
     <!-- Structured Primary View -->
     <view wx:if="{{!item.showRaw}}">
-      <view wx:for="{{item.posGroups}}" wx:for-item="grp" wx:for-index="gIdx" wx:key="gIdx" class="pos-group">
+      <view wx:for="{{item.posGroups}}" wx:for-item="grp" wx:for-index="gIdx" wx:key="id" class="pos-group">
         <view class="pos-header">
           <text class="pos-pill">{{grp.pos}}</text>
           <text class="pos-count">{{grp.senses.length}} sense{{grp.senses.length > 1 ? 's' : ''}}</text>
@@ -178,16 +178,16 @@
           wx:for="{{grp.visibleSenses}}"
           wx:for-item="sense"
           wx:for-index="sIdx"
-          wx:key="sIdx"
+          wx:key="id"
           class="sense-item"
         >
           <text class="sense-num">{{sIdx + 1}}.</text>
           <view class="sense-body">
-            <view wx:if="{{sense.zh}}" class="sense-zh" user-select="{{true}}">{{sense.zh}}</view>
-            <view wx:if="{{sense.en}}" class="sense-en" user-select="{{true}}">{{sense.en}}</view>
+            <view wx:if="{{sense.zh}}" class="sense-zh"><text user-select="{{true}}">{{sense.zh}}</text></view>
+            <view wx:if="{{sense.en}}" class="sense-en"><text user-select="{{true}}">{{sense.en}}</text></view>
             <view wx:if="{{sense.exampleEn}}" class="sense-example">
-              <view class="ex-en">{{sense.exampleEn}}</view>
-              <view wx:if="{{sense.exampleZh}}" class="ex-zh">{{sense.exampleZh}}</view>
+              <view class="ex-en"><text user-select="{{true}}">{{sense.exampleEn}}</text></view>
+              <view wx:if="{{sense.exampleZh}}" class="ex-zh"><text user-select="{{true}}">{{sense.exampleZh}}</text></view>
             </view>
           </view>
         </view>
@@ -256,10 +256,10 @@
     <view wx:if="{{aiError}}" class="error-banner ai-err">{{aiError}}</view>
 
     <view wx:if="{{aiResult}}" class="ai-result">
-      <view wx:if="{{aiResult.summary}}" class="ai-summary" user-select="{{true}}">{{aiResult.summary}}</view>
-      <view wx:for="{{aiResult.sections}}" wx:key="key" class="ai-section">
+      <view wx:if="{{aiResult.summary}}" class="ai-summary"><text user-select="{{true}}">{{aiResult.summary}}</text></view>
+      <view wx:for="{{aiResult.sections}}" wx:key="uid" class="ai-section">
         <view class="ai-sec-title">{{item.title}}</view>
-        <view class="ai-sec-body" user-select="{{true}}">{{item.content}}</view>
+        <view class="ai-sec-body"><text user-select="{{true}}">{{item.content}}</text></view>
       </view>
       <view class="ai-result-actions">
         <button class="btn-ghost" bindtap="onCopyAiResult">Copy AI Notes</button>

@@ -38,10 +38,13 @@ const INITIAL_SENSES_SHOWN = 4;
 
 function decorateEntries(hits) {
   return (hits || []).map((hit, idx) => {
-    const posGroups = (hit.posGroups || []).map((grp) => {
-      const senses = Array.isArray(grp.senses) ? grp.senses : [];
+    const posGroups = (hit.posGroups || []).map((grp, gIdx) => {
+      const senses = (Array.isArray(grp.senses) ? grp.senses : []).map((s, sIdx) =>
+        Object.assign({ id: `s_${gIdx}_${sIdx}` }, s)
+      );
       const hasMore = senses.length > INITIAL_SENSES_SHOWN;
       return {
+        id: `g_${gIdx}_${grp.pos || 'def'}`,
         pos: grp.pos || 'def.',
         senses,
         visibleSenses: hasMore ? senses.slice(0, INITIAL_SENSES_SHOWN) : senses,
@@ -68,7 +71,8 @@ function decorateEntries(hits) {
 }
 
 function decorateTranslation(res) {
-  const segments = (res.segments || []).map((seg) => ({
+  const segments = (res.segments || []).map((seg, idx) => ({
+    id: `tseg_${idx}`,
     prefix: seg.prefix || '',
     source: seg.source || '',
     translation: seg.translation || '',
@@ -121,6 +125,7 @@ Page({
 
   _requestId: 0,
   _aiRequestId: 0,
+  _serverAiEnabled: true,
 
   onLoad() {
     this.syncSettings();
@@ -151,7 +156,7 @@ Page({
     this.setData({
       fontSize: settings.fontSize || 'md',
       targetLangIndex: idx,
-      showAiCard: Boolean(settings.aiEnabled),
+      showAiCard: Boolean(settings.aiEnabled) && this._serverAiEnabled,
     });
   },
 
@@ -305,8 +310,10 @@ Page({
 
       const entries = decorateEntries(dictRes.hits || []);
       const decoratedTrans = transRes ? decorateTranslation(transRes) : null;
-      const aiFeatureFromServer = typeof dictRes.aiFeatureEnabled === 'boolean' ? dictRes.aiFeatureEnabled : true;
-      const showAiCard = Boolean(settings.aiEnabled) && aiFeatureFromServer;
+      if (typeof dictRes.aiFeatureEnabled === 'boolean') {
+        this._serverAiEnabled = dictRes.aiFeatureEnabled;
+      }
+      const showAiCard = Boolean(settings.aiEnabled) && this._serverAiEnabled;
 
       const summary = decoratedTrans
         ? decoratedTrans.fullTranslation
@@ -458,9 +465,13 @@ Page({
         return;
       }
 
+      const decoratedAi = Object.assign({}, res, {
+        sections: (res.sections || []).map((s, idx) => Object.assign({ uid: `${s.key || 'sec'}_${idx}` }, s)),
+      });
+
       this.setData({
         aiLoading: false,
-        aiResult: res,
+        aiResult: decoratedAi,
       });
     } catch (err) {
       if (aiReqId !== this._aiRequestId) return;

@@ -15,8 +15,10 @@ const DISPLAY_MODE_OPTIONS = [
   { value: 'translation', label: 'Translation' },
 ];
 
-const MAX_EDGE_PX = 1440;
-const JPEG_QUALITY = 0.78;
+const MAX_EDGE_PX = 1280;
+const JPEG_QUALITY = 0.72;
+// CloudBase callFunction payload cap is ~1 MB; switch to cloud.uploadFile above 450 KB base64
+const INLINE_BASE64_LIMIT_BYTES = 450 * 1024;
 
 Page({
   data: {
@@ -42,6 +44,7 @@ Page({
     },
   },
 
+  _compressedTempPath: '',
   _compressedBase64: '',
   _compressedMime: 'image/jpeg',
   _reqId: 0,
@@ -93,6 +96,7 @@ Page({
 
   async processAndAutoTranslate(tempFilePath) {
     const reqId = (this._reqId += 1);
+    this._compressedTempPath = '';
     this._compressedBase64 = '';
 
     this.setData({
@@ -108,6 +112,7 @@ Page({
       const compressed = await this.compressImageToBase64(tempFilePath);
       if (reqId !== this._reqId) return;
 
+      this._compressedTempPath = compressed.tempFilePath || tempFilePath;
       this._compressedBase64 = compressed.base64;
       this._compressedMime = compressed.mimeType;
       const kb = Math.max(1, Math.round((compressed.base64.length * 3) / 4 / 1024));
@@ -158,15 +163,19 @@ Page({
                   ctx.drawImage(img, 0, 0, targetW, targetH);
                   wx.canvasToTempFilePath({
                     canvas,
-                    width: targetW,
-                    height: targetH,
                     destWidth: targetW,
                     destHeight: targetH,
                     fileType: 'jpg',
                     quality: JPEG_QUALITY,
                     success: (out) => {
                       this.readFileBase64(out.tempFilePath)
-                        .then((base64) => resolve({ base64, mimeType: 'image/jpeg', width: targetW, height: targetH }))
+                        .then((base64) => resolve({
+                          tempFilePath: out.tempFilePath,
+                          base64,
+                          mimeType: 'image/jpeg',
+                          width: targetW,
+                          height: targetH,
+                        }))
                         .catch(() => this.fallbackCompress(filePath, targetW, targetH).then(resolve).catch(reject));
                     },
                     fail: () => {
@@ -194,7 +203,7 @@ Page({
     return new Promise((resolve, reject) => {
       const doneRead = (path) => {
         this.readFileBase64(path)
-          .then((base64) => resolve({ base64, mimeType: 'image/jpeg', width, height }))
+          .then((base64) => resolve({ tempFilePath: path, base64, mimeType: 'image/jpeg', width, height }))
           .catch(reject);
       };
       if (typeof wx.compressImage === 'function') {
@@ -223,7 +232,7 @@ Page({
   },
 
   async runPhotoTranslate(existingReqId) {
-    if (!this._compressedBase64) return;
+    if (!this._compressedBase64 && !this._compressedTempPath) return;
     const reqId = existingReqId || (this._reqId += 1);
     const settings = storage.getSettings();
     const chosenLang = (TARGET_LANG_OPTIONS[this.data.targetLangIndex] || TARGET_LANG_OPTIONS[0]).value;
@@ -235,12 +244,29 @@ Page({
     });
 
     try {
-      const res = await cloud.translatePhoto({
-        imageBase64: this._compressedBase64,
-        mimeType: this._compressedMime,
-        targetLang: chosenLang,
-        foreignTargetLang: settings.foreignTargetLang,
-      });
+      let payload;
+      if (this._compressedBase64 && this._compressedBase64.length <= INLINE_BASE64_LIMIT_BYTES) {
+        payload = {
+          imageBase64: this._compressedBase64,
+          mimeType: this._compressedMime,
+          targetLang: chosenLang,
+          foreignTargetLang: settings.foreignTargetLang,
+        };
+      } else {
+        this.setData({ statusText: 'Uploading photo…' });
+        const fileID = await cloud.uploadTempPhoto(this._compressedTempPath || this.data.imagePath);
+        if (reqId !== this._reqId) return;
+        this.setData({ statusText: 'Translating photo…' });
+        payload = {
+          fileID,
+          mimeType: this._compressedMime,
+          targetLang: chosenLang,
+          foreignTargetLang: settings.foreignTargetLang,
+          cleanupTempFile: true,
+        };
+      }
+
+      const res = await cloud.translatePhoto(payload);
 
       if (reqId !== this._reqId) return;
 
@@ -253,7 +279,8 @@ Page({
         return;
       }
 
-      const segments = (res.segments || []).map((seg) => ({
+      const segments = (res.segments || []).map((seg, idx) => ({
+        id: `pseg_${idx}`,
         kind: seg.kind || 'paragraph',
         prefix: seg.prefix || '',
         source: seg.source || '',
@@ -291,7 +318,7 @@ Page({
     storage.saveSettings({ photoTargetLang: chosen.value });
     this.setData({ targetLangIndex: idx });
     // Auto-refresh immediately on target language switch when a photo is loaded
-    if (this._compressedBase64) {
+    if (this._compressedBase64 || this._compressedTempPath) {
       this.runPhotoTranslate();
     }
   },
@@ -305,6 +332,7 @@ Page({
 
   onClearPhoto() {
     this._reqId += 1;
+    this._compressedTempPath = '';
     this._compressedBase64 = '';
     this.setData({
       imagePath: '',
@@ -377,10 +405,11 @@ Page({
     const entry = res && Array.isArray(res.hits) && res.hits[0] ? res.hits[0] : null;
     const senses = [];
     if (entry && Array.isArray(entry.posGroups)) {
+      let sCount = 0;
       entry.posGroups.forEach((grp) => {
         (grp.senses || []).slice(0, 2).forEach((s) => {
           const text = [s.zh, s.en].filter(Boolean).join(' · ');
-          if (text) senses.push({ pos: grp.pos || '', text });
+          if (text) senses.push({ id: `qs_${sCount += 1}`, pos: grp.pos || '', text });
         });
       });
     }

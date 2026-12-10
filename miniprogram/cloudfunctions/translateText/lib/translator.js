@@ -5,6 +5,7 @@
  */
 
 const crypto = require('crypto');
+const { getDefaultFetch } = require('./httpFetch');
 
 const MAX_TEXT_CHARS = 8000;
 const ABBREVIATIONS = new Set([
@@ -391,7 +392,7 @@ function formatFullTranslation(translatedSegments) {
 
 async function handleTranslateText(event = {}, deps = {}) {
   const env = deps.env || process.env;
-  const fetchImpl = deps.fetchImpl || globalThis.fetch;
+  const fetchImpl = deps.fetchImpl || getDefaultFetch();
   const timeoutMs = Number(env.TRANSLATE_TIMEOUT_MS) || 20000;
 
   const rawText = String(event.text || '').trim();

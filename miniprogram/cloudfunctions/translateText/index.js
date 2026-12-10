@@ -1,5 +1,6 @@
 const cloud = require('wx-server-sdk');
 const { handleTranslateText } = require('./lib/translator');
+const { getDefaultFetch } = require('./lib/httpFetch');
 
 cloud.init({
   env: cloud.DYNAMIC_CURRENT_ENV,
@@ -7,5 +8,5 @@ cloud.init({
 
 exports.main = async (event) => handleTranslateText(event || {}, {
   env: process.env,
-  fetchImpl: globalThis.fetch,
+  fetchImpl: getDefaultFetch(),
 });

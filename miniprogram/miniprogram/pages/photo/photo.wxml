@@ -71,7 +71,7 @@
     </view>
 
     <view wx:else class="seg-list">
-      <view wx:for="{{result.segments}}" wx:key="index" class="seg-item seg-{{item.kind}}">
+      <view wx:for="{{result.segments}}" wx:key="id" class="seg-item seg-{{item.kind}}">
         <!-- Source text (tappable words for instant dictionary lookup) -->
         <view wx:if="{{displayMode !== 'translation'}}" class="bi-source">
           <text wx:if="{{item.prefix}}" class="bi-prefix">{{item.prefix}}</text>
@@ -86,8 +86,8 @@
         </view>
 
         <!-- Translation text -->
-        <view wx:if="{{displayMode !== 'source'}}" class="bi-trans" user-select="{{true}}">
-          {{item.prefix}}{{item.translation}}
+        <view wx:if="{{displayMode !== 'source'}}" class="bi-trans">
+          <text user-select="{{true}}">{{item.prefix}}{{item.translation}}</text>
         </view>
       </view>
     </view>
@@ -123,9 +123,9 @@
       <view wx:if="{{quickLookup.loading}}" class="sheet-loading">Looking up…</view>
 
       <view wx:elif="{{quickLookup.entry}}" class="sheet-body">
-        <view wx:for="{{quickLookup.senses}}" wx:key="index" class="sheet-sense">
+        <view wx:for="{{quickLookup.senses}}" wx:key="id" class="sheet-sense">
           <text wx:if="{{item.pos}}" class="sheet-pos">{{item.pos}}</text>
-          <text class="sheet-def">{{item.text}}</text>
+          <text class="sheet-def" user-select="{{true}}">{{item.text}}</text>
         </view>
         <view class="sheet-source">{{quickLookup.entry.source}} · {{quickLookup.entry.license}}</view>
       </view>
