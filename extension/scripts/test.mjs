@@ -10,20 +10,25 @@ import { buildAll, buildSafariManifest } from "./build.mjs";
 import { buildConverterArgs } from "./build_safari.mjs";
 
 import {
+  DEFAULT_IMMERSIVE_STYLE,
   DEFAULT_SETTINGS,
   checkBridgeHealth,
+  detectScriptLang,
   fetchStandaloneAiModels,
   hybridAskAi,
   hybridLookup,
   hybridTranslate,
   hybridTranslateBatch,
   hybridTranslatePhoto,
+  normalizeImmersiveStyle,
   normalizeSettings,
   openInDesktop,
   parseAiMarkdownSections,
   resolveStandaloneServiceOrder,
+  resolveTranslationDirection,
   sanitizeBridgeUrl,
   testBridgeConnection,
+  translateStandalone,
 } from "../src/api.js";
 import {
   createBackgroundController,
@@ -1035,4 +1040,156 @@ test("Side Panel hybridTranslatePhoto: D-03 guard, desktop /v1/vision, and Stand
   assert.equal(vlmRes.status, "ok");
   assert.equal(vlmRes.mode, "standalone");
   assert.equal(vlmRes.segments[0].translation, "出口");
+});
+
+test("EX-01..03: all_frames manifest, multi-frame broadcast, live bilingual styles, and RU <-> ZH translation", async () => {
+  const mf = JSON.parse(fs.readFileSync(path.join(EXT_ROOT, "manifest.json"), "utf8"));
+  assert.equal(mf.content_scripts[0].all_frames, true);
+  assert.equal(mf.content_scripts[0].match_about_blank, true);
+  const safariMf = buildSafariManifest(mf);
+  assert.equal(safariMf.content_scripts[0].all_frames, true);
+
+  // 1. Multi-frame broadcast & immersiveStyle / RU target prefs via background controller
+  let stored = { ...DEFAULT_SETTINGS };
+  const broadcasts = [];
+  const ctrl = createBackgroundController({
+    loadSettings: async () => stored,
+    saveSettings: async (next) => { stored = next; },
+    onBroadcastTab: async (tabId, payload, opts) => {
+      broadcasts.push({ tabId, payload, opts });
+    },
+  });
+
+  const syncResp = await ctrl.handleMessage(
+    { type: "HY_SYNC_TAB_TRANSLATION", active: true },
+    { tab: { id: 42 }, url: "https://edstem.org/au/dashboard" }
+  );
+  assert.equal(syncResp.ok, true);
+  assert.equal(broadcasts.length, 1);
+  assert.equal(broadcasts[0].tabId, 42);
+  assert.deepEqual(broadcasts[0].payload, { type: "HY_SET_PAGE_TRANSLATE", active: true });
+
+  const toggleFromIframe = await ctrl.handleMessage(
+    { type: "HY_TOGGLE_TAB_TRANSLATION" },
+    { tab: { id: 42 }, url: "https://edstem.org/au/embed" }
+  );
+  assert.equal(toggleFromIframe.ok, true);
+  assert.equal(broadcasts[1].opts?.topFrameOnly, true);
+
+  const styleResp = await ctrl.handleMessage(
+    {
+      type: "HY_UPDATE_UI_PREFS",
+      patch: {
+        immersiveTargetLang: "ru",
+        immersiveStyle: { preset: "blur-hover", fontFamily: "serif", fontSize: 110, color: "blue", opacity: 88 },
+      },
+    },
+    { url: "https://edstem.org/au/dashboard" }
+  );
+  assert.equal(styleResp.ok, true);
+  assert.equal(styleResp.config.immersiveTargetLang, "ru");
+  assert.deepEqual(styleResp.config.immersiveStyle, {
+    preset: "blur-hover",
+    fontFamily: "serif",
+    fontSize: 110,
+    color: "blue",
+    customColor: DEFAULT_IMMERSIVE_STYLE.customColor,
+    opacity: 88,
+  });
+
+  // 2. Shared applyImmersiveBlockStyle tokens across presets
+  const shared = loadSharedModule();
+  const fakeAttrs = new Map();
+  const fakeNode = {
+    style: {},
+    setAttribute(k, v) { fakeAttrs.set(k, String(v)); },
+    getAttribute(k) { return fakeAttrs.get(k) ?? null; },
+    removeAttribute(k) { fakeAttrs.delete(k); },
+  };
+  shared.applyImmersiveBlockStyle(
+    fakeNode,
+    { preset: "blur-hover", fontFamily: "serif", fontSize: 115, color: "custom", customColor: "#123456", opacity: 85 },
+    { displayMode: "bilingual", theme: "light" }
+  );
+  assert.equal(fakeNode.style.fontSize, "1.15em");
+  assert.equal(fakeNode.style.color, "#123456");
+  assert.equal(fakeNode.style.filter, "blur(4.5px)");
+  assert.equal(fakeAttrs.get("data-hy-blur-hover"), "1");
+  assert.ok(fakeNode.style.fontFamily.includes("Georgia"));
+
+  shared.applyImmersiveBlockStyle(
+    fakeNode,
+    { preset: "card", fontFamily: "mono", fontSize: 90, color: "green", opacity: 95 },
+    { displayMode: "bilingual", theme: "dark" }
+  );
+  assert.equal(fakeNode.style.filter, "none");
+  assert.equal(fakeNode.style.borderRadius, "6px");
+  assert.equal(fakeNode.style.color, "#86efac");
+  assert.equal(fakeAttrs.has("data-hy-blur-hover"), false);
+
+  shared.applyImmersiveBlockStyle(
+    fakeNode,
+    normalizeImmersiveStyle({ preset: "plain", fontSize: 200, customColor: "not-a-hex" }),
+    { displayMode: "bilingual", theme: "light" }
+  );
+  assert.equal(fakeNode.style.fontSize, "1.30em");
+  assert.equal(fakeNode.style.borderLeft, "none");
+
+  // 3. Russian <-> Chinese script detection, paragraph filter & standalone providers
+  assert.equal(detectScriptLang("Привет, как дела сегодня?"), "ru");
+  assert.equal(detectScriptLang("你好，今天天气很好。"), "zh");
+  assert.equal(detectScriptLang("Regular expressions over binary strings."), "en");
+
+  assert.deepEqual(resolveTranslationDirection("Привет, мир!", "auto"), { source: "ru", target: "zh" });
+  assert.deepEqual(resolveTranslationDirection("今天天气很好", "ru"), { source: "zh", target: "ru" });
+  assert.deepEqual(resolveTranslationDirection("Привет, мир!", "en"), { source: "ru", target: "en" });
+
+  assert.equal(shared.isTranslatableParagraph("Регулярное выражение для языка L.", "auto"), true);
+  assert.equal(shared.isTranslatableParagraph("Регулярное выражение для языка L.", "zh"), true);
+  assert.equal(shared.isTranslatableParagraph("Регулярное выражение для языка L.", "ru"), false);
+  assert.equal(shared.isTranslatableParagraph("今天天气很好，适合散步。", "ru"), true);
+
+  // MyMemory RU -> ZH and ZH -> RU
+  const mmUrls = [];
+  const mmRuZh = await translateStandalone("Привет, мир!", DEFAULT_SETTINGS, {
+    targetLang: "auto",
+    fetchImpl: async (url) => {
+      mmUrls.push(url);
+      return jsonResponse({ responseData: { translatedText: "你好，世界！" } });
+    },
+  });
+  assert.equal(mmRuZh.status, "translated");
+  assert.equal(mmRuZh.translation, "你好，世界！");
+  assert.ok(mmUrls[0].includes("langpair=ru%7Czh-CN"));
+
+  const mmZhRu = await translateStandalone("你好，世界！", DEFAULT_SETTINGS, {
+    targetLang: "ru",
+    fetchImpl: async (url) => {
+      mmUrls.push(url);
+      return jsonResponse({ responseData: { translatedText: "Привет, мир!" } });
+    },
+  });
+  assert.equal(mmZhRu.status, "translated");
+  assert.ok(mmUrls[1].includes("langpair=zh-CN%7Cru"));
+
+  // DeepL ZH -> RU
+  const dlRes = await translateStandalone(
+    "你好，世界！",
+    {
+      ...DEFAULT_SETTINGS,
+      standaloneDefaultService: "provider:deepl",
+      standaloneProviders: [
+        { id: "deepl", type: "deepl", name: "DeepL", enabled: true, apiKey: "k:fx" },
+      ],
+    },
+    {
+      targetLang: "ru",
+      fetchImpl: async (_url, init) => {
+        assert.ok(String(init.body).includes("target_lang=RU"));
+        return jsonResponse({ translations: [{ text: "Привет, мир!" }] });
+      },
+    }
+  );
+  assert.equal(dlRes.status, "translated");
+  assert.equal(dlRes.translation, "Привет, мир!");
 });

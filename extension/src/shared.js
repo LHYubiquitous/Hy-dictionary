@@ -67,21 +67,159 @@
     return text;
   }
 
-  function isPrimarilyChineseText(text) {
-    let cjk = 0;
-    let alpha = 0;
-    for (const ch of String(text || "")) {
-      const code = ch.codePointAt(0);
-      if (code >= 0x4e00 && code <= 0x9fff) cjk += 1;
-      else if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) alpha += 1;
-    }
-    return cjk > 0 && cjk * 2 >= alpha;
+  const DEFAULT_IMMERSIVE_STYLE = Object.freeze({
+    preset: "left-bar",
+    fontFamily: "inherit",
+    fontSize: 95,
+    color: "auto",
+    customColor: "#7e1322",
+    opacity: 92,
+  });
+
+  const IMMERSIVE_FONT_STACKS = Object.freeze({
+    inherit: "inherit",
+    sans: '-apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif',
+    serif: '"Songti SC", "Noto Serif SC", Georgia, "Times New Roman", serif',
+    mono: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+  });
+
+  const IMMERSIVE_COLOR_PALETTE = Object.freeze({
+    auto: { light: "inherit", dark: "inherit", accent: "#7e1322" },
+    crimson: { light: "#9f1239", dark: "#fda4af", accent: "#9f1239" },
+    blue: { light: "#1d4ed8", dark: "#93c5fd", accent: "#2563eb" },
+    green: { light: "#15803d", dark: "#86efac", accent: "#16a34a" },
+    amber: { light: "#b45309", dark: "#fcd34d", accent: "#d97706" },
+    muted: { light: "#64748b", dark: "#94a3b8", accent: "#64748b" },
+  });
+
+  function normalizeImmersiveStyle(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const preset = ["left-bar", "plain", "card", "underline", "blur-hover"].includes(src.preset)
+      ? src.preset
+      : DEFAULT_IMMERSIVE_STYLE.preset;
+    const fontFamily = ["inherit", "sans", "serif", "mono"].includes(src.fontFamily)
+      ? src.fontFamily
+      : DEFAULT_IMMERSIVE_STYLE.fontFamily;
+    const rawSize = Number(src.fontSize);
+    const fontSize = Number.isFinite(rawSize)
+      ? Math.max(80, Math.min(130, Math.round(rawSize)))
+      : DEFAULT_IMMERSIVE_STYLE.fontSize;
+    const color = ["auto", "crimson", "blue", "green", "amber", "muted", "custom"].includes(src.color)
+      ? src.color
+      : DEFAULT_IMMERSIVE_STYLE.color;
+    const customRaw = String(src.customColor || "").trim();
+    const customColor = /^#[0-9a-fA-F]{6}$/.test(customRaw)
+      ? customRaw.toLowerCase()
+      : DEFAULT_IMMERSIVE_STYLE.customColor;
+    const rawOpacity = Number(src.opacity);
+    const opacity = Number.isFinite(rawOpacity)
+      ? Math.max(60, Math.min(100, Math.round(rawOpacity)))
+      : DEFAULT_IMMERSIVE_STYLE.opacity;
+    return { preset, fontFamily, fontSize, color, customColor, opacity };
+  }
+
+  function hexToRgba(hex, alpha) {
+    const clean = String(hex || "").replace(/^#/, "");
+    if (!/^[0-9a-fA-F]{6}$/.test(clean)) return `rgba(126, 19, 34, ${alpha})`;
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
   }
 
   /**
-   * Filters prose paragraphs suitable for immersive EN<->ZH page translation.
+   * Applies inline CSS tokens for an injected bilingual/translated block.
+   * Works identically on strict-CSP pages and the Options live preview without innerHTML.
+   */
+  function applyImmersiveBlockStyle(elNode, rawStyle, { displayMode = "bilingual", theme = "light" } = {}) {
+    if (!elNode?.style) return;
+    const st = normalizeImmersiveStyle(rawStyle);
+    const isDark = theme === "dark";
+    const pal = IMMERSIVE_COLOR_PALETTE[st.color] || IMMERSIVE_COLOR_PALETTE.auto;
+    const textColor = st.color === "custom" ? st.customColor : isDark ? pal.dark : pal.light;
+    const accentColor = st.color === "custom" ? st.customColor : pal.accent;
+
+    elNode.style.display = "block";
+    elNode.style.fontFamily = IMMERSIVE_FONT_STACKS[st.fontFamily] || "inherit";
+    elNode.style.fontWeight = "400";
+    elNode.style.fontStyle = "normal";
+    elNode.style.lineHeight = "1.55";
+    elNode.style.whiteSpace = "pre-wrap";
+    elNode.style.color = textColor;
+    elNode.style.transition = "filter 0.16s ease, opacity 0.16s ease";
+
+    // Reset preset-specific properties first
+    elNode.style.marginTop = "4px";
+    elNode.style.padding = "0";
+    elNode.style.paddingLeft = "0";
+    elNode.style.paddingBottom = "0";
+    elNode.style.border = "none";
+    elNode.style.borderLeft = "none";
+    elNode.style.borderBottom = "none";
+    elNode.style.borderRadius = "0";
+    elNode.style.background = "transparent";
+    elNode.style.filter = "none";
+    elNode.style.cursor = "auto";
+    elNode.removeAttribute("data-hy-blur-hover");
+
+    if (displayMode === "translated") {
+      elNode.style.marginTop = "0";
+      elNode.style.fontSize = `${(st.fontSize / 100).toFixed(2)}em`;
+      elNode.style.opacity = "1";
+      return;
+    }
+
+    elNode.style.fontSize = `${(st.fontSize / 100).toFixed(2)}em`;
+    elNode.style.opacity = String((st.opacity / 100).toFixed(2));
+
+    if (st.preset === "left-bar") {
+      elNode.style.paddingLeft = "8px";
+      elNode.style.borderLeft = `2.5px solid ${accentColor}`;
+    } else if (st.preset === "card") {
+      elNode.style.marginTop = "5px";
+      elNode.style.padding = "5px 9px";
+      elNode.style.borderRadius = "6px";
+      elNode.style.background = hexToRgba(accentColor, isDark ? 0.16 : 0.08);
+      elNode.style.border = `1px solid ${hexToRgba(accentColor, isDark ? 0.34 : 0.22)}`;
+    } else if (st.preset === "underline") {
+      elNode.style.paddingBottom = "2px";
+      elNode.style.borderBottom = `1.5px dashed ${hexToRgba(accentColor, isDark ? 0.72 : 0.65)}`;
+    } else if (st.preset === "blur-hover") {
+      elNode.style.paddingLeft = "8px";
+      elNode.style.borderLeft = `2px solid ${hexToRgba(accentColor, 0.55)}`;
+      elNode.style.cursor = "pointer";
+      elNode.setAttribute("data-hy-blur-hover", "1");
+      if (elNode.getAttribute("data-hy-blur-revealed") !== "1") {
+        elNode.style.filter = "blur(4.5px)";
+      }
+    }
+    // "plain" keeps clean borderless text with marginTop: 4px
+  }
+
+  function detectScriptLang(text) {
+    let cjk = 0;
+    let cyrillic = 0;
+    let latin = 0;
+    for (const ch of String(text || "")) {
+      const code = ch.codePointAt(0);
+      if (code >= 0x4e00 && code <= 0x9fff) cjk += 1;
+      else if (code >= 0x0400 && code <= 0x04ff) cyrillic += 1;
+      else if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) latin += 1;
+    }
+    if (cjk > 0 && cjk * 2 >= latin + cyrillic) return "zh";
+    if (cyrillic > 0 && cyrillic >= latin) return "ru";
+    if (latin > 0) return "en";
+    return "other";
+  }
+
+  function isPrimarilyChineseText(text) {
+    return detectScriptLang(text) === "zh";
+  }
+
+  /**
+   * Filters prose paragraphs suitable for immersive EN/RU/ZH page translation.
    * Rejects pure numbers, URLs, file paths, and pure code/symbol lines while supporting
-   * modern SPA text blocks across both English and Chinese sites.
+   * modern SPA text blocks across English, Russian (Cyrillic), and Chinese sites.
    */
   function isTranslatableParagraph(raw, targetLang = "auto") {
     const text = String(raw || "").replace(/\s+/g, " ").trim();
@@ -90,24 +228,30 @@
     if (/^(https?:\/\/\S+|\S+@\S+\.\S+|\/[\w./-]+)$/i.test(text)) return false;
 
     let cjk = 0;
+    let cyrillic = 0;
     let latin = 0;
     let codeSymbols = 0;
     for (const ch of text) {
       const code = ch.codePointAt(0);
       if (code >= 0x4e00 && code <= 0x9fff) cjk += 1;
+      else if (code >= 0x0400 && code <= 0x04ff) cyrillic += 1;
       else if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) latin += 1;
       else if ("{}[]();=<>`\\|".includes(ch)) codeSymbols += 1;
     }
-    if (cjk === 0 && latin < 3) return false;
+    const alphaLetters = latin + cyrillic;
+    if (cjk === 0 && alphaLetters < 3) return false;
     // Skip short single-token UI badges/acronyms like "OK", "ID", "v1"
-    if (cjk === 0 && latin < 4 && !/\s/.test(text)) return false;
-    // Skip obvious code snippets (high brace/operator density with no CJK)
-    if (cjk === 0 && codeSymbols >= 4 && codeSymbols / text.length > 0.12) return false;
+    if (cjk === 0 && alphaLetters < 4 && !/\s/.test(text)) return false;
+    // Skip obvious code snippets (high brace/operator density with no CJK/Cyrillic)
+    if (cjk === 0 && cyrillic === 0 && codeSymbols >= 4 && codeSymbols / text.length > 0.12) return false;
 
-    if (targetLang === "zh" && cjk > 0 && latin < 12 && isPrimarilyChineseText(text)) {
+    if (targetLang === "zh" && cjk > 0 && alphaLetters < 12 && isPrimarilyChineseText(text)) {
       return false;
     }
-    if (targetLang === "en" && cjk === 0) {
+    if (targetLang === "en" && cjk === 0 && cyrillic === 0) {
+      return false;
+    }
+    if (targetLang === "ru" && cyrillic > 0 && cjk === 0 && latin < 12) {
       return false;
     }
     return true;
@@ -583,9 +727,13 @@
 
   root.__HY_SHARED__ = Object.freeze({
     AI_TASKS,
+    DEFAULT_IMMERSIVE_STYLE,
+    normalizeImmersiveStyle,
+    applyImmersiveBlockStyle,
     getExt,
     sendMessage,
     normalizeSelectionText,
+    detectScriptLang,
     isPrimarilyChineseText,
     isTranslatableParagraph,
     isMacPlatform,

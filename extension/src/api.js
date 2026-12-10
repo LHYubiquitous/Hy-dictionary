@@ -28,6 +28,15 @@ export const DEFAULT_SHORTCUTS = Object.freeze({
   translateSelection: Object.freeze({ altKey: true, ctrlKey: false, shiftKey: false, metaKey: false, code: "KeyS" }),
 });
 
+export const DEFAULT_IMMERSIVE_STYLE = Object.freeze({
+  preset: "left-bar", // "left-bar" | "plain" | "card" | "underline" | "blur-hover"
+  fontFamily: "inherit", // "inherit" | "sans" | "serif" | "mono"
+  fontSize: 95, // 80..130 (%)
+  color: "auto", // "auto" | "crimson" | "blue" | "green" | "amber" | "muted" | "custom"
+  customColor: "#7e1322",
+  opacity: 92, // 60..100 (%)
+});
+
 export const DEFAULT_SETTINGS = Object.freeze({
   bridgeEnabled: true,
   bridgeUrl: DEFAULT_BRIDGE_URL,
@@ -56,10 +65,37 @@ export const DEFAULT_SETTINGS = Object.freeze({
   immersiveFabAutoShrink: false,
   immersiveFabEnabled: true,
   immersiveDisplayMode: "bilingual", // "bilingual" | "translated"
-  immersiveTargetLang: "auto", // "auto" | "zh" | "en"
+  immersiveTargetLang: "auto", // "auto" | "zh" | "en" | "ru"
+  immersiveStyle: DEFAULT_IMMERSIVE_STYLE,
   selectionTranslateDisplay: "inline", // "inline" | "popover"
   popoverMaxHits: 1, // 1 = first dict only (no collapsed cards); 0 = all dicts
 });
+
+export function normalizeImmersiveStyle(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const preset = ["left-bar", "plain", "card", "underline", "blur-hover"].includes(src.preset)
+    ? src.preset
+    : DEFAULT_IMMERSIVE_STYLE.preset;
+  const fontFamily = ["inherit", "sans", "serif", "mono"].includes(src.fontFamily)
+    ? src.fontFamily
+    : DEFAULT_IMMERSIVE_STYLE.fontFamily;
+  const rawSize = Number(src.fontSize);
+  const fontSize = Number.isFinite(rawSize)
+    ? Math.max(80, Math.min(130, Math.round(rawSize)))
+    : DEFAULT_IMMERSIVE_STYLE.fontSize;
+  const color = ["auto", "crimson", "blue", "green", "amber", "muted", "custom"].includes(src.color)
+    ? src.color
+    : DEFAULT_IMMERSIVE_STYLE.color;
+  const customRaw = String(src.customColor || "").trim();
+  const customColor = /^#[0-9a-fA-F]{6}$/.test(customRaw)
+    ? customRaw.toLowerCase()
+    : DEFAULT_IMMERSIVE_STYLE.customColor;
+  const rawOpacity = Number(src.opacity);
+  const opacity = Number.isFinite(rawOpacity)
+    ? Math.max(60, Math.min(100, Math.round(rawOpacity)))
+    : DEFAULT_IMMERSIVE_STYLE.opacity;
+  return { preset, fontFamily, fontSize, color, customColor, opacity };
+}
 
 function normalizeShortcut(raw, fallback) {
   if (!raw || typeof raw !== "object" || !raw.code) {
@@ -235,9 +271,10 @@ export function normalizeSettings(raw = {}) {
     immersiveDisplayMode: ["bilingual", "translated"].includes(src.immersiveDisplayMode)
       ? src.immersiveDisplayMode
       : "bilingual",
-    immersiveTargetLang: ["auto", "zh", "en"].includes(src.immersiveTargetLang)
+    immersiveTargetLang: ["auto", "zh", "en", "ru"].includes(src.immersiveTargetLang)
       ? src.immersiveTargetLang
       : "auto",
+    immersiveStyle: normalizeImmersiveStyle(src.immersiveStyle),
     selectionTranslateDisplay: ["inline", "popover"].includes(src.selectionTranslateDisplay)
       ? src.selectionTranslateDisplay
       : "inline",
@@ -278,15 +315,60 @@ export function isLocalEndpointUrl(rawUrl) {
   }
 }
 
-export function isPrimarilyChinese(text) {
+export function detectScriptLang(text) {
   let cjk = 0;
-  let alpha = 0;
+  let cyrillic = 0;
+  let latin = 0;
   for (const ch of String(text || "")) {
     const code = ch.codePointAt(0);
     if (code >= 0x4e00 && code <= 0x9fff) cjk += 1;
-    else if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) alpha += 1;
+    else if (code >= 0x0400 && code <= 0x04ff) cyrillic += 1;
+    else if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) latin += 1;
   }
-  return cjk > 0 && cjk * 2 >= alpha;
+  if (cjk > 0 && cjk * 2 >= latin + cyrillic) return "zh";
+  if (cyrillic > 0 && cyrillic >= latin) return "ru";
+  if (latin > 0) return "en";
+  return "en";
+}
+
+export function isPrimarilyChinese(text) {
+  return detectScriptLang(text) === "zh";
+}
+
+export function resolveTranslationDirection(text, targetLang = "auto") {
+  const detected = detectScriptLang(text);
+  const tgt = ["zh", "en", "ru"].includes(targetLang) ? targetLang : "auto";
+  if (tgt === "zh") {
+    return { source: detected === "zh" ? "en" : detected, target: "zh" };
+  }
+  if (tgt === "en") {
+    return { source: detected === "en" ? "zh" : detected, target: "en" };
+  }
+  if (tgt === "ru") {
+    return { source: detected === "ru" ? "zh" : detected, target: "ru" };
+  }
+  // auto: RU -> ZH, EN -> ZH, ZH -> EN
+  if (detected === "zh") return { source: "zh", target: "en" };
+  if (detected === "ru") return { source: "ru", target: "zh" };
+  return { source: "en", target: "zh" };
+}
+
+function langDisplayName(code) {
+  if (code === "zh") return "Simplified Chinese (简体中文)";
+  if (code === "ru") return "Russian (Русский)";
+  return "English";
+}
+
+function toMyMemoryCode(code) {
+  if (code === "zh") return "zh-CN";
+  if (code === "ru") return "ru";
+  return "en";
+}
+
+function toDeepLCode(code) {
+  if (code === "zh") return "ZH";
+  if (code === "ru") return "RU";
+  return "EN";
 }
 
 export function isSentenceQuery(text) {
@@ -488,8 +570,8 @@ export async function testBridgeConnection(rawSettings, opts = {}) {
   };
 }
 
-async function callMyMemory(trimmed, zhToEn, fetchImpl, timeoutMs) {
-  const langpair = zhToEn ? "zh-CN|en" : "en|zh-CN";
+async function callMyMemory(trimmed, dir, fetchImpl, timeoutMs) {
+  const langpair = `${toMyMemoryCode(dir.source)}|${toMyMemoryCode(dir.target)}`;
   const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
     trimmed
   )}&langpair=${encodeURIComponent(langpair)}`;
@@ -533,7 +615,7 @@ async function callMyMemory(trimmed, zhToEn, fetchImpl, timeoutMs) {
   }
 }
 
-async function callDeepL(trimmed, zhToEn, apiKey, fetchImpl, timeoutMs) {
+async function callDeepL(trimmed, dir, apiKey, fetchImpl, timeoutMs) {
   if (!apiKey) {
     return {
       source: trimmed,
@@ -552,7 +634,7 @@ async function callDeepL(trimmed, zhToEn, apiKey, fetchImpl, timeoutMs) {
   try {
     const body = new URLSearchParams({
       text: trimmed,
-      target_lang: zhToEn ? "EN" : "ZH",
+      target_lang: toDeepLCode(dir.target),
     }).toString();
     const resp = await fetchWithTimeout(
       fetchImpl,
@@ -605,7 +687,7 @@ async function callDeepL(trimmed, zhToEn, apiKey, fetchImpl, timeoutMs) {
   }
 }
 
-async function callCustomHttp(trimmed, zhToEn, endpoint, fetchImpl, timeoutMs) {
+async function callCustomHttp(trimmed, dir, endpoint, fetchImpl, timeoutMs) {
   const url = String(endpoint || "").trim();
   if (!url.startsWith("http://") && !url.startsWith("https://")) {
     return {
@@ -629,8 +711,8 @@ async function callCustomHttp(trimmed, zhToEn, endpoint, fetchImpl, timeoutMs) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           q: trimmed,
-          source: zhToEn ? "zh" : "en",
-          target: zhToEn ? "en" : "zh",
+          source: dir.source,
+          target: dir.target,
           format: "text",
         }),
       },
@@ -674,7 +756,7 @@ async function callCustomHttp(trimmed, zhToEn, endpoint, fetchImpl, timeoutMs) {
   }
 }
 
-async function callAiModelTranslate(trimmed, zhToEn, aiModel, fetchImpl, timeoutMs) {
+async function callAiModelTranslate(trimmed, dir, aiModel, fetchImpl, timeoutMs) {
   if (!aiModel?.baseUrl || !aiModel?.model) {
     return {
       source: trimmed,
@@ -702,8 +784,8 @@ async function callAiModelTranslate(trimmed, zhToEn, aiModel, fetchImpl, timeout
   }
   const headers = { "Content-Type": "application/json" };
   if (aiModel.apiKey) headers.Authorization = `Bearer ${aiModel.apiKey}`;
-  const sourceLabel = zhToEn ? "Chinese" : "English";
-  const targetLabel = zhToEn ? "English" : "Simplified Chinese";
+  const sourceLabel = langDisplayName(dir.source);
+  const targetLabel = langDisplayName(dir.target);
   try {
     const resp = await fetchWithTimeout(
       fetchImpl,
@@ -817,13 +899,7 @@ export async function translateStandalone(query, rawSettings, opts = {}) {
     };
   }
 
-  const targetOverride = opts.targetLang;
-  const zhToEn =
-    targetOverride === "en"
-      ? true
-      : targetOverride === "zh"
-        ? false
-        : isPrimarilyChinese(trimmed);
+  const dir = resolveTranslationDirection(trimmed, opts.targetLang || "auto");
 
   const candidates = resolveStandaloneServiceOrder(settings);
   if (candidates.length === 0) {
@@ -865,13 +941,13 @@ export async function translateStandalone(query, rawSettings, opts = {}) {
   for (const svc of filtered) {
     let res;
     if (svc.kind === "ai") {
-      res = await callAiModelTranslate(trimmed, zhToEn, svc.item, fetchImpl, opts.timeoutMs);
+      res = await callAiModelTranslate(trimmed, dir, svc.item, fetchImpl, opts.timeoutMs);
     } else if (svc.item.type === "deepl") {
-      res = await callDeepL(trimmed, zhToEn, svc.item.apiKey, fetchImpl, opts.timeoutMs);
+      res = await callDeepL(trimmed, dir, svc.item.apiKey, fetchImpl, opts.timeoutMs);
     } else if (svc.item.type === "custom-http") {
-      res = await callCustomHttp(trimmed, zhToEn, svc.item.endpoint, fetchImpl, opts.timeoutMs);
+      res = await callCustomHttp(trimmed, dir, svc.item.endpoint, fetchImpl, opts.timeoutMs);
     } else {
-      res = await callMyMemory(trimmed, zhToEn, fetchImpl, opts.timeoutMs);
+      res = await callMyMemory(trimmed, dir, fetchImpl, opts.timeoutMs);
     }
     if (res.status === "translated") return res;
     lastResult = res;
@@ -1575,7 +1651,7 @@ export async function hybridTranslatePhoto(params, rawSettings, opts = {}) {
     };
   }
 
-  const targetLang = ["auto", "zh", "en"].includes(params.targetLang)
+  const targetLang = ["auto", "zh", "en", "ru"].includes(params.targetLang)
     ? params.targetLang
     : "auto";
   const engine = params.engine && params.engine !== "auto" ? String(params.engine) : null;
@@ -1660,7 +1736,9 @@ export async function hybridTranslatePhoto(params, rawSettings, opts = {}) {
       ? "Simplified Chinese (简体中文)"
       : targetLang === "en"
         ? "English"
-        : "auto (translate English to Simplified Chinese, or Chinese to English)";
+        : targetLang === "ru"
+          ? "Russian (Русский)"
+          : "auto (translate English or Russian to Simplified Chinese, or Chinese to English)";
 
   const headers = { "Content-Type": "application/json" };
   if (aiModel.apiKey) headers.Authorization = `Bearer ${aiModel.apiKey}`;
@@ -1679,7 +1757,7 @@ export async function hybridTranslatePhoto(params, rawSettings, opts = {}) {
             {
               role: "system",
               content:
-                'You are a precise OCR and bilingual (EN <-> ZH) photo translator. Extract all visible text blocks in natural reading order and translate each block into the target language. Output ONLY valid JSON with schema: {"detected_lang":"en|zh","segments":[{"source":"...","translation":"...","kind":"heading|paragraph|list|caption|code"}]}',
+                'You are a precise OCR and multilingual (EN / RU / ZH) photo translator. Extract all visible text blocks in natural reading order and translate each block into the target language. Output ONLY valid JSON with schema: {"detected_lang":"en|ru|zh","segments":[{"source":"...","translation":"...","kind":"heading|paragraph|list|caption|code"}]}',
             },
             {
               role: "user",

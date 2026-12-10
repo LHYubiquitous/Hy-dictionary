@@ -203,10 +203,75 @@
       <div class="form-row">
         <div class="form-label-title">Target language 目标语言</div>
         <select id="immersive-target" class="form-control input-wide" aria-label="Immersive target language">
-          <option value="auto">Auto 自动 (EN ↔ ZH)</option>
-          <option value="zh">Chinese 中文</option>
+          <option value="auto">Auto 自动 (EN/RU → ZH, ZH → EN)</option>
+          <option value="zh">Chinese 简体中文</option>
           <option value="en">English 英文</option>
+          <option value="ru">Russian Русский (俄语)</option>
         </select>
+      </div>
+
+      <div class="sub-section-head">
+        <span class="form-label-title">Translation Appearance 译文显示样式（即时生效）</span>
+      </div>
+
+      <div class="form-row">
+        <div class="form-label-title">Style preset 显示形式</div>
+        <select id="immersive-style-preset" class="form-control input-wide" aria-label="Translation style preset">
+          <option value="left-bar">Left Accent Bar 左侧色条（默认）</option>
+          <option value="plain">Plain Text 简洁纯文本</option>
+          <option value="card">Soft Card 柔和底色卡片</option>
+          <option value="underline">Dashed Underline 虚线下划线</option>
+          <option value="blur-hover">Blur on Hover 模糊遮罩（悬停显译）</option>
+        </select>
+      </div>
+
+      <div class="form-row">
+        <div class="form-label-title">Font family 译文字体</div>
+        <select id="immersive-style-font" class="form-control input-wide" aria-label="Translation font family">
+          <option value="inherit">Follow Page 跟随网页</option>
+          <option value="sans">Sans-serif 无衬线（苹方 / 微软雅黑）</option>
+          <option value="serif">Serif 衬线体（宋体 / 学术阅读）</option>
+          <option value="mono">Monospace 等宽字体</option>
+        </select>
+      </div>
+
+      <div class="form-row">
+        <div class="form-label">
+          <div class="form-label-title">Font size 译文字号 <span id="immersive-style-size-val" class="style-val-pill">95%</span></div>
+        </div>
+        <div class="style-range-wrap">
+          <input id="immersive-style-size" type="range" min="80" max="130" step="5" value="95" aria-label="Translation font size">
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="form-label">
+          <div class="form-label-title">Opacity 透明度 <span id="immersive-style-opacity-val" class="style-val-pill">92%</span></div>
+        </div>
+        <div class="style-range-wrap">
+          <input id="immersive-style-opacity" type="range" min="60" max="100" step="2" value="92" aria-label="Translation opacity">
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="form-label-title">Text &amp; accent color 译文颜色</div>
+        <div class="style-color-controls">
+          <select id="immersive-style-color" class="form-control" aria-label="Translation color preset">
+            <option value="auto">Auto 跟随正文</option>
+            <option value="crimson">Crimson 品牌酒红</option>
+            <option value="blue">Blue 深海蓝</option>
+            <option value="green">Green 护眼绿</option>
+            <option value="amber">Amber 琥珀橙</option>
+            <option value="muted">Muted 柔和灰</option>
+            <option value="custom">Custom 自定义颜色</option>
+          </select>
+          <input id="immersive-style-custom-color" type="color" class="color-picker hy-hidden" value="#7e1322" aria-label="Custom translation color">
+        </div>
+      </div>
+
+      <div class="style-preview-box">
+        <div class="style-preview-orig">Consider the language L over the alphabet {0, 1} consisting of all strings with an even number of 1s.</div>
+        <span id="immersive-style-preview">考虑字母表 {0, 1} 上的语言 L，它由所有包含偶数个 1 的字符串组成。</span>
       </div>
     </section>
 

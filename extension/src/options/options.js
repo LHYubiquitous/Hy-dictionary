@@ -9,7 +9,15 @@
   const shared = globalThis.__HY_SHARED__;
   if (!shared) return;
 
-  const { sendMessage, formatShortcut, shortcutFromKeyEvent, el } = shared;
+  const {
+    DEFAULT_IMMERSIVE_STYLE,
+    normalizeImmersiveStyle,
+    applyImmersiveBlockStyle,
+    sendMessage,
+    formatShortcut,
+    shortcutFromKeyEvent,
+    el,
+  } = shared;
 
   const bridgeEnabled = document.getElementById("bridge-enabled");
   const bridgeUrl = document.getElementById("bridge-url");
@@ -42,6 +50,15 @@
   const immersiveFabAutoShrink = document.getElementById("immersive-fab-autoshrink");
   const immersiveDisplay = document.getElementById("immersive-display");
   const immersiveTarget = document.getElementById("immersive-target");
+  const immersiveStylePreset = document.getElementById("immersive-style-preset");
+  const immersiveStyleFont = document.getElementById("immersive-style-font");
+  const immersiveStyleSize = document.getElementById("immersive-style-size");
+  const immersiveStyleSizeVal = document.getElementById("immersive-style-size-val");
+  const immersiveStyleOpacity = document.getElementById("immersive-style-opacity");
+  const immersiveStyleOpacityVal = document.getElementById("immersive-style-opacity-val");
+  const immersiveStyleColor = document.getElementById("immersive-style-color");
+  const immersiveStyleCustomColor = document.getElementById("immersive-style-custom-color");
+  const immersiveStylePreview = document.getElementById("immersive-style-preview");
 
   const saveStatus = document.getElementById("save-status");
   const resetBtn = document.getElementById("reset-btn");
@@ -80,6 +97,7 @@
     immersiveFabAutoShrink: false,
     immersiveDisplayMode: "bilingual",
     immersiveTargetLang: "auto",
+    immersiveStyle: { ...DEFAULT_IMMERSIVE_STYLE },
     selectionTranslateDisplay: "inline",
     popoverMaxHits: 1,
   };
@@ -434,6 +452,40 @@
     autoSaveSettings();
   });
 
+  function readImmersiveStyleFromForm() {
+    return normalizeImmersiveStyle({
+      preset: immersiveStylePreset.value,
+      fontFamily: immersiveStyleFont.value,
+      fontSize: Number(immersiveStyleSize.value),
+      color: immersiveStyleColor.value,
+      customColor: immersiveStyleCustomColor.value,
+      opacity: Number(immersiveStyleOpacity.value),
+    });
+  }
+
+  function renderStylePreview() {
+    const st = readImmersiveStyleFromForm();
+    immersiveStyleSizeVal.textContent = `${st.fontSize}%`;
+    immersiveStyleOpacityVal.textContent = `${st.opacity}%`;
+    immersiveStyleCustomColor.classList.toggle("hy-hidden", st.color !== "custom");
+    const theme = window.matchMedia?.("(prefers-color-scheme: dark)")?.matches ? "dark" : "light";
+    applyImmersiveBlockStyle(immersiveStylePreview, st, {
+      displayMode: immersiveDisplay.value || "bilingual",
+      theme,
+    });
+  }
+
+  immersiveStylePreview.addEventListener("pointerenter", () => {
+    if (immersiveStylePreview.getAttribute("data-hy-blur-hover") === "1") {
+      immersiveStylePreview.style.filter = "none";
+    }
+  });
+  immersiveStylePreview.addEventListener("pointerleave", () => {
+    if (immersiveStylePreview.getAttribute("data-hy-blur-hover") === "1") {
+      immersiveStylePreview.style.filter = "blur(4.5px)";
+    }
+  });
+
   function populateForm(s) {
     bridgeEnabled.checked = Boolean(s.bridgeEnabled);
     bridgeUrl.value = s.bridgeUrl || DEFAULT_FORM.bridgeUrl;
@@ -471,6 +523,14 @@
     immersiveFabAutoShrink.checked = Boolean(s.immersiveFabAutoShrink);
     immersiveDisplay.value = s.immersiveDisplayMode || "bilingual";
     immersiveTarget.value = s.immersiveTargetLang || "auto";
+    const st = normalizeImmersiveStyle(s.immersiveStyle);
+    immersiveStylePreset.value = st.preset;
+    immersiveStyleFont.value = st.fontFamily;
+    immersiveStyleSize.value = String(st.fontSize);
+    immersiveStyleOpacity.value = String(st.opacity);
+    immersiveStyleColor.value = st.color;
+    immersiveStyleCustomColor.value = st.customColor;
+    renderStylePreview();
   }
 
   function collectForm() {
@@ -502,6 +562,7 @@
       immersiveFabEnabled: fabState !== "hidden",
       immersiveDisplayMode: immersiveDisplay.value || "bilingual",
       immersiveTargetLang: immersiveTarget.value || "auto",
+      immersiveStyle: readImmersiveStyleFromForm(),
     };
   }
 
@@ -549,8 +610,25 @@
     immersiveFabAutoShrink,
     immersiveDisplay,
     immersiveTarget,
+    immersiveStylePreset,
+    immersiveStyleFont,
+    immersiveStyleColor,
   ]) {
-    ctrl?.addEventListener("change", autoSaveSettings);
+    ctrl?.addEventListener("change", () => {
+      renderStylePreview();
+      autoSaveSettings();
+    });
+  }
+
+  for (const liveCtrl of [immersiveStyleSize, immersiveStyleOpacity, immersiveStyleCustomColor]) {
+    liveCtrl?.addEventListener("input", () => {
+      renderStylePreview();
+      scheduleAutoSave();
+    });
+    liveCtrl?.addEventListener("change", () => {
+      renderStylePreview();
+      autoSaveSettings();
+    });
   }
 
   for (const textCtrl of [bridgeUrl, bridgeToken, blockedSites]) {

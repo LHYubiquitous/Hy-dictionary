@@ -105,14 +105,14 @@
     fabToggleBtn.textContent = currentFabState === "hidden" ? "悬浮球隐藏" : "悬浮球显示";
   }
 
-  async function sendToActiveTab(payload) {
+  async function sendToActiveTab(payload, opts = { frameId: 0 }) {
     if (!activeTabId || !ext?.tabs?.sendMessage) return null;
     try {
       if (globalThis.browser?.tabs?.sendMessage) {
-        return await globalThis.browser.tabs.sendMessage(activeTabId, payload);
+        return await globalThis.browser.tabs.sendMessage(activeTabId, payload, opts);
       }
       return await new Promise((resolve) => {
-        ext.tabs.sendMessage(activeTabId, payload, (resp) => {
+        ext.tabs.sendMessage(activeTabId, payload, opts, (resp) => {
           if (ext.runtime?.lastError) resolve(null);
           else resolve(resp || null);
         });

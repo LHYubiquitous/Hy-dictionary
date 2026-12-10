@@ -15,6 +15,7 @@ import {
   hybridTranslate,
   hybridTranslateBatch,
   hybridTranslatePhoto,
+  normalizeImmersiveStyle,
   normalizeSettings,
   openInDesktop,
   testBridgeConnection,
@@ -57,6 +58,7 @@ export function pickPublicConfig(settings) {
     immersiveFabEnabled: s.immersiveFabEnabled,
     immersiveDisplayMode: s.immersiveDisplayMode,
     immersiveTargetLang: s.immersiveTargetLang,
+    immersiveStyle: s.immersiveStyle,
     selectionTranslateDisplay: s.selectionTranslateDisplay,
     popoverMaxHits: s.popoverMaxHits,
   };
@@ -70,6 +72,7 @@ export function createBackgroundController({
   onHealthUpdate = null,
   onOpenOptions = null,
   onOpenSidePanel = null,
+  onBroadcastTab = null,
   now = () => Date.now(),
 }) {
   let cachedHealth = null;
@@ -152,8 +155,14 @@ export function createBackgroundController({
         if (["bilingual", "translated"].includes(patch.immersiveDisplayMode)) {
           next.immersiveDisplayMode = patch.immersiveDisplayMode;
         }
-        if (["auto", "zh", "en"].includes(patch.immersiveTargetLang)) {
+        if (["auto", "zh", "en", "ru"].includes(patch.immersiveTargetLang)) {
           next.immersiveTargetLang = patch.immersiveTargetLang;
+        }
+        if (patch.immersiveStyle && typeof patch.immersiveStyle === "object") {
+          next.immersiveStyle = normalizeImmersiveStyle({
+            ...(current.immersiveStyle || {}),
+            ...patch.immersiveStyle,
+          });
         }
         if (["inline", "popover"].includes(patch.selectionTranslateDisplay)) {
           next.selectionTranslateDisplay = patch.selectionTranslateDisplay;
@@ -259,6 +268,27 @@ export function createBackgroundController({
         return await openInDesktop(message.query, settings, { fetchImpl });
       }
 
+      case "HY_SYNC_TAB_TRANSLATION": {
+        const tabId = message.tabId ?? sender?.tab?.id;
+        if (tabId != null && onBroadcastTab) {
+          await onBroadcastTab(tabId, {
+            type: "HY_SET_PAGE_TRANSLATE",
+            active: Boolean(message.active),
+          });
+          return { ok: true, active: Boolean(message.active) };
+        }
+        return { ok: false, error: "Active tab unavailable" };
+      }
+
+      case "HY_TOGGLE_TAB_TRANSLATION": {
+        const tabId = message.tabId ?? sender?.tab?.id;
+        if (tabId != null && onBroadcastTab) {
+          await onBroadcastTab(tabId, { type: "HY_TOGGLE_PAGE_TRANSLATE" }, { topFrameOnly: true });
+          return { ok: true };
+        }
+        return { ok: false, error: "Active tab unavailable" };
+      }
+
       case "HY_OPEN_OPTIONS": {
         if (onOpenOptions) {
           await onOpenOptions();
@@ -321,6 +351,18 @@ function attachBrowserRuntime() {
     onOpenOptions: async () => {
       if (ext.runtime?.openOptionsPage) {
         await ext.runtime.openOptionsPage();
+      }
+    },
+    onBroadcastTab: async (tabId, payload, opts = {}) => {
+      if (!ext.tabs?.sendMessage) return;
+      try {
+        if (opts.topFrameOnly) {
+          await ext.tabs.sendMessage(tabId, payload, { frameId: 0 });
+        } else {
+          await ext.tabs.sendMessage(tabId, payload);
+        }
+      } catch {
+        // Ignore frames that do not host a content script
       }
     },
     onOpenSidePanel: async (query, sender) => {
