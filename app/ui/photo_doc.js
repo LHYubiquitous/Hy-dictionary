@@ -69,7 +69,8 @@
 
   let activeWorkspace = 'dict'; // 'dict' | 'photo' | 'doc'
 
-  function setWorkspace(name) {
+  function setWorkspace(name, fromPopstate = false) {
+    const prev = activeWorkspace;
     activeWorkspace = name;
     hidePopover();
     dictView.classList.toggle('hidden', name !== 'dict');
@@ -80,6 +81,15 @@
     photoOpenBtn.setAttribute('aria-pressed', name === 'photo' ? 'true' : 'false');
     docOpenBtn.classList.toggle('active', name === 'doc');
     docOpenBtn.setAttribute('aria-pressed', name === 'doc' ? 'true' : 'false');
+
+    // Push a lightweight history entry on mobile so Android Back returns from Photo/Doc to Dictionary
+    if (!fromPopstate && isMobilePlatform && prev === 'dict' && name !== 'dict') {
+      try {
+        if (window.history?.state?.hyLayer !== name) {
+          window.history.pushState({ hyLayer: name }, '');
+        }
+      } catch (_) {}
+    }
   }
 
   photoOpenBtn.addEventListener('click', () => {
@@ -127,6 +137,11 @@
     if (isMobilePlatform) {
       if (photoEmptyTitle) photoEmptyTitle.textContent = 'Choose or take a photo';
       if (docEmptyTitle) docEmptyTitle.textContent = 'Choose a PDF, Markdown, TXT, or HTML file';
+      // MIUI / Android SAF often grays out .md files when strict MIME accept filters are set;
+      // openDocumentFromFileObject still validates extensions safely.
+      if (info && info.os === 'android' && docFileInput) {
+        docFileInput.removeAttribute('accept');
+      }
     }
     if (info && info.native_ocr_label) {
       nativeOcrLabel = info.native_ocr_label;
@@ -1063,7 +1078,27 @@
         savePath: null,
       });
       const mime = ext === 'html' ? 'text/html;charset=utf-8' : 'text/markdown;charset=utf-8';
-      // On mobile (iOS/Android), prefer native Share Sheet (Save to Files / AirDrop / Apps)
+      // On Android, use native FileProvider Share Sheet (Android WebView lacks navigator.share({ files }))
+      if (mobile) {
+        try {
+          const handledNative = await invoke('share_export_file', {
+            filename: defaultName,
+            content,
+            mime,
+          });
+          if (handledNative) {
+            docProgressText.textContent = `Shared ${defaultName} ✓`;
+            setTimeout(() => {
+              if (window.__hyPdfReader?.isActive?.()) window.__hyPdfReader.updateProgress();
+              else updateDocProgress();
+            }, 2200);
+            return;
+          }
+        } catch (_) {
+          // Fall through to Web Share / clipboard fallback
+        }
+      }
+      // On iOS, prefer native Web Share Sheet (Save to Files / AirDrop / Apps)
       if (mobile && typeof navigator.share === 'function' && typeof File === 'function') {
         try {
           const file = new File([content], defaultName, { type: mime });
@@ -1143,7 +1178,8 @@
 
   // Expose hooks to app.js and pdf_reader.js
   window.__hyPhotoDoc = {
-    showDictionary: () => setWorkspace('dict'),
+    showDictionary: () => setWorkspace('dict', true),
+    getActiveWorkspace: () => activeWorkspace,
     syncAiProfiles,
     syncPlatformInfo,
     onTranslationSettingsChanged,

@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   applyAndroidOverlay,
   applyIosOverlay,
+  patchAndroidFilePaths,
   patchAndroidManifest,
   patchIosInfoPlist,
 } from "./apply_mobile_overlays.mjs";
@@ -32,6 +33,9 @@ try {
 
   const a1 = applyAndroidOverlay(genAndroid);
   const patched1 = fs.readFileSync(a1.manifestPath, "utf8");
+  assert.match(patched1, /android\.permission\.CAMERA/);
+  assert.match(patched1, /android\.hardware\.camera/);
+  assert.match(patched1, /android\.media\.action\.IMAGE_CAPTURE/);
   assert.match(patched1, /android:usesCleartextTraffic="true"/);
   assert.match(patched1, /android:launchMode="singleTask"/);
   assert.match(patched1, /android\.intent\.action\.PROCESS_TEXT/);
@@ -39,6 +43,9 @@ try {
   assert.match(patched1, /android:scheme="hydict"/);
   assert.ok(fs.existsSync(path.join(a1.pkgDir, "HyMobilePlugin.kt")));
   assert.ok(fs.existsSync(path.join(a1.pkgDir, "MainActivity.kt")));
+  const fp1 = fs.readFileSync(a1.filePathsXml, "utf8");
+  assert.match(fp1, /name="hy_exports"/);
+  assert.equal(patchAndroidFilePaths(fp1), fp1);
 
   // Re-applying must be idempotent
   const patched2 = patchAndroidManifest(patched1);

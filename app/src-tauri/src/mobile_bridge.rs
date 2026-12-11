@@ -41,6 +41,26 @@ struct OkResponse {
     ok: Option<bool>,
 }
 
+#[cfg(target_os = "android")]
+#[derive(serde::Serialize)]
+struct DisplayNamePayload<'a> {
+    uri: &'a str,
+}
+
+#[cfg(target_os = "android")]
+#[derive(serde::Deserialize)]
+struct DisplayNameResponse {
+    name: Option<String>,
+}
+
+#[cfg(target_os = "android")]
+#[derive(serde::Serialize)]
+struct ShareExportPayload<'a> {
+    filename: &'a str,
+    content: &'a str,
+    mime: &'a str,
+}
+
 /// Initializes the `hy-mobile` Tauri plugin.
 /// On Android, attaches to Kotlin `dev.hy.dictionary.HyMobilePlugin`.
 pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
@@ -143,6 +163,60 @@ pub fn android_clear_secret(service: &str, account: &str) -> Result<(), String> 
         )
         .map(|_| ())
         .map_err(|e| format!("Android Keystore clear failed: {e}"))
+}
+
+/// Resolves the human-readable `OpenableColumns.DISPLAY_NAME` for an Android SAF `content://` URI.
+/// Returns `None` on non-Android targets or when the query is unavailable.
+pub fn resolve_display_name(uri: &str) -> Option<String> {
+    #[cfg(target_os = "android")]
+    {
+        if !uri.trim().starts_with("content://") {
+            return None;
+        }
+        let handle = ANDROID_HANDLE.get()?;
+        let resp = handle
+            .run_mobile_plugin::<DisplayNameResponse>(
+                "resolveDisplayName",
+                DisplayNamePayload { uri: uri.trim() },
+            )
+            .ok()?;
+        return resp
+            .name
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = uri;
+        None
+    }
+}
+
+/// Shares an exported bilingual `.md`/`.html` file via Android's native `FileProvider` Share Sheet.
+/// Returns `Ok(true)` when handled natively on Android, or `Ok(false)` on other platforms.
+pub fn share_export_file(filename: &str, content: &str, mime: &str) -> Result<bool, String> {
+    #[cfg(target_os = "android")]
+    {
+        let handle = ANDROID_HANDLE
+            .get()
+            .ok_or_else(|| "Android share bridge is not initialized".to_owned())?;
+        handle
+            .run_mobile_plugin::<OkResponse>(
+                "shareExportFile",
+                ShareExportPayload {
+                    filename,
+                    content,
+                    mime,
+                },
+            )
+            .map(|_| true)
+            .map_err(|e| format!("Android file share failed: {e}"))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (filename, content, mime);
+        Ok(false)
+    }
 }
 
 /// Decodes percent-encoded UTF-8 query values (e.g. `back%20out%20of` or `back+out+of`).

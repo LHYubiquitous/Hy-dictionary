@@ -381,15 +381,35 @@ async function pollMobileClipboardOnce() {
   }
 }
 
+let lastQuickLookupText = '';
+let lastQuickLookupAt = 0;
+
+function applyIncomingQuickLookup(rawPayload) {
+  const text = String(
+    typeof rawPayload === 'string'
+      ? rawPayload
+      : (rawPayload && typeof rawPayload === 'object' ? (rawPayload.query || rawPayload.text || '') : '')
+  ).trim();
+  if (!text) return;
+  const now = Date.now();
+  if (text === lastQuickLookupText && now - lastQuickLookupAt < 800) return;
+  lastQuickLookupText = text;
+  lastQuickLookupAt = now;
+
+  settingsModal.classList.add('hidden');
+  historyPopover.classList.add('hidden');
+  hidePopover();
+  window.__hyPhotoDoc?.showDictionary?.();
+  q.value = text;
+  autoGrowInput();
+  runSearch();
+}
+
 async function checkPendingQuickLookup() {
   try {
     const pending = (await invoke('take_pending_lookup') || '').trim();
     if (!pending) return;
-    settingsModal.classList.add('hidden');
-    historyPopover.classList.add('hidden');
-    q.value = pending;
-    autoGrowInput();
-    runSearch();
+    applyIncomingQuickLookup(pending);
   } catch (_) {}
 }
 
@@ -501,6 +521,13 @@ function openSettings(tabKey) {
     settingsShell.style.transition = '';
   }
   if (tabKey) switchSettingsTab(tabKey);
+  if (platformInfo.is_mobile && settingsModal.classList.contains('hidden')) {
+    try {
+      if (window.history?.state?.hyLayer !== 'settings') {
+        window.history.pushState({ hyLayer: 'settings' }, '');
+      }
+    } catch (_) {}
+  }
   settingsModal.classList.remove('hidden');
 }
 
@@ -712,6 +739,13 @@ historyToggleBtn.addEventListener('click', (ev) => {
   const willOpen = historyPopover.classList.contains('hidden');
   historyPopover.classList.toggle('hidden', !willOpen);
   if (willOpen) {
+    if (platformInfo.is_mobile) {
+      try {
+        if (window.history?.state?.hyLayer !== 'history') {
+          window.history.pushState({ hyLayer: 'history' }, '');
+        }
+      } catch (_) {}
+    }
     const rect = historyToggleBtn.getBoundingClientRect();
     const popW = Math.min(360, window.innerWidth - 32);
     const left = Math.min(window.innerWidth - popW - 16, Math.max(16, rect.left));
@@ -2248,15 +2282,11 @@ document.getElementById('import').addEventListener('click', async () => {
       const picked = await window.__TAURI__.dialog.open({ multiple: true });
       if (!picked) return;
       const list = Array.isArray(picked) ? picked : [picked];
-      const primaryRe = /\.(?:mdx|ifo|csv|tsv|json|hydict\.tsv\.gz|hydict\.json\.gz|hydict\.tsv|hydict\.json)(?:[?#]|$)/i;
-      const mdxPath = list.find((p) => primaryRe.test(decodeURIComponent(String(p))));
-      if (!mdxPath) {
-        status.textContent = 'Please select an .mdx, StarDict .ifo (with .idx/.dict.dz), or .csv/.tsv/.json glossary file.';
-        return;
-      }
-      const extraPaths = list.filter((p) => p !== mdxPath);
+      if (!list.length) return;
       status.textContent = 'Copying dictionary into app storage…';
-      renderSources(await invoke('import_dictionary_files', { mdxPath, extraPaths }));
+      // Pass all picked URIs to Rust so Android ContentResolver resolves opaque content:// display names
+      // across all supported formats (.mdx, StarDict .ifo, .csv/.tsv/.json, .hydict.*.gz).
+      renderSources(await invoke('import_dictionary_files', { paths: list }));
       status.textContent = 'Imported ✓';
       return;
     }
@@ -3545,15 +3575,31 @@ offlineRuPkgRemove?.addEventListener('click', async () => {
 
 if (window.__TAURI__?.event?.listen) {
   window.__TAURI__.event.listen('hy-quick-lookup', ({ payload }) => {
-    const text = String(payload || '').trim();
-    if (!text) return;
-    settingsModal.classList.add('hidden');
-    historyPopover.classList.add('hidden');
-    q.value = text;
-    autoGrowInput();
-    runSearch();
+    applyIncomingQuickLookup(payload);
+    // Clear Android PendingLookupStore if this arrived via plugin push so foreground won't re-run it
+    invoke('take_pending_lookup').catch(() => {});
   });
 }
+
+// Android / Mobile Back gesture closes open overlays or workspaces before exiting the app
+window.addEventListener('popstate', () => {
+  if (!platformInfo.is_mobile) return;
+  if (!settingsModal.classList.contains('hidden')) {
+    closeSettings(false);
+    return;
+  }
+  if (!historyPopover.classList.contains('hidden')) {
+    historyPopover.classList.add('hidden');
+    return;
+  }
+  if (!previewPopover.classList.contains('hidden')) {
+    hidePopover();
+    return;
+  }
+  if (window.__hyPhotoDoc?.getActiveWorkspace && window.__hyPhotoDoc.getActiveWorkspace() !== 'dict') {
+    window.__hyPhotoDoc.showDictionary();
+  }
+});
 
 function applyPlatformInfo(info) {
   if (!info) return;

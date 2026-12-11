@@ -1,14 +1,20 @@
 package dev.hy.dictionary
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
+import android.view.View
 import androidx.activity.enableEdgeToEdge
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        applySystemBarInsets()
         handleIncomingIntent(intent)
     }
 
@@ -16,6 +22,31 @@ class MainActivity : TauriActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingIntent(intent)
+    }
+
+    /**
+     * Android WebView often reports 0px for CSS env(safe-area-inset-*) under Android 15 / HyperOS
+     * edge-to-edge mode. Apply system bars, display cutout, and IME insets natively on the root
+     * content view so the status bar, camera cutout, gesture bar, and keyboard never overlap UI.
+     */
+    private fun applySystemBarInsets() {
+        val isNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+        insetsController.isAppearanceLightStatusBars = !isNight
+        insetsController.isAppearanceLightNavigationBars = !isNight
+
+        val contentView = findViewById<View>(android.R.id.content) ?: return
+        ViewCompat.setOnApplyWindowInsetsListener(contentView) { view, windowInsets ->
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or
+                    WindowInsetsCompat.Type.displayCutout() or
+                    WindowInsetsCompat.Type.ime()
+            )
+            view.setPadding(insets.left, insets.top, insets.right, insets.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+        ViewCompat.requestApplyInsets(contentView)
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
@@ -26,7 +57,7 @@ class MainActivity : TauriActivity() {
                 PendingLookupStore.push(text)
             }
             Intent.ACTION_SEND -> {
-                if (intent.type == "text/plain") {
+                if (intent.type?.startsWith("text/plain", ignoreCase = true) == true) {
                     val text = intent.getStringExtra(Intent.EXTRA_TEXT)
                     PendingLookupStore.push(text)
                 }

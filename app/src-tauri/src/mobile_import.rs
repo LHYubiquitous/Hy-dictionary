@@ -64,6 +64,56 @@ pub fn sanitize_import_filename(raw: &str) -> Option<String> {
     }
 }
 
+/// Resolves a safe import filename, querying Android's `ContentResolver` (`DISPLAY_NAME`) first
+/// for opaque `content://` URIs (e.g. MIUI File Manager `content://.../document/12345`) before
+/// falling back to parsing the URI string itself.
+pub fn resolve_import_filename_with<R>(raw: &str, resolve_name: &mut R) -> Option<String>
+where
+    R: FnMut(&str) -> Option<String>,
+{
+    if raw.trim().starts_with("content://") {
+        if let Some(display_name) = resolve_name(raw) {
+            if let Some(clean) = sanitize_import_filename(&display_name) {
+                return Some(clean);
+            }
+        }
+    }
+    sanitize_import_filename(raw)
+}
+
+/// Separates a multi-select list of picked paths / `content://` URIs into `(mdx_uri, extra_uris)`
+/// using real display names where available so opaque Android SAF URIs work reliably.
+pub fn partition_picked_files_with<R>(
+    paths: &[String],
+    resolve_name: &mut R,
+) -> Result<(String, Vec<String>), String>
+where
+    R: FnMut(&str) -> Option<String>,
+{
+    let mut primary_idx: Option<usize> = None;
+    for (idx, p) in paths.iter().enumerate() {
+        if let Some(name) = resolve_import_filename_with(p, resolve_name) {
+            if is_supported_primary_filename(&name) {
+                primary_idx = Some(idx);
+                break;
+            }
+        }
+    }
+    let Some(found) = primary_idx else {
+        return Err(
+            "Please select an .mdx, StarDict .ifo (with .idx/.dict.dz), or .csv/.tsv/.json/.hydict glossary file."
+                .to_owned(),
+        );
+    };
+    let primary = paths[found].clone();
+    let extras = paths
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| if i == found { None } else { Some(p.clone()) })
+        .collect();
+    Ok((primary, extras))
+}
+
 /// Generates a filesystem-safe directory slug from a dictionary stem.
 fn make_dir_slug(stem: &str) -> String {
     let mut slug = String::new();
@@ -132,12 +182,34 @@ pub fn stage_and_install_managed<F>(
     existing_catalog: &Catalog,
     mdx_uri_or_path: &str,
     extra_uris_or_paths: &[String],
-    mut open_fn: F,
+    open_fn: F,
 ) -> Result<Source, String>
 where
     F: FnMut(&str) -> Result<std::fs::File, String>,
 {
-    let raw_name = sanitize_import_filename(mdx_uri_or_path)
+    stage_and_install_managed_with_resolver(
+        app_data_dir,
+        existing_catalog,
+        mdx_uri_or_path,
+        extra_uris_or_paths,
+        open_fn,
+        |u| crate::mobile_bridge::resolve_display_name(u),
+    )
+}
+
+pub fn stage_and_install_managed_with_resolver<F, R>(
+    app_data_dir: &Path,
+    existing_catalog: &Catalog,
+    mdx_uri_or_path: &str,
+    extra_uris_or_paths: &[String],
+    mut open_fn: F,
+    mut resolve_name: R,
+) -> Result<Source, String>
+where
+    F: FnMut(&str) -> Result<std::fs::File, String>,
+    R: FnMut(&str) -> Option<String>,
+{
+    let raw_name = resolve_import_filename_with(mdx_uri_or_path, &mut resolve_name)
         .ok_or_else(|| "Selected file has an invalid filename.".to_owned())?;
     if !is_supported_primary_filename(&raw_name) {
         return Err(ImportError::NotMdx.to_string());
@@ -183,7 +255,7 @@ where
 
     // Copy any user-selected companion files (.mdd, .css, images, fonts, or StarDict .idx/.dict.dz).
     for extra in extra_uris_or_paths {
-        let Some(fname) = sanitize_import_filename(extra) else {
+        let Some(fname) = resolve_import_filename_with(extra, &mut resolve_name) else {
             continue;
         };
         let Some(ext) = extension_lower(&fname) else {
@@ -259,10 +331,25 @@ where
 pub fn attach_companions_to_dir<F>(
     source_mdx: &Path,
     extra_uris_or_paths: &[String],
-    mut open_fn: F,
+    open_fn: F,
 ) -> Result<Source, String>
 where
     F: FnMut(&str) -> Result<std::fs::File, String>,
+{
+    attach_companions_to_dir_with_resolver(source_mdx, extra_uris_or_paths, open_fn, |u| {
+        crate::mobile_bridge::resolve_display_name(u)
+    })
+}
+
+pub fn attach_companions_to_dir_with_resolver<F, R>(
+    source_mdx: &Path,
+    extra_uris_or_paths: &[String],
+    mut open_fn: F,
+    mut resolve_name: R,
+) -> Result<Source, String>
+where
+    F: FnMut(&str) -> Result<std::fs::File, String>,
+    R: FnMut(&str) -> Option<String>,
 {
     let dir = source_mdx
         .parent()
@@ -275,7 +362,7 @@ where
     let mut copied_any = false;
     let mut copied_mdd: Option<PathBuf> = None;
     for extra in extra_uris_or_paths {
-        let Some(fname) = sanitize_import_filename(extra) else {
+        let Some(fname) = resolve_import_filename_with(extra, &mut resolve_name) else {
             continue;
         };
         let Some(ext) = extension_lower(&fname) else {
@@ -405,5 +492,32 @@ mod tests {
         assert!(external_mdx.exists(), "external user file must never be deleted");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolves_opaque_android_saf_numeric_uris_via_content_resolver() {
+        let uris = vec![
+            "content://com.android.providers.downloads.documents/document/1002".to_owned(),
+            "content://com.android.providers.downloads.documents/document/1001".to_owned(),
+            "content://com.android.providers.downloads.documents/document/1003".to_owned(),
+        ];
+        let mut resolver = |u: &str| match u {
+            "content://com.android.providers.downloads.documents/document/1001" => {
+                Some("Oxford9.mdx".to_owned())
+            }
+            "content://com.android.providers.downloads.documents/document/1002" => {
+                Some("Oxford9.mdd".to_owned())
+            }
+            "content://com.android.providers.downloads.documents/document/1003" => {
+                Some("oalecd9.css".to_owned())
+            }
+            _ => None,
+        };
+        let (mdx, extras) = partition_picked_files_with(&uris, &mut resolver).unwrap();
+        assert_eq!(
+            mdx,
+            "content://com.android.providers.downloads.documents/document/1001"
+        );
+        assert_eq!(extras.len(), 2);
     }
 }
