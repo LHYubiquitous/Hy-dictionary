@@ -393,13 +393,44 @@ pub fn install_pack_to_storage<F>(
     app_data_dir: &Path,
     resource_dir: Option<&Path>,
     pack: &PackSpec,
+    on_progress: F,
+) -> Result<Source, String>
+where
+    F: FnMut(PackProgressEvent),
+{
+    install_pack_to_storage_cancellable(app_data_dir, resource_dir, pack, None, on_progress)
+}
+
+/// Cancellable variant of `install_pack_to_storage`. When `cancel` flips to `true`,
+/// aborts streaming download/validation cleanly, removes staging files, emits a `"cancelled"`
+/// progress event, and returns `crate::http::DOWNLOAD_CANCELLED_ERR`.
+pub fn install_pack_to_storage_cancellable<F>(
+    app_data_dir: &Path,
+    resource_dir: Option<&Path>,
+    pack: &PackSpec,
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     mut on_progress: F,
 ) -> Result<Source, String>
 where
     F: FnMut(PackProgressEvent),
 {
+    use std::sync::atomic::Ordering;
+
+    let is_cancelled = || cancel.as_deref().is_some_and(|f| f.load(Ordering::Relaxed));
+
     if !is_valid_pack_id(&pack.id) {
         return Err(format!("Invalid pack id `{}`", pack.id));
+    }
+    if is_cancelled() {
+        on_progress(PackProgressEvent {
+            pack_id: pack.id.clone(),
+            phase: "cancelled".to_owned(),
+            downloaded_bytes: 0,
+            total_bytes: (pack.size_bytes > 0).then_some(pack.size_bytes),
+            percent: None,
+            message: "Cancelled".to_owned(),
+        });
+        return Err(crate::http::DOWNLOAD_CANCELLED_ERR.to_owned());
     }
     let clean_filename = crate::mobile_import::sanitize_import_filename(&pack.filename)
         .ok_or_else(|| "Invalid pack filename in manifest".to_owned())?;
@@ -441,6 +472,18 @@ where
             cleanup(&staging_dir);
             return Err(format!("Failed to copy bundled pack: {e}"));
         }
+        if is_cancelled() {
+            cleanup(&staging_dir);
+            on_progress(PackProgressEvent {
+                pack_id: pack.id.clone(),
+                phase: "cancelled".to_owned(),
+                downloaded_bytes: 0,
+                total_bytes: Some(pack.size_bytes),
+                percent: None,
+                message: "Cancelled".to_owned(),
+            });
+            return Err(crate::http::DOWNLOAD_CANCELLED_ERR.to_owned());
+        }
         on_progress(PackProgressEvent {
             pack_id: pack.id.clone(),
             phase: "verifying".to_owned(),
@@ -476,6 +519,7 @@ where
             300,
             MAX_PACK_DOWNLOAD_BYTES,
             no_proxy,
+            cancel.clone(),
             |downloaded, total| {
                 let eff_total = total.or(fallback_total);
                 let pct = eff_total
@@ -483,16 +527,25 @@ where
                     .map(|t| ((downloaded.saturating_mul(100)) / t).min(100) as u8);
                 if pct != last_pct || downloaded == 0 {
                     last_pct = pct;
+                    let mb_msg = match eff_total {
+                        Some(t) if t >= 1024 * 1024 => format!(
+                            "Downloading… {}% ({:.1} / {:.1} MB)",
+                            pct.unwrap_or(0),
+                            downloaded as f64 / (1024.0 * 1024.0),
+                            t as f64 / (1024.0 * 1024.0)
+                        ),
+                        _ => match pct {
+                            Some(p) => format!("Downloading… {p}%"),
+                            None => format!("Downloading… {} KB", downloaded / 1024),
+                        },
+                    };
                     on_progress(PackProgressEvent {
                         pack_id: pid.clone(),
                         phase: "downloading".to_owned(),
                         downloaded_bytes: downloaded,
                         total_bytes: eff_total,
                         percent: pct,
-                        message: match pct {
-                            Some(p) => format!("Downloading… {p}%"),
-                            None => format!("Downloading… {} KB", downloaded / 1024),
-                        },
+                        message: mb_msg,
                     });
                 }
             },
@@ -511,10 +564,33 @@ where
             }
             Err(e) => {
                 cleanup(&staging_dir);
+                if e == crate::http::DOWNLOAD_CANCELLED_ERR {
+                    on_progress(PackProgressEvent {
+                        pack_id: pack.id.clone(),
+                        phase: "cancelled".to_owned(),
+                        downloaded_bytes: 0,
+                        total_bytes: fallback_total,
+                        percent: None,
+                        message: "Cancelled".to_owned(),
+                    });
+                }
                 return Err(e);
             }
         }
     };
+
+    if is_cancelled() {
+        cleanup(&staging_dir);
+        on_progress(PackProgressEvent {
+            pack_id: pack.id.clone(),
+            phase: "cancelled".to_owned(),
+            downloaded_bytes: 0,
+            total_bytes: (pack.size_bytes > 0).then_some(pack.size_bytes),
+            percent: None,
+            message: "Cancelled".to_owned(),
+        });
+        return Err(crate::http::DOWNLOAD_CANCELLED_ERR.to_owned());
+    }
 
     if is_valid_sha256_hex(&expected_sha) && actual_sha != expected_sha {
         cleanup(&staging_dir);
@@ -536,6 +612,19 @@ where
     if let Err(e) = catalog::inspect(&staged_file) {
         cleanup(&staging_dir);
         return Err(format!("Pack validation failed: {e}"));
+    }
+
+    if is_cancelled() {
+        cleanup(&staging_dir);
+        on_progress(PackProgressEvent {
+            pack_id: pack.id.clone(),
+            phase: "cancelled".to_owned(),
+            downloaded_bytes: 0,
+            total_bytes: (pack.size_bytes > 0).then_some(pack.size_bytes),
+            percent: None,
+            message: "Cancelled".to_owned(),
+        });
+        return Err(crate::http::DOWNLOAD_CANCELLED_ERR.to_owned());
     }
 
     let final_dir = packs_root.join(&pack.id);
@@ -826,6 +915,95 @@ mod tests {
         assert!(ensure_starter_dictionary(&root, None, &mut catalog).is_none());
 
         drop(dict);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pack_download_cancellation_aborts_promptly_and_cleans_staging() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let root = std::env::temp_dir().join(format!("hy-pack-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app_dir = root.join("appdata");
+        std::fs::create_dir_all(&app_dir).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_stop = Arc::new(AtomicBool::new(false));
+        let server_stop_bg = Arc::clone(&server_stop);
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req = [0u8; 1024];
+                let _ = stream.read(&mut req);
+                let headers = "HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(headers.as_bytes());
+                let _ = stream.write_all(&[b'x'; 4096]);
+                let _ = stream.flush();
+                // Hold the stream open slowly so cancellation interrupts mid-download
+                for _ in 0..40 {
+                    if server_stop_bg.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        });
+
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let cancel_trigger = Arc::clone(&cancel_flag);
+        let trigger_thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            cancel_trigger.store(true, Ordering::Relaxed);
+        });
+
+        let spec = PackSpec {
+            id: "slow-cancel-pack".into(),
+            name: "Slow Pack".into(),
+            description: "Test".into(),
+            domain: "General".into(),
+            format: "hydict".into(),
+            filename: "slow.hydict.tsv.gz".into(),
+            bundled_resource: None,
+            entry_count: 10,
+            size_bytes: 1_048_576,
+            license: "MIT".into(),
+            attribution_url: "https://example.org".into(),
+            download_url: format!("http://{addr}/slow.hydict.tsv.gz"),
+            sha256: "a".repeat(64),
+        };
+
+        let t0 = Instant::now();
+        let mut phases = Vec::new();
+        let err = install_pack_to_storage_cancellable(
+            &app_dir,
+            None,
+            &spec,
+            Some(cancel_flag),
+            |ev| phases.push(ev.phase),
+        )
+        .unwrap_err();
+        let elapsed = t0.elapsed();
+
+        assert_eq!(err, crate::http::DOWNLOAD_CANCELLED_ERR);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "cancellation took too long: {elapsed:?}"
+        );
+        assert!(phases.contains(&"cancelled".to_owned()));
+        let packs_dir = app_dir.join("dictionaries").join("packs");
+        let entries: Vec<_> = std::fs::read_dir(&packs_dir).unwrap().flatten().collect();
+        assert!(
+            entries.is_empty(),
+            "staging and target directories must be cleaned up after cancel"
+        );
+
+        server_stop.store(true, Ordering::Relaxed);
+        trigger_thread.join().unwrap();
+        server.join().unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }
 }

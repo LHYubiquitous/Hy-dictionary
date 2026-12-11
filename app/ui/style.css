@@ -644,6 +644,13 @@ button:hover, select:hover { background: var(--surface-hover); }
   gap: 8px;
   flex-shrink: 0;
 }
+.pack-cancel-btn {
+  color: #dc2626;
+  border-color: color-mix(in srgb, #dc2626 35%, var(--border));
+}
+.pack-cancel-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, #dc2626 10%, transparent);
+}
 .pack-progress-wrap {
   display: flex;
   flex-direction: column;

@@ -181,12 +181,27 @@ let mockPacks = [
 ];
 
 let failNextInstall = false;
+let holdInstallReject = null;
 const invokeCalls = [];
 
 async function mockInvoke(cmd, args = {}) {
   invokeCalls.push({ cmd, args });
   if (cmd === "list_dict_packs") return mockPacks.map((p) => ({ ...p }));
+  if (cmd === "cancel_dict_pack_install") {
+    if (holdInstallReject) {
+      const rej = holdInstallReject;
+      holdInstallReject = null;
+      rej(new Error("Download cancelled"));
+      return true;
+    }
+    return false;
+  }
   if (cmd === "install_dict_pack") {
+    if (holdInstallReject === "PENDING") {
+      return await new Promise((_, reject) => {
+        holdInstallReject = reject;
+      });
+    }
     if (failNextInstall) {
       failNextInstall = false;
       throw new Error("SHA-256 verification failed");
@@ -352,4 +367,29 @@ const comingSoonBtn = byId.get("packs-list").findAll(
 assert.equal(comingSoonBtn.length, 1);
 assert.equal(comingSoonBtn[0].disabled, true);
 
-console.log("Open Dictionary Pack Center UI VM tests passed (7/7 scenarios + zero-innerHTML audit).");
+// 8. Test mid-download Cancel button aborts install and resets card cleanly
+await byId.get("packs-domain-filters").findAll((el) => el.tagName === "BUTTON")[2].click();
+holdInstallReject = "PENDING";
+const startInstallBtn = byId.get("packs-list").findAll((el) => el.tagName === "BUTTON")[0];
+const installPromise = startInstallBtn.click();
+const cancelBtn = byId.get("packs-list").findAll(
+  (el) => el.tagName === "BUTTON" && el.textContent === "Cancel"
+);
+assert.equal(cancelBtn.length, 1, "Cancel button must render while download is in progress");
+await cancelBtn[0].click();
+await installPromise;
+assert.ok(
+  invokeCalls.some((c) => c.cmd === "cancel_dict_pack_install" && c.args.packId === "cs-terms"),
+  "Cancel button must invoke cancel_dict_pack_install"
+);
+assert.ok(
+  byId.get("packs-status-hint").textContent.includes("Cancelled"),
+  "should display clean Cancelled status"
+);
+assert.equal(
+  byId.get("packs-list").findAll((el) => el.tagName === "BUTTON")[0].textContent,
+  "Install",
+  "pack button must reset to Install after cancel"
+);
+
+console.log("Open Dictionary Pack Center UI VM tests passed (8/8 scenarios + zero-innerHTML audit).");

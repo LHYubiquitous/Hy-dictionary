@@ -2213,6 +2213,7 @@ let dictPacks = [];
 let activePackDomain = 'All';
 const packProgressMap = new Map();
 const packBusySet = new Set();
+const packCancellingSet = new Set();
 
 function formatPackSize(bytes) {
   if (!bytes || bytes <= 0) return '—';
@@ -2335,6 +2336,25 @@ function renderDictPacks(list) {
         }
       });
       actions.append(instPill, unBtn);
+    } else if (isBusy) {
+      const isCancelling = packCancellingSet.has(p.id);
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'btn-sm pack-cancel-btn';
+      cancelBtn.textContent = isCancelling ? 'Cancelling…' : 'Cancel';
+      cancelBtn.disabled = isCancelling;
+      cancelBtn.addEventListener('click', async () => {
+        packCancellingSet.add(p.id);
+        const cur = packProgressMap.get(p.id) || { phase: 'downloading', percent: 10 };
+        packProgressMap.set(p.id, { ...cur, message: 'Cancelling…' });
+        renderDictPacks();
+        try {
+          await invoke('cancel_dict_pack_install', { packId: p.id });
+        } catch (e) {
+          if (packsStatusHint) packsStatusHint.textContent = `Cancel failed: ${e}`;
+        }
+      });
+      actions.append(cancelBtn);
     } else {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -2344,10 +2364,10 @@ function renderDictPacks(list) {
         btn.disabled = true;
         btn.title = 'Not yet published in the remote release manifest. Click Refresh Catalog to check for updates.';
       } else {
-        btn.textContent = isBusy ? 'Installing…' : (p.bundled_available ? 'Install' : 'Download & Install');
-        btn.disabled = isBusy;
+        btn.textContent = p.bundled_available ? 'Install' : 'Download & Install';
         btn.addEventListener('click', async () => {
           packBusySet.add(p.id);
+          packCancellingSet.delete(p.id);
           packProgressMap.set(p.id, { phase: 'downloading', percent: 5, message: 'Starting…' });
           renderDictPacks();
           try {
@@ -2358,9 +2378,15 @@ function renderDictPacks(list) {
             if (packsStatusHint) packsStatusHint.textContent = `Installed ${p.name} ✓`;
           } catch (e) {
             packProgressMap.delete(p.id);
-            if (packsStatusHint) packsStatusHint.textContent = `Install failed: ${e}`;
+            const msg = String(e || '');
+            if (msg.toLowerCase().includes('cancelled')) {
+              if (packsStatusHint) packsStatusHint.textContent = `Cancelled ${p.name}.`;
+            } else if (packsStatusHint) {
+              packsStatusHint.textContent = `Install failed: ${msg}`;
+            }
           } finally {
             packBusySet.delete(p.id);
+            packCancellingSet.delete(p.id);
             renderDictPacks();
           }
         });
@@ -2421,8 +2447,10 @@ if (window.__TAURI__?.event?.listen) {
   window.__TAURI__.event.listen('dict-pack-progress', (ev) => {
     const p = ev?.payload;
     if (!p || !p.pack_id) return;
-    if (p.phase === 'done') {
+    if (p.phase === 'done' || p.phase === 'cancelled') {
       packProgressMap.delete(p.pack_id);
+    } else if (packCancellingSet.has(p.pack_id)) {
+      packProgressMap.set(p.pack_id, { ...p, message: 'Cancelling…' });
     } else {
       packProgressMap.set(p.pack_id, p);
     }

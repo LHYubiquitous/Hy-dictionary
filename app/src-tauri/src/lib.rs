@@ -68,6 +68,27 @@ struct Inner {
 
 struct AppState(Arc<Mutex<Inner>>);
 
+struct PackCancelState(Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>);
+
+struct PackCancelGuard<'a> {
+    map: &'a Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>,
+    pack_id: String,
+    token: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for PackCancelGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.map.lock() {
+            if guard
+                .get(&self.pack_id)
+                .is_some_and(|existing| Arc::ptr_eq(existing, &self.token))
+            {
+                guard.remove(&self.pack_id);
+            }
+        }
+    }
+}
+
 #[cfg(desktop)]
 struct BridgeState(Mutex<bridge::BridgeManager>);
 
@@ -392,7 +413,10 @@ async fn install_dict_pack(
     pack_id: String,
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
+    cancels: tauri::State<'_, PackCancelState>,
 ) -> Result<PackActionResult, String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     let (app_data_dir, resource_dir, index_dir, pack_spec) = {
         let inner = lock(&state)?;
         if inner.catalog.find_by_pack_id(&pack_id).is_some() {
@@ -412,23 +436,55 @@ async fn install_dict_pack(
         )
     };
 
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    {
+        let mut map = cancels
+            .0
+            .lock()
+            .map_err(|_| "pack cancel state poisoned".to_owned())?;
+        if map.contains_key(&pack_id) {
+            return Err("Download already in progress for this pack.".to_owned());
+        }
+        map.insert(pack_id.clone(), Arc::clone(&cancel_flag));
+    }
+    let _cancel_guard = PackCancelGuard {
+        map: &cancels.0,
+        pack_id: pack_id.clone(),
+        token: Arc::clone(&cancel_flag),
+    };
+
     let app_for_ev = app.clone();
     let app_data_for_task = app_data_dir.clone();
+    let cancel_for_task = Arc::clone(&cancel_flag);
     let (source, opened, store) = tauri::async_runtime::spawn_blocking(move || {
-        let source = dict_packs::install_pack_to_storage(
+        let source = dict_packs::install_pack_to_storage_cancellable(
             &app_data_for_task,
             resource_dir.as_deref(),
             &pack_spec,
+            Some(Arc::clone(&cancel_for_task)),
             |ev| {
                 let _ = app_for_ev.emit("dict-pack-progress", ev);
             },
         )?;
+        if cancel_for_task.load(Ordering::Relaxed) {
+            if let Some(ref pid) = source.pack_id {
+                dict_packs::uninstall_pack_files(&app_data_for_task, pid);
+            }
+            return Err(http::DOWNLOAD_CANCELLED_ERR.to_owned());
+        }
         let opened = open_source(&index_dir, &source.mdx);
         let store = ResourceStore::open_for_source(&source.mdx, source.mdd.as_deref());
         Ok::<_, String>((source, opened, store))
     })
     .await
     .map_err(|e| format!("Pack install task failed: {e}"))??;
+
+    if cancel_flag.load(Ordering::Relaxed) {
+        if let Some(ref pid) = source.pack_id {
+            dict_packs::uninstall_pack_files(&app_data_dir, pid);
+        }
+        return Err(http::DOWNLOAD_CANCELLED_ERR.to_owned());
+    }
 
     let mut inner = lock(&state)?;
     let id = match inner.catalog.add(source.clone()) {
@@ -451,6 +507,24 @@ async fn install_dict_pack(
             &inner.catalog,
         ),
     })
+}
+
+#[tauri::command]
+fn cancel_dict_pack_install(
+    pack_id: String,
+    cancels: tauri::State<'_, PackCancelState>,
+) -> Result<bool, String> {
+    use std::sync::atomic::Ordering;
+    let map = cancels
+        .0
+        .lock()
+        .map_err(|_| "pack cancel state poisoned".to_owned())?;
+    if let Some(flag) = map.get(&pack_id) {
+        flag.store(true, Ordering::Relaxed);
+        Ok(true)
+    } else {
+        Ok(false)
+    }
 }
 
 #[tauri::command]
@@ -2480,6 +2554,7 @@ pub fn run() {
             }
 
             app.manage(app_state);
+            app.manage(PackCancelState(Mutex::new(HashMap::new())));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -2494,6 +2569,7 @@ pub fn run() {
             list_dict_packs,
             refresh_dict_packs_manifest,
             install_dict_pack,
+            cancel_dict_pack_install,
             uninstall_dict_pack,
             get_module_visibility,
             set_module_visibility,
