@@ -164,7 +164,7 @@ groß
                 "expected >= 5000 real DE-ZH entries, got {}",
                 real_dict.entry_count()
             );
-            for query in ["Straße", "Strasse", "häuser", "aufgemacht", "größten"] {
+            for query in ["Straße", "Strasse", "häuser", "gemacht", "gelesen", "größten"] {
                 let hits = real_dict.lookup(query).expect("lookup real DE query");
                 assert!(!hits.is_empty(), "real DE-ZH dictionary missed `{query}`");
             }

@@ -32,9 +32,10 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from collections import OrderedDict
 from pathlib import Path
-from typing import Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 WIKDICT_TEI_URL = "https://download.wikdict.com/dictionaries/tei/recommended/deu-zho.tei"
+WIKDICT_ZH_DE_URL = "https://download.wikdict.com/dictionaries/tei/recommended/zho-deu.tei"
 ZH_WIKTIONARY_URL = "https://kaikki.org/dictionary/downloads/zh/zh-extract.jsonl.gz"
 EN_WIKTIONARY_URL = "https://kaikki.org/dictionary/German/kaikki.org-dictionary-German.jsonl.gz"
 
@@ -307,6 +308,39 @@ def ingest_wikdict_tei(
     return added
 
 
+def ingest_wikdict_zh_de_tei(
+    records: "OrderedDict[Tuple[str, str], EntryRecord]",
+    tei_path: Path,
+) -> int:
+    """Ingest FreeDict+WikDict TEI P5 XML (`zho-deu.tei`, CC BY-SA 4.0) by inverting DE glosses -> ZH."""
+    ns = {"t": "http://www.tei-c.org/ns/1.0"}
+    tree = ET.parse(str(tei_path))
+    root = tree.getroot()
+    added = 0
+
+    for entry in root.findall(".//t:entry", ns):
+        orth_zh = clean_ws(entry.findtext("t:form/t:orth", "", ns))
+        if not orth_zh or not CJK_RE.search(orth_zh):
+            continue
+        pos_raw = clean_ws(entry.findtext("t:gramGrp/t:pos", "", ns)).lower()
+        pos = POS_TO_DE_LABEL.get(pos_raw, pos_raw)
+
+        for sense in entry.findall("t:sense", ns):
+            for q in sense.findall("t:cit[@type='trans']/t:quote", ns):
+                de_text = clean_ws(q.text or "")
+                if not de_text or not LATIN_RE.search(de_text) or len(de_text) > 64 or len(de_text.split()) > 4:
+                    continue
+                key = (de_text.lower(), pos)
+                rec = records.get(key)
+                if rec is None:
+                    rec = EntryRecord(de_text, "", pos, "")
+                    records[key] = rec
+                    added += 1
+                rec.add_zh(orth_zh)
+
+    return added
+
+
 def ingest_zh_wiktionary(
     records: "OrderedDict[Tuple[str, str], EntryRecord]",
     objs: Iterable[dict],
@@ -443,15 +477,33 @@ def ingest_en_wiktionary(
     return touched
 
 
+def _strip_parentheticals(raw: str) -> str:
+    """Remove parenthetical grammar/domain notes like `(S)`, `(u.E.)`, `(Adj)` cleanly."""
+    out = []
+    depth = 0
+    for ch in raw:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            if depth > 0:
+                depth -= 1
+        elif depth == 0:
+            out.append(ch)
+    return clean_ws("".join(out))
+
+
 def ingest_handedict(
     records: "OrderedDict[Tuple[str, str], EntryRecord]",
     path: Path,
 ) -> int:
-    """Ingest local HanDeDict CEDICT-format file (CC BY-SA 2.0/3.0) by inverting DE glosses -> ZH."""
+    """Ingest local HanDeDict CEDICT-format file (CC BY-SA 2.0/3.0) by inverting DE glosses -> ZH
+    with scored ranking so sole/first short primary Chinese translations outrank rare compounds."""
     opener = gzip.open if str(path).endswith(".gz") else open
-    added = 0
+    # key_lower -> (preferred_display_hw, [(score_tuple, zh_simp), ...])
+    candidates: "OrderedDict[str, Tuple[str, List[Tuple[Tuple[int, int, int, int], str]]]]" = OrderedDict()
+
     with opener(path, "rt", encoding="utf-8", errors="replace") as fh:
-        for raw_line in fh:
+        for line_idx, raw_line in enumerate(fh):
             line = raw_line.strip()
             if not line or line.startswith("#"):
                 continue
@@ -461,17 +513,62 @@ def ingest_handedict(
             _trad, simp, _pinyin, glosses_str = m.groups()
             if not CJK_RE.search(simp):
                 continue
-            for raw_gloss in glosses_str.split("/"):
-                g = clean_ws(re.sub(r"\s*\([^)]*\)", "", raw_gloss))
-                if not g or not LATIN_RE.search(g) or len(g) > 48 or len(g.split()) > 3:
+            zh_len = len(simp)
+
+            for gloss_idx, raw_gloss in enumerate(glosses_str.split("/")):
+                cleaned = _strip_parentheticals(raw_gloss)
+                if not cleaned:
                     continue
-                key = (g.lower(), "")
-                rec = records.get(key)
-                if rec is None:
-                    rec = EntryRecord(g, "", "", "HanDeDict")
-                    records[key] = rec
-                    added += 1
-                rec.add_zh(simp)
+                low_cleaned = cleaned.lower()
+                if low_cleaned.startswith(("s. ", "vgl. ", "siehe ")):
+                    continue
+
+                subs = [s.strip(" -–—…!?.") for s in re.split(r"[,;]", cleaned)]
+                subs = [clean_ws(s) for s in subs if clean_ws(s)]
+                if not subs:
+                    continue
+                is_multi_sub = 1 if len(subs) > 1 else 0
+
+                for sub in subs:
+                    if not LATIN_RE.search(sub) or len(sub) > 48 or len(sub.split()) > 3:
+                        continue
+                    low_sub = sub.lower()
+                    if low_sub.startswith(("s. ", "vgl. ", "siehe ")):
+                        continue
+                    score = (is_multi_sub, min(gloss_idx, 10), zh_len, line_idx)
+                    bucket = candidates.get(low_sub)
+                    if bucket is None:
+                        candidates[low_sub] = (sub, [(score, simp)])
+                    else:
+                        disp, items = bucket
+                        if sub[:1].isupper() and not disp[:1].isupper():
+                            bucket = (sub, items)
+                            candidates[low_sub] = bucket
+                        bucket[1].append((score, simp))
+
+    existing_by_hw: Dict[str, EntryRecord] = {}
+    for (rec_hw, _rec_pos), rec in records.items():
+        existing_by_hw.setdefault(rec_hw, rec)
+
+    added = 0
+    for low_key, (display_hw, scored_items) in candidates.items():
+        scored_items.sort(key=lambda pair: pair[0])
+        existing_rec = existing_by_hw.get(low_key)
+        if existing_rec is None:
+            existing_rec = EntryRecord(display_hw, "", "", "HanDeDict")
+            records[(low_key, "")] = existing_rec
+            existing_by_hw[low_key] = existing_rec
+            added += 1
+
+        # Add top 6 ranked Chinese glosses without duplicating or overwriting higher-priority WikDict glosses
+        added_zh = 0
+        for _score, zh_simp in scored_items:
+            if zh_simp not in existing_rec.zh_glosses:
+                existing_rec.add_zh(zh_simp)
+                added_zh += 1
+                if added_zh >= 6:
+                    break
+
     return added
 
 
@@ -658,14 +755,29 @@ def run_self_test() -> int:
         sample_hd = Path(td) / "handedict.u8"
         sample_hd.write_text(
             "# HanDeDict sample\n"
-            "大小 大小 [da4 xiao3] /Größe (u.E.)/Format/\n",
+            "水電煤 水电煤 [shui3 dian4 mei2] /Wasser, Strom und Gas/Wasser (S)/\n"
+            "大小 大小 [da4 xiao3] /Größe (u.E.)/Format/\n"
+            "水 水 [shui3] /Wasser (S)/\n",
             encoding="utf-8",
         )
-        assert ingest_handedict(records, sample_hd) == 2
+        assert ingest_handedict(records, sample_hd) == 4
+        assert records[("wasser", "")].zh_glosses[0] == "水", records[("wasser", "")].zh_glosses
+        assert "水电煤" in records[("wasser", "")].zh_glosses
+
+        sample_zh_de_tei = Path(td) / "sample-zh-de.tei"
+        sample_zh_de_tei.write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<TEI xmlns="http://www.tei-c.org/ns/1.0"><text><body>'
+            '<entry><form><orth>时间</orth></form><gramGrp><pos>n</pos></gramGrp>'
+            '<sense><cit type="trans" xml:lang="de"><quote>Zeit</quote></cit></sense></entry>'
+            '</body></text></TEI>\n',
+            encoding="utf-8",
+        )
+        assert ingest_wikdict_zh_de_tei(records, sample_zh_de_tei) == 1
 
         manifest = write_outputs(records, Path(td), "de-zh-test", ["synthetic-self-test"])
-        assert manifest["entry_count"] == 6, manifest
-        assert manifest["unique_headwords"] == 6, manifest
+        assert manifest["entry_count"] == 9, manifest
+        assert manifest["unique_headwords"] == 9, manifest
         with gzip.open(Path(td) / "de-zh-test.hydict.tsv.gz", "rt", encoding="utf-8") as f:
             tsv_text = f.read()
         assert tsv_text.startswith("# hydict-tsv-v1\t")
@@ -674,12 +786,14 @@ def run_self_test() -> int:
         assert "Übung" in tsv_text and "练习" in tsv_text
         assert "Haus" in tsv_text and "房子；房屋" in tsv_text
         assert "Größe" in tsv_text and "大小" in tsv_text
+        assert "Wasser" in tsv_text and "\t水；水电煤\t" in tsv_text
+        assert "Zeit" in tsv_text and "时间" in tsv_text
         with gzip.open(Path(td) / "de-zh-test.dsl.gz", "rt", encoding="utf-8") as f:
             dsl_text = f.read()
         assert '#INDEX_LANGUAGE "German"' in dsl_text
         assert "[trn]街道，马路；大街[/trn]" in dsl_text
         assert "[trn]房子；房屋[/trn]" in dsl_text
-    print("build_de_zh_dict.py self-test OK (6 synthetic entries across TEI + zh/en Wiktionary + HanDeDict verified).")
+    print("build_de_zh_dict.py self-test OK (9 synthetic entries across TEI + zh/de TEI + zh/en Wiktionary + scored HanDeDict verified).")
     return 0
 
 
@@ -687,11 +801,20 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--source",
-        choices=("wikdict-tei", "zh-wiktionary", "en-wiktionary", "handedict", "both", "all"),
+        choices=(
+            "wikdict-tei",
+            "zh-wiktionary",
+            "en-wiktionary",
+            "handedict",
+            "wikdict-handedict",
+            "both",
+            "all",
+        ),
         default="wikdict-tei",
         help="Open-source dictionary source(s) to ingest (default: wikdict-tei).",
     )
     parser.add_argument("--input-tei", type=Path, default=None, help="Local deu-zho.tei path.")
+    parser.add_argument("--input-tei-zh-de", type=Path, default=None, help="Optional local zho-deu.tei path.")
     parser.add_argument("--input-zh", type=Path, default=None, help="Local zh-extract.jsonl.gz path.")
     parser.add_argument("--input-en", type=Path, default=None, help="Local kaikki.org-dictionary-German.jsonl.gz path.")
     parser.add_argument("--input-handedict", type=Path, default=None, help="Local HanDeDict CEDICT-format file path.")
@@ -709,12 +832,18 @@ def main() -> int:
     records: "OrderedDict[Tuple[str, str], EntryRecord]" = OrderedDict()
     sources_used: List[str] = []
 
-    if args.source in ("wikdict-tei", "all"):
+    if args.source in ("wikdict-tei", "wikdict-handedict", "all"):
         tei_path = args.input_tei or download_file(WIKDICT_TEI_URL, args.cache_dir / "deu-zho.tei")
         t0 = time.time()
         n_tei = ingest_wikdict_tei(records, tei_path)
         print(f"[wikdict-tei] ingested {n_tei} German entries in {time.time() - t0:.2f}s", file=sys.stderr)
         sources_used.append(WIKDICT_TEI_URL)
+
+    if args.input_tei_zh_de is not None:
+        t0 = time.time()
+        n_zh_de = ingest_wikdict_zh_de_tei(records, args.input_tei_zh_de)
+        print(f"[wikdict-zh-de-tei] ingested {n_zh_de} German entries in {time.time() - t0:.2f}s", file=sys.stderr)
+        sources_used.append(WIKDICT_ZH_DE_URL)
 
     if args.source in ("zh-wiktionary", "both", "all"):
         zh_path = args.input_zh or download_file(ZH_WIKTIONARY_URL, args.cache_dir / "zh-extract.jsonl.gz")
@@ -730,9 +859,9 @@ def main() -> int:
         print(f"[en-wiktionary] enriched/added {n_en} German entries in {time.time() - t0:.1f}s", file=sys.stderr)
         sources_used.append(EN_WIKTIONARY_URL)
 
-    if args.input_handedict is not None or args.source == "handedict":
+    if args.input_handedict is not None or args.source in ("handedict", "wikdict-handedict"):
         if args.input_handedict is None:
-            parser.error("--input-handedict is required when --source handedict")
+            parser.error(f"--input-handedict is required when --source {args.source}")
         t0 = time.time()
         n_hd = ingest_handedict(records, args.input_handedict)
         print(f"[handedict] ingested {n_hd} German entries in {time.time() - t0:.2f}s", file=sys.stderr)

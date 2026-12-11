@@ -1233,15 +1233,15 @@ fn de_pack_status(packs: ArgosInstalledPacks) -> (&'static str, String) {
         }
     } else if packs.de_en || packs.en_de {
         let missing = if packs.de_en {
-            "EN → DE (~55 MB)"
+            "EN → DE (~144 MB)"
         } else {
-            "DE → EN (~55 MB)"
+            "DE → EN (~144 MB)"
         };
         ("partial", format!("Partial German pack; missing {missing}"))
     } else {
         (
             "not_installed",
-            "Optional (~110 MB DE ↔ EN; pivots DE ↔ ZH offline when EN ↔ ZH is installed)"
+            "Optional (~287 MB DE ↔ EN; pivots DE ↔ ZH offline when EN ↔ ZH is installed)"
                 .to_owned(),
         )
     }
@@ -1359,7 +1359,7 @@ pub fn offline_model_status(app_data_dir: &Path) -> OfflineModelStatus {
         de_en_installed: false,
         en_de_installed: false,
         de_state: "not_installed",
-        de_detail: "Optional (~110 MB DE ↔ EN; pivots DE ↔ ZH offline when EN ↔ ZH is installed)"
+        de_detail: "Optional (~287 MB DE ↔ EN; pivots DE ↔ ZH offline when EN ↔ ZH is installed)"
             .to_owned(),
     }
 }
@@ -2015,7 +2015,7 @@ where
         models.push(ArgosModelSpec {
             label: "DE → EN",
             filename: "translate-de_en-1_3.argosmodel",
-            size_hint: "~55 MB",
+            size_hint: "~144 MB",
             already_installed: packs.de_en,
             smoke_text: "Hallo",
             from_code: "de",
@@ -2024,7 +2024,7 @@ where
         models.push(ArgosModelSpec {
             label: "EN → DE",
             filename: "translate-en_de-1_3.argosmodel",
-            size_hint: "~55 MB",
+            size_hint: "~144 MB",
             already_installed: packs.en_de,
             smoke_text: "hello",
             from_code: "en",
