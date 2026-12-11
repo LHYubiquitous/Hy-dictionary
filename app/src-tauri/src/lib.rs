@@ -2093,6 +2093,18 @@ async fn translate_photo(
     Ok(res)
 }
 
+/// Reads a local image file dropped into Photo Translate over Tauri 2 binary IPC (`ArrayBuffer`).
+#[tauri::command]
+async fn load_local_photo_bytes(path: String) -> Result<tauri::ipc::Response, String> {
+    let file_path = PathBuf::from(path);
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        vision::load_local_photo_bytes(&file_path)
+    })
+    .await
+    .map_err(|e| format!("Load photo task failed: {e}"))??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
 /// Loads and parses a local Markdown / TXT / HTML file into layout-preserving blocks (`PD-02`).
 #[tauri::command]
 async fn load_text_document(
@@ -2698,6 +2710,7 @@ pub fn run() {
             set_bridge_settings,
             regenerate_bridge_token,
             translate_photo,
+            load_local_photo_bytes,
             load_text_document,
             parse_text_document,
             translate_document_block,

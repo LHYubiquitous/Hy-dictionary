@@ -113,8 +113,12 @@ pub fn detect_format(filename: &str) -> Result<&'static str, String> {
         "md" | "markdown" => Ok("markdown"),
         "txt" => Ok("txt"),
         "html" | "htm" => Ok("html"),
+        "" => Err(
+            "Unsupported file format (missing extension). Supported: .pdf, .md, .markdown, .txt, .html, .htm."
+                .to_owned(),
+        ),
         _ => Err(format!(
-            "Unsupported file format '.{ext}'. Phase A supports .md, .markdown, .txt, .html, .htm."
+            "Unsupported file format '.{ext}'. Supported: .pdf, .md, .markdown, .txt, .html, .htm."
         )),
     }
 }
@@ -1280,16 +1284,16 @@ pub fn load_document_from_path(
     app_data_dir: &Path,
     engine_sig: &str,
 ) -> Result<LoadedDocument, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("Cannot read file: {e}"))?;
+    if !meta.is_file() {
+        return Err("Selected path is not a regular file.".to_owned());
+    }
     let title = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("Untitled")
         .to_owned();
     let format = detect_format(&title)?;
-    let meta = std::fs::metadata(path).map_err(|e| format!("Cannot read file: {e}"))?;
-    if !meta.is_file() {
-        return Err("Selected path is not a regular file.".to_owned());
-    }
     if meta.len() as usize > MAX_DOC_BYTES {
         return Err(format!(
             "Document exceeds size limit ({:.1} MiB max).",
@@ -2293,5 +2297,22 @@ fn main() { println!("keep untouched"); }
                 "Danach gingen wir weiter.",
             ]
         );
+    }
+
+    #[test]
+    fn load_document_from_path_rejects_directory_before_extension() {
+        let dir = std::env::temp_dir().join(format!("hy-doc-drop-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let err = load_document_from_path(&dir, &dir, "sig").unwrap_err();
+        assert!(err.contains("not a regular file"), "got: {err}");
+
+        let no_ext = dir.join("README");
+        std::fs::write(&no_ext, b"Hello world").unwrap();
+        let err_ext = load_document_from_path(&no_ext, &dir, "sig").unwrap_err();
+        assert!(err_ext.contains(".pdf"), "got: {err_ext}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

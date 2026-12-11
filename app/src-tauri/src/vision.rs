@@ -12,6 +12,40 @@ use std::path::Path;
 
 /// 6 MiB encoded base64 data URL ceiling (~4.5 MiB decoded image).
 pub const MAX_IMAGE_DATA_URL_BYTES: usize = 6 * 1024 * 1024;
+/// 30 MiB ceiling for raw local image files dropped into Photo Translate before client-side resizing.
+pub const MAX_LOCAL_PHOTO_BYTES: usize = 30 * 1024 * 1024;
+
+pub fn load_local_photo_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("Cannot read image file: {e}"))?;
+    if !meta.is_file() {
+        return Err("Selected path is not a regular file.".to_owned());
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext == "svg" {
+        return Err("SVG images are not supported for photo translation.".to_owned());
+    }
+    if !matches!(
+        ext.as_str(),
+        "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "heic" | "heif"
+    ) {
+        return Err("Please select a JPEG, PNG, or WebP image.".to_owned());
+    }
+    if meta.len() as usize > MAX_LOCAL_PHOTO_BYTES {
+        return Err(format!(
+            "Image exceeds size limit ({} MiB max).",
+            MAX_LOCAL_PHOTO_BYTES / (1024 * 1024)
+        ));
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("Failed to read image file: {e}"))?;
+    if bytes.is_empty() {
+        return Err("Image file is empty.".to_owned());
+    }
+    Ok(bytes)
+}
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 unsafe extern "C" {
@@ -1514,5 +1548,45 @@ try! data.write(to: URL(fileURLWithPath: outPath))
                 "Expected Apple Vision de-DE OCR to recognize German diacritics, got: {joined:?}"
             );
         }
+    }
+
+    #[test]
+    fn load_local_photo_bytes_validates_type_and_file() {
+        let dir = std::env::temp_dir().join(format!("hy-photo-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Directory rejected
+        assert!(load_local_photo_bytes(&dir)
+            .unwrap_err()
+            .contains("not a regular file"));
+
+        // SVG rejected explicitly
+        let svg_path = dir.join("diagram.svg");
+        std::fs::write(&svg_path, b"<svg></svg>").unwrap();
+        assert!(load_local_photo_bytes(&svg_path)
+            .unwrap_err()
+            .contains("SVG images are not supported"));
+
+        // Non-image rejected
+        let txt_path = dir.join("notes.txt");
+        std::fs::write(&txt_path, b"hello").unwrap();
+        assert!(load_local_photo_bytes(&txt_path)
+            .unwrap_err()
+            .contains("JPEG, PNG, or WebP"));
+
+        // Empty PNG rejected
+        let empty_png = dir.join("empty.png");
+        std::fs::write(&empty_png, b"").unwrap();
+        assert!(load_local_photo_bytes(&empty_png)
+            .unwrap_err()
+            .contains("empty"));
+
+        // Valid PNG bytes returned
+        let valid_png = dir.join("sample.PNG");
+        std::fs::write(&valid_png, b"\x89PNG\r\n\x1a\nfake").unwrap();
+        assert_eq!(load_local_photo_bytes(&valid_png).unwrap(), b"\x89PNG\r\n\x1a\nfake");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

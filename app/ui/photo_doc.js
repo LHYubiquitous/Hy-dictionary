@@ -11,6 +11,7 @@
   const dictView = document.getElementById('dict-view');
   const photoView = document.getElementById('photo-view');
   const docView = document.getElementById('doc-view');
+  const settingsModal = document.getElementById('settings-modal');
   const photoOpenBtn = document.getElementById('photo-open');
   const docOpenBtn = document.getElementById('doc-open');
   const photoBackBtn = document.getElementById('photo-back');
@@ -69,9 +70,16 @@
 
   let activeWorkspace = 'dict'; // 'dict' | 'photo' | 'doc'
 
+  function clearDragHighlights() {
+    photoDropzone.classList.remove('drag-over');
+    docDropzone.classList.remove('drag-over');
+    docView.classList.remove('drag-over');
+  }
+
   function setWorkspace(name, fromPopstate = false) {
     const prev = activeWorkspace;
     activeWorkspace = name;
+    clearDragHighlights();
     hidePopover();
     dictView.classList.toggle('hidden', name !== 'dict');
     photoView.classList.toggle('hidden', name !== 'photo');
@@ -310,6 +318,60 @@
     runPhotoTranslate();
   }
 
+  function inferImageMime(filename) {
+    const name = String(filename || '');
+    const dot = name.lastIndexOf('.');
+    const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
+    switch (ext) {
+      case 'jpg':
+      case 'jpeg':
+        return 'image/jpeg';
+      case 'png':
+        return 'image/png';
+      case 'webp':
+        return 'image/webp';
+      case 'gif':
+        return 'image/gif';
+      case 'bmp':
+        return 'image/bmp';
+      case 'tif':
+      case 'tiff':
+        return 'image/tiff';
+      case 'heic':
+        return 'image/heic';
+      case 'heif':
+        return 'image/heif';
+      default:
+        return '';
+    }
+  }
+
+  async function loadPhotoFromPath(picked) {
+    if (!picked) return;
+    const loadId = photoReqId + 1;
+    try {
+      const name = String(picked).split(/[\\/]/).pop() || 'photo.png';
+      const mime = inferImageMime(name);
+      if (!mime) {
+        photoStatus.textContent = /\.svg$/i.test(name)
+          ? 'SVG images are not supported for photo translation.'
+          : 'Please select a JPEG, PNG, or WebP image.';
+        return;
+      }
+      photoStatus.textContent = 'Preparing image locally…';
+      const raw = await invoke('load_local_photo_bytes', { path: picked });
+      const u8 = raw instanceof Uint8Array
+        ? raw
+        : (raw instanceof ArrayBuffer ? new Uint8Array(raw) : new Uint8Array(raw));
+      const file = new File([u8], name, { type: mime });
+      await loadPhotoFile(file);
+    } catch (e) {
+      if (loadId > photoReqId) {
+        photoStatus.textContent = String(e?.message || e);
+      }
+    }
+  }
+
   async function loadPhotoFile(file) {
     const loadId = ++photoReqId;
     try {
@@ -375,20 +437,22 @@
     if (f) loadPhotoFile(f);
   });
 
-  // Drag & Drop image
+  // Drag & Drop image (HTML5 fallback for browser/dev mode)
   ['dragenter', 'dragover'].forEach((evt) => {
     photoDropzone.addEventListener(evt, (ev) => {
       ev.preventDefault();
       photoDropzone.classList.add('drag-over');
     });
   });
-  ['dragleave', 'drop'].forEach((evt) => {
-    photoDropzone.addEventListener(evt, (ev) => {
-      ev.preventDefault();
+  photoDropzone.addEventListener('dragleave', (ev) => {
+    ev.preventDefault();
+    if (!ev.relatedTarget || !photoDropzone.contains(ev.relatedTarget)) {
       photoDropzone.classList.remove('drag-over');
-    });
+    }
   });
   photoDropzone.addEventListener('drop', (ev) => {
+    ev.preventDefault();
+    photoDropzone.classList.remove('drag-over');
     const f = ev.dataTransfer?.files?.[0];
     if (f) loadPhotoFile(f);
   });
@@ -864,6 +928,10 @@
       docTranslateAllBtn.classList.add('hidden');
       docStopBtn.classList.add('hidden');
       await window.__hyPdfReader?.openFromFile?.(file);
+      if (!window.__hyPdfReader?.isActive?.() && !currentDoc) {
+        docDropzone.classList.remove('hidden');
+        docTranslateAllBtn.classList.remove('hidden');
+      }
       return;
     }
     try {
@@ -886,6 +954,33 @@
     }
   }
 
+  async function openDocumentFromPath(picked) {
+    if (!picked) return;
+    try {
+      showDocError('');
+      if (/\.pdf$/i.test(picked)) {
+        currentDoc = null;
+        docReader.classList.add('hidden');
+        docDropzone.classList.add('hidden');
+        docTranslateAllBtn.classList.add('hidden');
+        docStopBtn.classList.add('hidden');
+        await window.__hyPdfReader?.openFromPath?.(picked);
+        if (!window.__hyPdfReader?.isActive?.() && !currentDoc) {
+          docDropzone.classList.remove('hidden');
+          docTranslateAllBtn.classList.remove('hidden');
+        }
+        return;
+      }
+      const loaded = await invoke('load_text_document', {
+        path: picked,
+        targetLang: currentDocTargetLang(),
+      });
+      applyLoadedDocument(loaded, { kind: 'path', path: picked });
+    } catch (e) {
+      showDocError(String(e));
+    }
+  }
+
   async function triggerImportDocument() {
     // On iOS/Android, Tauri dialog.open returns sandboxed content:// / security-scoped URIs
     // that std::fs::read cannot open directly. Use native WebView <input type="file"> instead.
@@ -893,33 +988,24 @@
       docFileInput.click();
       return;
     }
-    try {
-      if (window.__TAURI__?.dialog?.open) {
+    if (window.__TAURI__?.dialog?.open) {
+      let picked = null;
+      try {
         const path = await window.__TAURI__.dialog.open({
           multiple: false,
           filters: [{ name: 'Documents (PDF, Markdown, TXT, HTML)', extensions: ['pdf', 'md', 'markdown', 'txt', 'html', 'htm'] }],
         });
         if (!path) return;
-        const picked = Array.isArray(path) ? path[0] : path;
-        if (!picked) return;
-        if (/\.pdf$/i.test(picked)) {
-          currentDoc = null;
-          docReader.classList.add('hidden');
-          docDropzone.classList.add('hidden');
-          docTranslateAllBtn.classList.add('hidden');
-          docStopBtn.classList.add('hidden');
-          await window.__hyPdfReader?.openFromPath?.(picked);
-          return;
-        }
-        const loaded = await invoke('load_text_document', {
-          path: picked,
-          targetLang: currentDocTargetLang(),
-        });
-        applyLoadedDocument(loaded, { kind: 'path', path: picked });
+        picked = Array.isArray(path) ? path[0] : path;
+      } catch (_) {
+        // Fall back to standard file input when dialog plugin is unavailable
+        docFileInput.click();
         return;
       }
-    } catch (_) {
-      // Fall back to standard file input
+      if (picked) {
+        await openDocumentFromPath(picked);
+      }
+      return;
     }
     docFileInput.click();
   }
@@ -932,23 +1018,92 @@
     docFileInput.value = '';
   });
 
-  // Drag & Drop document onto doc view
+  // Drag & Drop document onto doc view (HTML5 fallback for browser/dev mode)
   ['dragenter', 'dragover'].forEach((evt) => {
     docView.addEventListener(evt, (ev) => {
       ev.preventDefault();
       docDropzone.classList.add('drag-over');
+      docView.classList.add('drag-over');
     });
   });
-  ['dragleave', 'drop'].forEach((evt) => {
-    docView.addEventListener(evt, (ev) => {
-      ev.preventDefault();
+  docView.addEventListener('dragleave', (ev) => {
+    ev.preventDefault();
+    if (!ev.relatedTarget || !docView.contains(ev.relatedTarget)) {
       docDropzone.classList.remove('drag-over');
-    });
+      docView.classList.remove('drag-over');
+    }
   });
   docView.addEventListener('drop', (ev) => {
+    ev.preventDefault();
+    docDropzone.classList.remove('drag-over');
+    docView.classList.remove('drag-over');
     const f = ev.dataTransfer?.files?.[0];
     if (f) openDocumentFromFileObject(f);
   });
+
+  // Tauri 2 native desktop drag-and-drop (macOS WKWebView / Windows WebView2 / Linux WebKitGTK).
+  // With default dragDropEnabled=true, Wry intercepts OS file drops before HTML5 DOM drop fires,
+  // emitting tauri://drag-{enter,over,drop,leave} with real local filesystem paths.
+  function isSettingsModalOpen() {
+    return Boolean(settingsModal && !settingsModal.classList.contains('hidden'));
+  }
+
+  function handleNativeDragDrop(payload) {
+    if (!payload || !payload.type) return;
+    if (payload.type === 'leave' || payload.type === 'cancel') {
+      clearDragHighlights();
+      return;
+    }
+    if (isSettingsModalOpen() || (activeWorkspace !== 'doc' && activeWorkspace !== 'photo')) {
+      clearDragHighlights();
+      return;
+    }
+    if (payload.type === 'enter' || payload.type === 'over') {
+      if (activeWorkspace === 'doc') {
+        docDropzone.classList.add('drag-over');
+        docView.classList.add('drag-over');
+      } else if (activeWorkspace === 'photo') {
+        photoDropzone.classList.add('drag-over');
+      }
+      return;
+    }
+    if (payload.type === 'drop') {
+      clearDragHighlights();
+      const picked = Array.isArray(payload.paths) ? payload.paths[0] : null;
+      if (!picked) return;
+      if (activeWorkspace === 'doc') {
+        openDocumentFromPath(picked);
+      } else if (activeWorkspace === 'photo') {
+        loadPhotoFromPath(picked);
+      }
+    }
+  }
+
+  function initNativeDragDrop() {
+    const currentWin = window.__TAURI__?.webviewWindow?.getCurrentWebviewWindow?.()
+      || window.__TAURI__?.webview?.getCurrentWebview?.();
+    if (currentWin && typeof currentWin.onDragDropEvent === 'function') {
+      Promise.resolve(currentWin.onDragDropEvent((ev) => {
+        handleNativeDragDrop(ev?.payload);
+      })).catch(() => {});
+      return;
+    }
+    if (window.__TAURI__?.event?.listen) {
+      Promise.resolve(window.__TAURI__.event.listen('tauri://drag-enter', ({ payload }) => {
+        handleNativeDragDrop({ type: 'enter', paths: payload?.paths || [] });
+      })).catch(() => {});
+      Promise.resolve(window.__TAURI__.event.listen('tauri://drag-over', () => {
+        handleNativeDragDrop({ type: 'over' });
+      })).catch(() => {});
+      Promise.resolve(window.__TAURI__.event.listen('tauri://drag-leave', () => {
+        handleNativeDragDrop({ type: 'leave' });
+      })).catch(() => {});
+      Promise.resolve(window.__TAURI__.event.listen('tauri://drag-drop', ({ payload }) => {
+        handleNativeDragDrop({ type: 'drop', paths: payload?.paths || [] });
+      })).catch(() => {});
+    }
+  }
+  initNativeDragDrop();
 
   async function translateSingleBlock(block, bypassCache = false) {
     if (!currentDoc || !block.translatable) return { ok: true };
