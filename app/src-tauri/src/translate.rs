@@ -1147,6 +1147,27 @@ pub struct OfflineModelStatus {
 }
 
 #[cfg_attr(mobile, allow(dead_code))]
+fn is_valid_argos_pkg_dir(path: &Path) -> bool {
+    path.is_dir() && path.join("metadata.json").is_file()
+}
+
+/// Removes broken/empty package subdirectories missing `metadata.json` so a single aborted
+/// install never crashes `argostranslate.package.get_installed_packages()` for healthy packs.
+#[cfg_attr(mobile, allow(dead_code))]
+fn prune_broken_argos_pkg_dirs(root: &Path) {
+    let pkg_dir = root.join("argos-packages");
+    let Ok(rd) = std::fs::read_dir(&pkg_dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if path.is_dir() && !path.join("metadata.json").is_file() {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+}
+
+#[cfg_attr(mobile, allow(dead_code))]
 pub fn installed_argos_packs(root: &Path) -> ArgosInstalledPacks {
     let pkg_dir = root.join("argos-packages");
     if !pkg_dir.is_dir() {
@@ -1155,6 +1176,9 @@ pub fn installed_argos_packs(root: &Path) -> ArgosInstalledPacks {
     let mut packs = ArgosInstalledPacks::default();
     if let Ok(rd) = std::fs::read_dir(&pkg_dir) {
         for entry in rd.flatten() {
+            if !is_valid_argos_pkg_dir(&entry.path()) {
+                continue;
+            }
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
             if name.contains("en_zh") {
                 packs.en_zh = true;
@@ -1855,6 +1879,7 @@ where
 
     std::fs::create_dir_all(app_data_dir)
         .map_err(|e| format!("Failed to create app data dir: {e}"))?;
+    prune_broken_argos_pkg_dirs(app_data_dir);
     let target_venv = app_data_dir.join("argos-venv");
     let target_pkgs = app_data_dir.join("argos-packages");
 
@@ -1866,6 +1891,7 @@ where
                 crate::platform::copy_dir_recursive(&dev_root.join("argos-packages"), &target_pkgs)
                     .map_err(|e| format!("Failed to copy argos-packages into App Data: {e}"))?;
             }
+            prune_broken_argos_pkg_dirs(app_data_dir);
             if !venv_python(&target_venv).is_file() {
                 emit("runtime", Some(25), "Copying lightweight Python runtime into App Data…".into());
                 crate::platform::copy_dir_recursive(&dev_root.join("argos-venv"), &target_venv)
@@ -2155,6 +2181,7 @@ where
             .map_err(|e| format!("Install model failed: {e}"))?;
         let _ = std::fs::remove_file(&model_file);
         if !inst_out.status.success() {
+            prune_broken_argos_pkg_dirs(app_data_dir);
             let err = String::from_utf8_lossy(&inst_out.stderr).trim().to_owned();
             return Err(format!(
                 "Failed to verify Argos {} model: {}",
@@ -2286,6 +2313,7 @@ fn run_local_argos(
     text: &str,
     pair: &ResolvedLangPair,
 ) -> Result<TranslationResult, ()> {
+    prune_broken_argos_pkg_dirs(root);
     let packs = installed_argos_packs(root);
     let steps = argos_pivot_steps(packs, pair.source_code, &pair.target_code).ok_or(())?;
     let steps_spec = steps
@@ -2714,6 +2742,23 @@ fn call_openai_translate(
     }
 }
 
+fn get_bytes_with_retry(url: &str, timeout_secs: u64) -> Result<crate::http::HttpResponse, String> {
+    let mut attempt = 0u8;
+    loop {
+        match crate::http::get_bytes(url, &[], timeout_secs, false) {
+            Ok(res) => return Ok(res),
+            Err(err) => {
+                if attempt == 0 {
+                    attempt += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    continue;
+                }
+                return Err(err);
+            }
+        }
+    }
+}
+
 fn call_mymemory(
     text: &str,
     pair: &ResolvedLangPair,
@@ -2730,7 +2775,7 @@ fn call_mymemory(
             "https://api.mymemory.translated.net/get?q={}&langpair={langpair}",
             percent_encode_utf8(chunk)
         );
-        let output = crate::http::get_bytes(&url, &[], 10, false);
+        let output = get_bytes_with_retry(&url, 25);
         match output {
             Ok(res) if res.is_success() => match parse_mymemory_response(&res.body) {
                 Ok(tr) => translated_chunks.push(tr),
@@ -2765,7 +2810,7 @@ fn call_mymemory(
                     message: Some(format!("MyMemory HTTP error ({}).", res.status)),
                 };
             }
-            Err(_) => {
+            Err(err) => {
                 return TranslationResult {
                     source: text.to_owned(),
                     translation: String::new(),
@@ -2777,10 +2822,9 @@ fn call_mymemory(
                     provider_id,
                     provenance: "translation",
                     network: "offline",
-                    message: Some(
-                        "Online translation failed (offline or unreachable). Local dictionaries still work."
-                            .to_owned(),
-                    ),
+                    message: Some(format!(
+                        "Online translation failed ({err}). Local dictionaries still work."
+                    )),
                 };
             }
         }
@@ -2818,7 +2862,7 @@ fn call_google_free(
             "https://translate.googleapis.com/translate_a/single?client=gtx&sl={sl}&tl={tl}&dt=t&q={}",
             percent_encode_utf8(chunk)
         );
-        match crate::http::get_bytes(&url, &[], 10, false) {
+        match get_bytes_with_retry(&url, 25) {
             Ok(res) if res.is_success() => match parse_google_gtx_response(&res.body) {
                 Ok(tr) => translated_chunks.push(tr),
                 Err(msg) => {
@@ -2858,7 +2902,7 @@ fn call_google_free(
                     message: Some(msg),
                 };
             }
-            Err(_) => {
+            Err(err) => {
                 return TranslationResult {
                     source: text.to_owned(),
                     translation: String::new(),
@@ -2870,10 +2914,9 @@ fn call_google_free(
                     provider_id,
                     provenance: "translation",
                     network: "offline",
-                    message: Some(
-                        "Google Translate (Free) failed (offline or unreachable). Local dictionaries still work."
-                            .to_owned(),
-                    ),
+                    message: Some(format!(
+                        "Google Translate (Free) failed ({err}). Local dictionaries still work."
+                    )),
                 };
             }
         }
@@ -2921,7 +2964,7 @@ fn call_libretranslate_endpoint(
     }
     let no_proxy = crate::http::is_local_or_lan_endpoint(endpoint);
     let payload_bytes = payload.to_string().into_bytes();
-    let output = crate::http::post_json(endpoint, &hdrs, &payload_bytes, 12, no_proxy);
+    let output = crate::http::post_json(endpoint, &hdrs, &payload_bytes, 25, no_proxy);
 
     match output {
         Ok(res) if res.is_success() => {
@@ -2962,7 +3005,20 @@ fn call_libretranslate_endpoint(
                 message: Some("Unexpected response format from translation endpoint.".to_owned()),
             }
         }
-        _ => TranslationResult {
+        Ok(res) => TranslationResult {
+            source: text.to_owned(),
+            translation: String::new(),
+            segments: Vec::new(),
+            source_lang: pair.source_code.to_owned(),
+            target_lang: pair.target_code.clone(),
+            status: "provider_error",
+            provider: provider_label.to_owned(),
+            provider_id,
+            provenance: "translation",
+            network: "online",
+            message: Some(format!("Translation endpoint HTTP error ({}).", res.status)),
+        },
+        Err(err) => TranslationResult {
             source: text.to_owned(),
             translation: String::new(),
             segments: Vec::new(),
@@ -2973,10 +3029,9 @@ fn call_libretranslate_endpoint(
             provider_id,
             provenance: "translation",
             network: "offline",
-            message: Some(
-                "Translation request failed (offline or endpoint unreachable). Local dictionaries still work."
-                    .to_owned(),
-            ),
+            message: Some(format!(
+                "Translation request failed ({err}). Local dictionaries still work."
+            )),
         },
     }
 }
@@ -3085,14 +3140,19 @@ mod tests {
         std::fs::create_dir_all(py.parent().unwrap()).unwrap();
         std::fs::write(&py, b"stub").unwrap();
         let pkgs = dir.join("argos-packages");
-        std::fs::create_dir_all(pkgs.join("translate-en_zh-1_9")).unwrap();
+        let mk_pkg = |name: &str| {
+            let p = pkgs.join(name);
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::write(p.join("metadata.json"), b"{}").unwrap();
+        };
+        mk_pkg("translate-en_zh-1_9");
 
         assert_eq!(installed_argos_directions(&dir), (true, false));
         let partial = offline_model_status(&dir);
         assert_eq!(partial.state, "installed_partial");
         assert!(partial.detail.contains("ZH → EN"));
 
-        std::fs::create_dir_all(pkgs.join("translate-zh_en-1_9")).unwrap();
+        mk_pkg("translate-zh_en-1_9");
         assert_eq!(installed_argos_directions(&dir), (true, true));
         let full = offline_model_status(&dir);
         assert_eq!(full.state, "installed_appdata");
@@ -3103,13 +3163,13 @@ mod tests {
 
         // Independent RU pack status & selective removal
         assert_eq!(full.ru_state, "not_installed");
-        std::fs::create_dir_all(pkgs.join("translate-ru_en-1_9")).unwrap();
+        mk_pkg("translate-ru_en-1_9");
         let ru_partial = offline_model_status(&dir);
         assert_eq!(ru_partial.state, "installed_appdata");
         assert_eq!(ru_partial.ru_state, "partial");
         assert!(ru_partial.ru_en_installed && !ru_partial.en_ru_installed);
 
-        std::fs::create_dir_all(pkgs.join("translate-en_ru-1_9")).unwrap();
+        mk_pkg("translate-en_ru-1_9");
         let ru_full = offline_model_status(&dir);
         assert_eq!(ru_full.state, "installed_appdata");
         assert_eq!(ru_full.ru_state, "installed");
@@ -3123,13 +3183,13 @@ mod tests {
 
         // Independent DE pack status & selective removal
         assert_eq!(after_ru_rm.de_state, "not_installed");
-        std::fs::create_dir_all(pkgs.join("translate-de_en-1_3")).unwrap();
+        mk_pkg("translate-de_en-1_3");
         let de_partial = offline_model_status(&dir);
         assert_eq!(de_partial.state, "installed_appdata");
         assert_eq!(de_partial.de_state, "partial");
         assert!(de_partial.de_en_installed && !de_partial.en_de_installed);
 
-        std::fs::create_dir_all(pkgs.join("translate-en_de-1_3")).unwrap();
+        mk_pkg("translate-en_de-1_3");
         let de_full = offline_model_status(&dir);
         assert_eq!(de_full.state, "installed_appdata");
         assert_eq!(de_full.de_state, "installed");
@@ -3140,6 +3200,41 @@ mod tests {
         assert_eq!(after_de_rm.state, "installed_appdata");
         assert_eq!(after_de_rm.de_state, "not_installed");
         assert!(after_de_rm.en_zh_installed && after_de_rm.zh_en_installed);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ignores_and_prunes_incomplete_argos_package_dirs() {
+        let dir = std::env::temp_dir().join(format!("hy-argos-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let py = venv_python(&dir.join("argos-venv"));
+        std::fs::create_dir_all(py.parent().unwrap()).unwrap();
+        std::fs::write(&py, b"stub").unwrap();
+
+        let pkgs = dir.join("argos-packages");
+        for valid in ["translate-en_zh-1_9", "translate-zh_en-1_9"] {
+            let p = pkgs.join(valid);
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::write(p.join("metadata.json"), b"{}").unwrap();
+        }
+        for broken in ["translate-ru_en-1_9", "translate-en_ru-1_9"] {
+            std::fs::create_dir_all(pkgs.join(broken)).unwrap();
+        }
+
+        let packs = installed_argos_packs(&dir);
+        assert!(packs.en_zh && packs.zh_en);
+        assert!(!packs.ru_en && !packs.en_ru);
+
+        let status = offline_model_status(&dir);
+        assert_eq!(status.state, "installed_appdata");
+        assert_eq!(status.ru_state, "not_installed");
+
+        prune_broken_argos_pkg_dirs(&dir);
+        assert!(pkgs.join("translate-en_zh-1_9").is_dir());
+        assert!(pkgs.join("translate-zh_en-1_9").is_dir());
+        assert!(!pkgs.join("translate-ru_en-1_9").exists());
+        assert!(!pkgs.join("translate-en_ru-1_9").exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
