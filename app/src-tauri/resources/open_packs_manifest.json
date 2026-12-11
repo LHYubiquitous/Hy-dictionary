@@ -56,11 +56,11 @@
       "filename": "cs-terms.hydict.tsv.gz",
       "bundled_resource": "packs/cs-terms.hydict.tsv.gz",
       "entry_count": 4034,
-      "size_bytes": 255092,
+      "size_bytes": 74318,
       "license": "MIT",
       "attribution_url": "https://github.com/skywind3000/ECDICT",
       "download_url": "https://github.com/LHYubiquitous/Hy-dictionary/releases/download/open-packs-v1/cs-terms.hydict.tsv.gz",
-      "sha256": "0fd84cb6a8b9cdaa3f7c85e8d8a2d09c6132d63f4f85a512d957d7b817d4bfac"
+      "sha256": "1068281b506ac89dda150949fc7a2f33a9d0e08353584416032bee20de681b3e"
     },
     {
       "id": "math-stats",
@@ -70,12 +70,12 @@
       "format": "hydict",
       "filename": "math-stats.hydict.tsv.gz",
       "bundled_resource": "packs/math-stats.hydict.tsv.gz",
-      "entry_count": 416,
-      "size_bytes": 27497,
+      "entry_count": 216,
+      "size_bytes": 9526,
       "license": "MIT",
       "attribution_url": "https://github.com/skywind3000/ECDICT",
       "download_url": "https://github.com/LHYubiquitous/Hy-dictionary/releases/download/open-packs-v1/math-stats.hydict.tsv.gz",
-      "sha256": "4f74d55e737bcdf8fb86ba02d0796dae1a8553c9a45eef9384a2c7fadf3f7399"
+      "sha256": "3c9bfb0f0a9c8d44270ad6bdaa80302fa0455717ece9cb73e165e77ef4f9b396"
     },
     {
       "id": "ml-ai",
@@ -85,12 +85,12 @@
       "format": "hydict",
       "filename": "ml-ai.hydict.tsv.gz",
       "bundled_resource": "packs/ml-ai.hydict.tsv.gz",
-      "entry_count": 832,
-      "size_bytes": 31261,
+      "entry_count": 194,
+      "size_bytes": 9227,
       "license": "MIT",
       "attribution_url": "https://github.com/skywind3000/ECDICT",
       "download_url": "https://github.com/LHYubiquitous/Hy-dictionary/releases/download/open-packs-v1/ml-ai.hydict.tsv.gz",
-      "sha256": "0b4ab0180fc52becec100be14af19ccf7ee54be7c78dba46f172e43c11edb228"
+      "sha256": "d9c143e13d3e22bd609b74057c1bc0d0e1c2d21f361c7a8215ac36edb303e6b6"
     },
     {
       "id": "medicine-core",
@@ -101,11 +101,11 @@
       "filename": "medicine-core.hydict.tsv.gz",
       "bundled_resource": "packs/medicine-core.hydict.tsv.gz",
       "entry_count": 3500,
-      "size_bytes": 217394,
+      "size_bytes": 73360,
       "license": "MIT",
       "attribution_url": "https://github.com/skywind3000/ECDICT",
       "download_url": "https://github.com/LHYubiquitous/Hy-dictionary/releases/download/open-packs-v1/medicine-core.hydict.tsv.gz",
-      "sha256": "6204ad627fe36569dc748ccc64f73a5d27a27ad302d371b8adaf0246533ca353"
+      "sha256": "bf100b8299aea299a4b837132df4e075567e09afe2d3f8f3abfc7709ecee9bc3"
     },
     {
       "id": "finance-core",
@@ -116,11 +116,11 @@
       "filename": "finance-core.hydict.tsv.gz",
       "bundled_resource": "packs/finance-core.hydict.tsv.gz",
       "entry_count": 3000,
-      "size_bytes": 125840,
+      "size_bytes": 55546,
       "license": "MIT",
       "attribution_url": "https://github.com/skywind3000/ECDICT",
       "download_url": "https://github.com/LHYubiquitous/Hy-dictionary/releases/download/open-packs-v1/finance-core.hydict.tsv.gz",
-      "sha256": "ec84e5010836591e72957665e79834988a28f11785c398ebe8ff65a72947395d"
+      "sha256": "b9034e9d9f4554080934cea9f52473af7a9d69eff879cbdf16033a9f46ef8847"
     },
     {
       "id": "law-core",
@@ -131,11 +131,11 @@
       "filename": "law-core.hydict.tsv.gz",
       "bundled_resource": "packs/law-core.hydict.tsv.gz",
       "entry_count": 2500,
-      "size_bytes": 145239,
+      "size_bytes": 61423,
       "license": "MIT",
       "attribution_url": "https://github.com/skywind3000/ECDICT",
       "download_url": "https://github.com/LHYubiquitous/Hy-dictionary/releases/download/open-packs-v1/law-core.hydict.tsv.gz",
-      "sha256": "09f33a2b81087be8bb5b038a25cca0eeb720236094dfaab27f54fd14b3ceff25"
+      "sha256": "81207d1274d0d17c332de9629b34c03ab6c0693845828209f875129e4591fe60"
     },
     {
       "id": "ru-zh-core",
@@ -146,11 +146,11 @@
       "filename": "ru-zh-core.hydict.tsv.gz",
       "bundled_resource": "packs/ru-zh-core.hydict.tsv.gz",
       "entry_count": 100,
-      "size_bytes": 4034,
+      "size_bytes": 4094,
       "license": "MIT",
       "attribution_url": "https://github.com/LHYubiquitous/Hy-dictionary",
       "download_url": "https://github.com/LHYubiquitous/Hy-dictionary/releases/download/open-packs-v1/ru-zh-core.hydict.tsv.gz",
-      "sha256": "be157fe76a009524844777e6aa56028e61f51bd9164c07595520728b3cafc7b8"
+      "sha256": "2cbe3948fe9f4808c8c66d6f3e790269fbe416ec044a9c055972098c6bb6da2b"
     }
   ]
 }
