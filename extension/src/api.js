@@ -16,6 +16,28 @@ export const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
 export const DEFAULT_AI_TIMEOUT_MS = 60000;
 export const MAX_QUERY_CHARS = 12000;
 
+export const TARGET_LANGUAGES = Object.freeze([
+  Object.freeze({ id: "auto", label: "Auto 自动" }),
+  Object.freeze({ id: "zh", label: "中文 (简体)" }),
+  Object.freeze({ id: "zh-TW", label: "中文 (繁體)" }),
+  Object.freeze({ id: "en", label: "English 英语" }),
+  Object.freeze({ id: "de", label: "Deutsch 德语" }),
+  Object.freeze({ id: "ru", label: "Русский 俄语" }),
+  Object.freeze({ id: "ja", label: "日本語 日语" }),
+  Object.freeze({ id: "ko", label: "한국어 韩语" }),
+  Object.freeze({ id: "fr", label: "Français 法语" }),
+  Object.freeze({ id: "es", label: "Español 西班牙语" }),
+  Object.freeze({ id: "it", label: "Italiano 意大利语" }),
+  Object.freeze({ id: "pt", label: "Português 葡萄牙语" }),
+  Object.freeze({ id: "ar", label: "العربية 阿拉伯语" }),
+]);
+
+const SUPPORTED_TARGET_LANGS = new Set(TARGET_LANGUAGES.map((l) => l.id));
+
+export function isSupportedTargetLang(code) {
+  return SUPPORTED_TARGET_LANGS.has(String(code || ""));
+}
+
 export const DEFAULT_TRANSLATION_PROVIDERS = Object.freeze([
   Object.freeze({ id: "mymemory", type: "mymemory", name: "MyMemory (Free)", enabled: true }),
   Object.freeze({ id: "deepl", type: "deepl", name: "DeepL API", enabled: false, apiKey: "" }),
@@ -86,7 +108,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   immersiveFabAutoShrink: false,
   immersiveFabEnabled: true,
   immersiveDisplayMode: "bilingual", // "bilingual" | "translated"
-  immersiveTargetLang: "auto", // "auto" | "zh" | "en" | "ru"
+  immersiveTargetLang: "auto", // "auto" | "zh" | "zh-TW" | "en" | "de" | "ru" | "ja" | "ko" | "fr" | "es" | "it" | "pt" | "ar"
   immersiveStyle: DEFAULT_IMMERSIVE_STYLE,
   selectionTranslateDisplay: "inline", // "inline" | "popover"
   popoverMaxHits: 1, // 1 = first dict only (no collapsed cards); 0 = all dicts
@@ -293,7 +315,7 @@ export function normalizeSettings(raw = {}) {
     immersiveDisplayMode: ["bilingual", "translated"].includes(src.immersiveDisplayMode)
       ? src.immersiveDisplayMode
       : "bilingual",
-    immersiveTargetLang: ["auto", "zh", "en", "ru"].includes(src.immersiveTargetLang)
+    immersiveTargetLang: isSupportedTargetLang(src.immersiveTargetLang)
       ? src.immersiveTargetLang
       : "auto",
     immersiveStyle: normalizeImmersiveStyle(src.immersiveStyle),
@@ -337,19 +359,89 @@ export function isLocalEndpointUrl(rawUrl) {
   }
 }
 
+const GERMAN_STRONG_WORDS = new Set([
+  "der", "das", "und", "ist", "sind", "nicht", "mit", "auf", "für", "von", "zu", "den", "dem",
+  "des", "ein", "eine", "einen", "einem", "einer", "ich", "wir", "sie", "auch", "aber", "oder",
+  "wenn", "dass", "wird", "werden", "haben", "habe", "sein", "kann", "muss", "wurde", "sehr",
+  "noch", "schon", "hier", "heute", "diese", "dieser", "dieses", "durch", "unter", "zwischen",
+  "wie", "weil", "nach", "bei", "aus", "über", "vor", "zum", "zur", "kein", "keine", "keinen",
+  "keinem", "keiner", "mein", "meine", "meinen", "dein", "deine", "gibt", "geht", "machen",
+  "bitte", "danke", "hallo", "guten", "morgen", "abend", "würde", "können", "müssen", "möchte",
+  "immer", "wieder", "etwas", "nichts", "alles", "viele", "mehr", "sondern", "jedoch", "obwohl",
+  "damit", "sodass", "während", "gegen", "ohne", "seit", "bis", "warum", "woher", "wohin",
+  "buch", "straße", "übung", "größe",
+]);
+
+const GERMAN_SOFT_WORDS = new Set([
+  "die", "was", "war", "hat", "bin", "du", "er", "es", "ihr", "als", "um", "im", "am", "ins",
+  "vom", "beim", "mir", "mich", "dir", "dich", "uns", "euch", "ihm", "ihn", "tag", "alle",
+]);
+
+const ENGLISH_STOPWORDS = new Set([
+  "the", "and", "is", "are", "that", "with", "this", "from", "have", "has", "had", "for", "not",
+  "you", "your", "they", "their", "them", "would", "could", "should", "about", "into", "which",
+  "there", "where", "what", "when", "while", "because", "through", "before", "after", "between",
+  "these", "those", "been", "being", "were", "will", "does", "did", "we", "she", "he", "his",
+  "her", "our", "its", "of", "to", "it", "but", "or", "if", "very", "just", "only", "also",
+  "more", "most", "some", "many", "other", "than", "then", "him", "out", "over", "under",
+  "again", "here", "how", "why", "who", "all", "any", "both", "each", "few", "such", "own",
+  "same", "too", "can", "may", "might", "must", "don't", "doesn't", "didn't", "won't", "can't",
+  "isn't", "aren't", "i'm", "it's", "we're", "they're", "hello", "please", "thank", "thanks",
+]);
+
+function isGermanLatin(text) {
+  const words = (String(text || "").match(/[A-Za-z\u00C0-\u024F]+(?:['’][A-Za-z\u00C0-\u024F]+)*/g) || [])
+    .map((w) => w.replace(/’/g, "'").toLowerCase());
+  if (!words.length) return false;
+  if (words.length === 1 && (words[0] === "über" || words[0] === "naïve" || words[0] === "café" || words[0] === "résumé")) {
+    return false;
+  }
+  let deScore = 0;
+  let enScore = 0;
+  for (const w of words) {
+    if (w.includes("ß")) deScore += 4;
+    else if (w !== "über" && /[äöü]/.test(w)) deScore += 2;
+    if (GERMAN_STRONG_WORDS.has(w)) deScore += 2;
+    else if (GERMAN_SOFT_WORDS.has(w)) deScore += 1;
+    if (ENGLISH_STOPWORDS.has(w)) enScore += 2;
+    if (
+      (w.length >= 7 && w.endsWith("ung")) ||
+      (w.length >= 6 && (w.endsWith("heit") || w.endsWith("keit") || w.endsWith("schaft")))
+    ) {
+      deScore += 2;
+    }
+  }
+  return deScore >= 2 && deScore > enScore;
+}
+
 export function detectScriptLang(text) {
   let cjk = 0;
+  let kana = 0;
+  let hangul = 0;
   let cyrillic = 0;
+  let arabic = 0;
   let latin = 0;
   for (const ch of String(text || "")) {
     const code = ch.codePointAt(0);
-    if (code >= 0x4e00 && code <= 0x9fff) cjk += 1;
+    if ((code >= 0x3040 && code <= 0x30ff) || (code >= 0x31f0 && code <= 0x31ff)) kana += 1;
+    else if ((code >= 0xac00 && code <= 0xd7af) || (code >= 0x1100 && code <= 0x11ff)) hangul += 1;
+    else if (code >= 0x4e00 && code <= 0x9fff) cjk += 1;
     else if (code >= 0x0400 && code <= 0x04ff) cyrillic += 1;
-    else if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) latin += 1;
+    else if (code >= 0x0600 && code <= 0x06ff) arabic += 1;
+    else if (
+      (code >= 65 && code <= 90) ||
+      (code >= 97 && code <= 122) ||
+      (code >= 0x00c0 && code <= 0x024f)
+    ) {
+      latin += 1;
+    }
   }
+  if (kana > 0 && kana + cjk >= latin) return "ja";
+  if (hangul > 0 && hangul >= latin) return "ko";
   if (cjk > 0 && cjk * 2 >= latin + cyrillic) return "zh";
   if (cyrillic > 0 && cyrillic >= latin) return "ru";
-  if (latin > 0) return "en";
+  if (arabic > 0 && arabic >= latin) return "ar";
+  if (latin > 0) return isGermanLatin(text) ? "de" : "en";
   return "en";
 }
 
@@ -359,38 +451,51 @@ export function isPrimarilyChinese(text) {
 
 export function resolveTranslationDirection(text, targetLang = "auto") {
   const detected = detectScriptLang(text);
-  const tgt = ["zh", "en", "ru"].includes(targetLang) ? targetLang : "auto";
-  if (tgt === "zh") {
-    return { source: detected === "zh" ? "en" : detected, target: "zh" };
+  const tgt = isSupportedTargetLang(targetLang) ? targetLang : "auto";
+  if (tgt !== "auto") {
+    if (tgt === "zh") {
+      return { source: detected === "zh" ? "en" : detected, target: "zh" };
+    }
+    if (tgt === "en") {
+      return { source: detected === "en" ? "zh" : detected, target: "en" };
+    }
+    return { source: detected === tgt ? "zh" : detected, target: tgt };
   }
-  if (tgt === "en") {
-    return { source: detected === "en" ? "zh" : detected, target: "en" };
-  }
-  if (tgt === "ru") {
-    return { source: detected === "ru" ? "zh" : detected, target: "ru" };
-  }
-  // auto: RU -> ZH, EN -> ZH, ZH -> EN
+  // auto: ZH -> EN; all other detected languages (EN/DE/RU/JA/KO/AR/...) -> ZH
   if (detected === "zh") return { source: "zh", target: "en" };
-  if (detected === "ru") return { source: "ru", target: "zh" };
-  return { source: "en", target: "zh" };
+  return { source: detected, target: "zh" };
 }
 
+const LANG_DISPLAY_NAMES = Object.freeze({
+  zh: "Simplified Chinese (简体中文)",
+  "zh-TW": "Traditional Chinese (繁體中文)",
+  en: "English",
+  de: "German (Deutsch)",
+  ru: "Russian (Русский)",
+  ja: "Japanese (日本語)",
+  ko: "Korean (한국어)",
+  fr: "French (Français)",
+  es: "Spanish (Español)",
+  it: "Italian (Italiano)",
+  pt: "Portuguese (Português)",
+  ar: "Arabic (العربية)",
+});
+
 function langDisplayName(code) {
-  if (code === "zh") return "Simplified Chinese (简体中文)";
-  if (code === "ru") return "Russian (Русский)";
-  return "English";
+  return LANG_DISPLAY_NAMES[code] || "English";
 }
 
 function toMyMemoryCode(code) {
   if (code === "zh") return "zh-CN";
-  if (code === "ru") return "ru";
-  return "en";
+  if (code === "zh-TW") return "zh-TW";
+  return LANG_DISPLAY_NAMES[code] ? code : "en";
 }
 
 function toDeepLCode(code) {
   if (code === "zh") return "ZH";
-  if (code === "ru") return "RU";
-  return "EN";
+  if (code === "zh-TW") return "ZH-HANT";
+  if (code === "pt") return "PT-PT";
+  return LANG_DISPLAY_NAMES[code] ? code.toUpperCase() : "EN";
 }
 
 export function isSentenceQuery(text) {
@@ -1673,7 +1778,7 @@ export async function hybridTranslatePhoto(params, rawSettings, opts = {}) {
     };
   }
 
-  const targetLang = ["auto", "zh", "en", "ru"].includes(params.targetLang)
+  const targetLang = isSupportedTargetLang(params.targetLang)
     ? params.targetLang
     : "auto";
   const engine = params.engine && params.engine !== "auto" ? String(params.engine) : null;
@@ -1754,13 +1859,9 @@ export async function hybridTranslatePhoto(params, rawSettings, opts = {}) {
   }
 
   const targetHint =
-    targetLang === "zh"
-      ? "Simplified Chinese (简体中文)"
-      : targetLang === "en"
-        ? "English"
-        : targetLang === "ru"
-          ? "Russian (Русский)"
-          : "auto (translate English or Russian to Simplified Chinese, or Chinese to English)";
+    targetLang !== "auto"
+      ? langDisplayName(targetLang)
+      : "auto (translate foreign text such as English/German/Russian/Japanese/Korean to Simplified Chinese, or Chinese to English)";
 
   const headers = { "Content-Type": "application/json" };
   if (aiModel.apiKey) headers.Authorization = `Bearer ${aiModel.apiKey}`;

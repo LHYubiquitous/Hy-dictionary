@@ -19,6 +19,7 @@ import {
 import {
   DEFAULT_IMMERSIVE_STYLE,
   DEFAULT_SETTINGS,
+  TARGET_LANGUAGES,
   checkBridgeHealth,
   detectScriptLang,
   fetchStandaloneAiModels,
@@ -1569,4 +1570,86 @@ test("build_safari.mjs parses CLI options, builds Xcode args, and brands generat
   } finally {
     fs.rmSync(tmpProj, { recursive: true, force: true });
   }
+});
+
+test("Multi-language dropdown (DE/JA/KO/FR/ZH-TW/...) across api, shared, options, sidepanel, and background", async () => {
+  const shared = loadSharedModule();
+  assert.ok(Array.isArray(TARGET_LANGUAGES) && TARGET_LANGUAGES.length >= 10);
+  assert.deepEqual(
+    [...shared.TARGET_LANGUAGES.map((l) => l.id)],
+    TARGET_LANGUAGES.map((l) => l.id)
+  );
+
+  // Script detection & direction routing
+  assert.equal(detectScriptLang("Das ist eine große Übung für uns."), "de");
+  assert.equal(detectScriptLang("今日はいい天気ですね。"), "ja");
+  assert.equal(detectScriptLang("오늘 날씨가 정말 좋네요."), "ko");
+  assert.equal(detectScriptLang("مرحبا بالعالم"), "ar");
+
+  assert.deepEqual(resolveTranslationDirection("Das ist eine große Übung für uns.", "auto"), {
+    source: "de",
+    target: "zh",
+  });
+  assert.deepEqual(resolveTranslationDirection("今天天气很好", "de"), { source: "zh", target: "de" });
+  assert.deepEqual(resolveTranslationDirection("Hello world", "ja"), { source: "en", target: "ja" });
+  assert.deepEqual(resolveTranslationDirection("今天天气很好", "zh-TW"), { source: "zh", target: "zh-TW" });
+
+  // shared.js paragraph filtering
+  assert.equal(shared.isTranslatableParagraph("Das ist eine große Übung für uns.", "auto"), true);
+  assert.equal(shared.isTranslatableParagraph("Das ist eine große Übung für uns.", "de"), false);
+  assert.equal(shared.isTranslatableParagraph("Das ist eine große Übung für uns.", "zh"), true);
+  assert.equal(shared.isTranslatableParagraph("今日はいい天気ですね。", "ja"), false);
+  assert.equal(shared.isTranslatableParagraph("今日はいい天気ですね。", "zh"), true);
+
+  // MyMemory & DeepL routing for German & Traditional Chinese
+  const mmUrls = [];
+  const mmDeZh = await translateStandalone("Das ist eine große Übung für uns.", DEFAULT_SETTINGS, {
+    targetLang: "auto",
+    fetchImpl: async (url) => {
+      mmUrls.push(url);
+      return jsonResponse({ responseData: { translatedText: "这对我们来说是一个很好的练习。" } });
+    },
+  });
+  assert.equal(mmDeZh.status, "translated");
+  assert.ok(mmUrls[0].includes("langpair=de%7Czh-CN"));
+
+  const dlTw = await translateStandalone(
+    "Hello world",
+    {
+      ...DEFAULT_SETTINGS,
+      standaloneDefaultService: "provider:deepl",
+      standaloneProviders: [
+        { id: "deepl", type: "deepl", name: "DeepL", enabled: true, apiKey: "k:fx" },
+      ],
+    },
+    {
+      targetLang: "zh-TW",
+      fetchImpl: async (_url, init) => {
+        assert.ok(String(init.body).includes("target_lang=ZH-HANT"));
+        return jsonResponse({ translations: [{ text: "你好世界" }] });
+      },
+    }
+  );
+  assert.equal(dlTw.status, "translated");
+
+  // Options & Side Panel HTML dropdowns include every language ID
+  const optionsHtml = fs.readFileSync(path.join(EXT_ROOT, "src", "options", "options.html"), "utf8");
+  const sidepanelHtml = fs.readFileSync(path.join(EXT_ROOT, "src", "sidepanel", "sidepanel.html"), "utf8");
+  for (const lang of TARGET_LANGUAGES) {
+    assert.ok(optionsHtml.includes(`value="${lang.id}"`), `options.html missing ${lang.id}`);
+    assert.ok(sidepanelHtml.includes(`value="${lang.id}"`), `sidepanel.html missing ${lang.id}`);
+  }
+
+  // Background HY_UPDATE_UI_PREFS accepts new target language codes such as "de" and "ja"
+  let stored = { ...DEFAULT_SETTINGS };
+  const ctrl = createBackgroundController({
+    loadSettings: async () => stored,
+    saveSettings: async (next) => { stored = next; },
+  });
+  const rDe = await ctrl.handleMessage(
+    { type: "HY_UPDATE_UI_PREFS", patch: { immersiveTargetLang: "de" } },
+    { url: "https://example.de/" }
+  );
+  assert.equal(rDe.ok, true);
+  assert.equal(rDe.config.immersiveTargetLang, "de");
 });

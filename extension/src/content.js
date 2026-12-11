@@ -20,6 +20,7 @@
 
   const {
     AI_TASKS,
+    TARGET_LANGUAGES,
     DEFAULT_IMMERSIVE_STYLE,
     normalizeImmersiveStyle,
     applyImmersiveBlockStyle,
@@ -403,32 +404,34 @@
     dispRow.appendChild(dispSeg);
     fabPanel.appendChild(dispRow);
 
-    // Target language row
+    // Target language dropdown (supports all configured languages cleanly)
     const langRow = el(document, "div", "hy-fab-row");
     langRow.appendChild(el(document, "div", "hy-fab-row-label", "Target 目标语言"));
-    const langSeg = el(document, "div", "hy-seg");
+    const langSelect = el(document, "select", "hy-fab-select");
+    langSelect.setAttribute("aria-label", "Target language");
     const curLang = publicConfig.immersiveTargetLang || "auto";
-    for (const opt of [
-      { id: "auto", label: "Auto" },
-      { id: "zh", label: "中文" },
-      { id: "en", label: "EN" },
-      { id: "ru", label: "RU 俄语" },
-    ]) {
-      const b = el(
-        document,
-        "button",
-        `hy-btn${curLang === opt.id ? " hy-seg-active" : ""}`,
-        opt.label
-      );
-      b.type = "button";
-      b.addEventListener("click", () => {
-        publicConfig.immersiveTargetLang = opt.id;
-        saveUiPrefs({ immersiveTargetLang: opt.id });
-        renderFabPanel(false);
-      });
-      langSeg.appendChild(b);
+    const langOpts = Array.isArray(TARGET_LANGUAGES) && TARGET_LANGUAGES.length > 0
+      ? TARGET_LANGUAGES
+      : [
+          { id: "auto", label: "Auto 自动" },
+          { id: "zh", label: "中文 (简体)" },
+          { id: "en", label: "English 英语" },
+          { id: "de", label: "Deutsch 德语" },
+          { id: "ru", label: "Русский 俄语" },
+        ];
+    for (const opt of langOpts) {
+      const optionEl = el(document, "option", "", opt.label);
+      optionEl.value = opt.id;
+      if (curLang === opt.id) optionEl.selected = true;
+      langSelect.appendChild(optionEl);
     }
-    langRow.appendChild(langSeg);
+    langSelect.value = curLang;
+    langSelect.addEventListener("change", () => {
+      const nextLang = langSelect.value || "auto";
+      publicConfig.immersiveTargetLang = nextLang;
+      saveUiPrefs({ immersiveTargetLang: nextLang });
+    });
+    langRow.appendChild(langSelect);
     fabPanel.appendChild(langRow);
 
     // Quick translation style controls (preset, font size, color swatches)

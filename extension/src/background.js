@@ -15,6 +15,7 @@ import {
   hybridTranslate,
   hybridTranslateBatch,
   hybridTranslatePhoto,
+  isSupportedTargetLang,
   normalizeImmersiveStyle,
   normalizeSettings,
   openInDesktop,
@@ -155,7 +156,7 @@ export function createBackgroundController({
         if (["bilingual", "translated"].includes(patch.immersiveDisplayMode)) {
           next.immersiveDisplayMode = patch.immersiveDisplayMode;
         }
-        if (["auto", "zh", "en", "ru"].includes(patch.immersiveTargetLang)) {
+        if (isSupportedTargetLang(patch.immersiveTargetLang)) {
           next.immersiveTargetLang = patch.immersiveTargetLang;
         }
         if (patch.immersiveStyle && typeof patch.immersiveStyle === "object") {
