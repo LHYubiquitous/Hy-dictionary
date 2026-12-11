@@ -213,44 +213,55 @@ async fn import_dictionary(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<SourceDto>, String> {
-    import_dictionary_files(path, None, app, state).await
+    import_dictionary_files(Some(path), None, None, app, state).await
 }
 
 #[tauri::command]
 async fn import_dictionary_files(
-    mdx_path: String,
+    mdx_path: Option<String>,
     extra_paths: Option<Vec<String>>,
+    paths: Option<Vec<String>>,
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<SourceDto>, String> {
-    let use_managed_copy = platform::is_mobile()
-        || mdx_path.starts_with("content://")
-        || mdx_path.starts_with("file://");
-
     let (index_dir, app_data_dir, existing_snapshot) = {
         let inner = lock(&state)?;
         let snapshot = Catalog::load(&inner.catalog_path).unwrap_or_default();
         (inner.index_dir.clone(), inner.app_data_dir.clone(), snapshot)
     };
-    let extras = extra_paths.unwrap_or_default();
     let app_clone = app.clone();
 
-    let (source, opened, store) = tauri::async_runtime::spawn_blocking(move || {
+    let (source, opened, store, use_managed_copy) = tauri::async_runtime::spawn_blocking(move || {
+        let (resolved_mdx, resolved_extras) = if let Some(all_paths) = paths.filter(|v| !v.is_empty()) {
+            mobile_import::partition_picked_files_with(&all_paths, &mut |u| {
+                mobile_bridge::resolve_display_name(u)
+            })?
+        } else {
+            let mdx = mdx_path
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| "No dictionary file selected.".to_owned())?;
+            (mdx, extra_paths.unwrap_or_default())
+        };
+
+        let use_managed_copy = platform::is_mobile()
+            || resolved_mdx.starts_with("content://")
+            || resolved_mdx.starts_with("file://");
+
         let source = if use_managed_copy {
             mobile_import::stage_and_install_managed(
                 &app_data_dir,
                 &existing_snapshot,
-                &mdx_path,
-                &extras,
+                &resolved_mdx,
+                &resolved_extras,
                 |p| mobile_import::open_picked_file(&app_clone, p),
             )?
         } else {
-            let mdx_input = PathBuf::from(&mdx_path);
+            let mdx_input = PathBuf::from(&resolved_mdx);
             catalog::inspect(&mdx_input).map_err(|e| describe(&e))?
         };
         let opened = open_source(&index_dir, &source.mdx);
         let store = ResourceStore::open_for_source(&source.mdx, source.mdd.as_deref());
-        Ok::<_, String>((source, opened, store))
+        Ok::<_, String>((source, opened, store, use_managed_copy))
     })
     .await
     .map_err(|e| format!("import task failed: {e}"))??;
@@ -1931,6 +1942,11 @@ fn export_document_bilingual(
     Ok(content)
 }
 
+#[tauri::command]
+fn share_export_file(filename: String, content: String, mime: String) -> Result<bool, String> {
+    mobile_bridge::share_export_file(&filename, &content, &mime)
+}
+
 fn load_translation_settings(path: &std::path::Path) -> TranslationSettings {
     let mut settings: TranslationSettings = std::fs::read_to_string(path)
         .ok()
@@ -2314,6 +2330,7 @@ pub fn run() {
             hydrate_pdf_cache,
             reconstruct_pdf_page,
             export_document_bilingual,
+            share_export_file,
             search
         ])
         .build(tauri::generate_context!())
