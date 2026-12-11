@@ -100,3 +100,76 @@ fn dictionary_open_handles_dsl_and_structured_russian_lookup() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dictionary_open_handles_dsl_and_structured_german_lookup() {
+    let dsl = r#"#NAME "DE-ZH Integration Sample"
+#INDEX_LANGUAGE "German"
+#CONTENTS_LANGUAGE "Chinese"
+
+Straße
+	[t]ˈʃtʁaːsə[/t]
+	[m1][p]f[/p] [trn]街道，马路[/trn][/m]
+	[m2][ex]Die Straße ist breit. — 这条街道很宽。[/ex][/m]
+
+Haus
+	[t]haʊ̯s[/t]
+	[m1][p]n[/p] [trn]房子，房屋[/trn][/m]
+
+aufmachen
+	[m1][p]v.[/p] [trn]打开，开启[/trn][/m]
+
+groß
+	[m1][p]adj.[/p] [trn]大的，伟大的[/trn][/m]
+
+Übung
+	[m1][p]f[/p] [trn]练习，训练[/trn][/m]
+"#;
+
+    let dir = std::env::temp_dir().join(format!("hy-dsl-de-it-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dsl_path = dir.join("de-zh-sample.dsl");
+    std::fs::write(&dsl_path, dsl.as_bytes()).unwrap();
+
+    let (dict, _state) = Dictionary::open_indexed(&dsl_path, &dir).unwrap();
+    assert_eq!(dict.entry_count(), 5);
+
+    // Exact + lowercase umlaut lookup
+    let hits = dict.lookup("straße").unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].headword, "Straße");
+    assert_eq!(hits[0].match_kind, MatchKind::Exact);
+
+    let parsed = structured::extract(&hits[0].raw);
+    assert_eq!(parsed.status, structured::StructuredStatus::Structured);
+    assert!(parsed.phonetics.iter().any(|p| p.ipa.contains("ˈʃtʁaːsə")));
+    assert!(!parsed.groups.is_empty());
+    let clean_html = sanitize::sanitize_entry_html(&hits[0].raw, 1);
+    assert!(clean_html.contains("街道"));
+
+    // ß <-> ss, umlaut plural, separable Partizip II, comparative, ASCII umlaut fallback
+    assert_eq!(dict.lookup("Strasse").unwrap()[0].headword, "Straße");
+    assert_eq!(dict.lookup("häuser").unwrap()[0].headword, "Haus");
+    assert_eq!(dict.lookup("aufgemacht").unwrap()[0].headword, "aufmachen");
+    assert_eq!(dict.lookup("größten").unwrap()[0].headword, "groß");
+    assert_eq!(dict.lookup("uebung").unwrap()[0].headword, "Übung");
+
+    if let Ok(real_path) = std::env::var("HY_TEST_REAL_DE_DSL") {
+        let p = PathBuf::from(&real_path);
+        if p.exists() {
+            let real_dict = Dictionary::open(&p).expect("open real DE-ZH .dsl.gz");
+            assert!(
+                real_dict.entry_count() >= 5_000,
+                "expected >= 5000 real DE-ZH entries, got {}",
+                real_dict.entry_count()
+            );
+            for query in ["Straße", "Strasse", "häuser", "aufgemacht", "größten"] {
+                let hits = real_dict.lookup(query).expect("lookup real DE query");
+                assert!(!hits.is_empty(), "real DE-ZH dictionary missed `{query}`");
+            }
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
