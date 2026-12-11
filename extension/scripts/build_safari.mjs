@@ -452,6 +452,37 @@ function findBuiltApp(rootDir) {
   return null;
 }
 
+export function buildMacosEntitlementsPlist({ isExtension = false } = {}) {
+  const extra = isExtension
+    ? "  <key>com.apple.security.network.client</key>\n  <true/>\n"
+    : "";
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.app-sandbox</key>
+  <true/>
+${extra}</dict>
+</plist>
+`;
+}
+
+export function buildCodesignArgs({ targetPath, entitlementsPath = null, signingIdentity = "-" }) {
+  const id = String(signingIdentity || "").trim();
+  const useDeveloperId = Boolean(id && id !== "-");
+  const args = ["--force"];
+  if (useDeveloperId) {
+    args.push("--options", "runtime", "--timestamp", "--sign", id);
+  } else {
+    args.push("--sign", "-");
+  }
+  if (entitlementsPath) {
+    args.push("--entitlements", entitlementsPath);
+  }
+  args.push(targetPath);
+  return args;
+}
+
 function packageMacosBuild({ xcodeproj, version, macosOnly, outDir, distDir }) {
   const derivedDataPath = path.join(outDir, "DerivedData-macOS");
   fs.rmSync(derivedDataPath, { recursive: true, force: true });
@@ -471,6 +502,12 @@ function packageMacosBuild({ xcodeproj, version, macosOnly, outDir, distDir }) {
     throw new Error(`Expected built macOS app "${APP_NAME}.app" under ${productsDir}`);
   }
 
+  // Write App Sandbox entitlements required by macOS PlugInKit (pkd) to register .appex
+  const appEntitlementsPath = path.join(outDir, "macos-app.entitlements");
+  const appexEntitlementsPath = path.join(outDir, "macos-appex.entitlements");
+  fs.writeFileSync(appEntitlementsPath, buildMacosEntitlementsPlist({ isExtension: false }), "utf8");
+  fs.writeFileSync(appexEntitlementsPath, buildMacosEntitlementsPlist({ isExtension: true }), "utf8");
+
   // Sign nested .appex bundles first, then sign the outer .app (Apple Developer ID when configured, else ad-hoc).
   const signingIdentity = String(process.env.APPLE_SIGNING_IDENTITY || "").trim();
   const useDeveloperId = Boolean(signingIdentity && signingIdentity !== "-");
@@ -482,26 +519,35 @@ function packageMacosBuild({ xcodeproj, version, macosOnly, outDir, distDir }) {
         .map((ent) => path.join(plugInsDir, ent.name))
     : [];
 
-  const signTarget = (targetPath) => {
-    const args = useDeveloperId
-      ? ["--force", "--options", "runtime", "--timestamp", "--sign", signingIdentity, targetPath]
-      : ["--force", "--sign", "-", targetPath];
-    execFileSync("codesign", args, { stdio: "inherit" });
-  };
-
   console.log(
     useDeveloperId
       ? `Signing macOS Safari app and ${appexTargets.length} extension bundle(s) with Developer ID...`
-      : `Ad-hoc signing macOS Safari app and ${appexTargets.length} extension bundle(s)...`
+      : `Ad-hoc signing macOS Safari app and ${appexTargets.length} extension bundle(s) with App Sandbox entitlements...`
   );
   for (const appex of appexTargets) {
-    signTarget(appex);
+    execFileSync(
+      "codesign",
+      buildCodesignArgs({ targetPath: appex, entitlementsPath: appexEntitlementsPath, signingIdentity }),
+      { stdio: "inherit" }
+    );
   }
-  signTarget(builtApp);
+  execFileSync(
+    "codesign",
+    buildCodesignArgs({ targetPath: builtApp, entitlementsPath: appEntitlementsPath, signingIdentity }),
+    { stdio: "inherit" }
+  );
 
   execFileSync("codesign", ["--verify", "--deep", "--strict", "--verbose=2", builtApp], {
     stdio: "inherit",
   });
+  for (const appex of appexTargets) {
+    const entOut = execFileSync("codesign", ["-d", "--entitlements", "-", appex], {
+      encoding: "utf8",
+    });
+    if (!entOut.includes("com.apple.security.app-sandbox")) {
+      throw new Error(`Signed Safari .appex is missing com.apple.security.app-sandbox entitlement: ${appex}`);
+    }
+  }
 
   fs.mkdirSync(distDir, { recursive: true });
   const zipPath = path.join(distDir, `hy-dictionary-safari-macos-v${version}.zip`);

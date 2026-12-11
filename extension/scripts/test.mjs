@@ -8,7 +8,9 @@ import { fileURLToPath } from "node:url";
 
 import { buildAll, buildSafariManifest, bundleSafariBackground } from "./build.mjs";
 import {
+  buildCodesignArgs,
   buildConverterArgs,
+  buildMacosEntitlementsPlist,
   buildXcodeBuildArgs,
   customizeSafariXcodeProject,
   parseArgs,
@@ -1459,6 +1461,37 @@ test("build_safari.mjs parses CLI options, builds Xcode args, and brands generat
   assert.ok(iosArgs.includes("-sdk"));
   assert.ok(iosArgs.includes("iphoneos"));
   assert.ok(iosArgs.includes("generic/platform=iOS"));
+
+  const appEnt = buildMacosEntitlementsPlist({ isExtension: false });
+  assert.ok(appEnt.includes("<key>com.apple.security.app-sandbox</key>"));
+  assert.equal(appEnt.includes("network.client"), false);
+
+  const appexEnt = buildMacosEntitlementsPlist({ isExtension: true });
+  assert.ok(appexEnt.includes("<key>com.apple.security.app-sandbox</key>"));
+  assert.ok(appexEnt.includes("<key>com.apple.security.network.client</key>"));
+
+  const adhocSignArgs = buildCodesignArgs({
+    targetPath: "/tmp/Ext.appex",
+    entitlementsPath: "/tmp/appex.entitlements",
+    signingIdentity: "-",
+  });
+  assert.deepEqual(adhocSignArgs, [
+    "--force",
+    "--sign",
+    "-",
+    "--entitlements",
+    "/tmp/appex.entitlements",
+    "/tmp/Ext.appex",
+  ]);
+
+  const devSignArgs = buildCodesignArgs({
+    targetPath: "/tmp/App.app",
+    entitlementsPath: "/tmp/app.entitlements",
+    signingIdentity: "Developer ID Application: Example",
+  });
+  assert.ok(devSignArgs.includes("--options"));
+  assert.ok(devSignArgs.includes("runtime"));
+  assert.ok(devSignArgs.includes("--entitlements"));
 
   // Synthetic Xcode project fixture customized by customizeSafariXcodeProject
   const tmpProj = fs.mkdtempSync(path.join(os.tmpdir(), "hy-safari-xcode-"));
