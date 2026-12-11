@@ -2996,17 +2996,54 @@ aiRunBtn.addEventListener('click', async () => {
 const offlinePkgRow = document.getElementById('offline-pkg-row');
 const offlinePkgPill = document.getElementById('offline-pkg-pill');
 const offlinePkgDetail = document.getElementById('offline-pkg-detail');
+const offlinePkgProgressWrap = document.getElementById('offline-pkg-progress-wrap');
+const offlinePkgProgressBar = document.getElementById('offline-pkg-progress-bar');
 const offlinePkgInstall = document.getElementById('offline-pkg-install');
 const offlinePkgRemove = document.getElementById('offline-pkg-remove');
 const offlineRuPkgRow = document.getElementById('offline-ru-pkg-row');
 const offlineRuPkgPill = document.getElementById('offline-ru-pkg-pill');
 const offlineRuPkgDetail = document.getElementById('offline-ru-pkg-detail');
+const offlineRuPkgProgressWrap = document.getElementById('offline-ru-pkg-progress-wrap');
+const offlineRuPkgProgressBar = document.getElementById('offline-ru-pkg-progress-bar');
 const offlineRuPkgInstall = document.getElementById('offline-ru-pkg-install');
 const offlineRuPkgRemove = document.getElementById('offline-ru-pkg-remove');
 let offlineInstallTarget = 'en-zh';
 
+function setOfflineProgressUi(pack, percent, stage) {
+  const isRu = pack === 'ru';
+  const wrap = isRu ? offlineRuPkgProgressWrap : offlinePkgProgressWrap;
+  const bar = isRu ? offlineRuPkgProgressBar : offlinePkgProgressBar;
+  const pill = isRu ? offlineRuPkgPill : offlinePkgPill;
+  if (!wrap || !bar) return;
+  if (stage === 'idle') {
+    wrap.classList.add('hidden');
+    bar.classList.remove('indeterminate');
+    bar.style.width = '0%';
+    wrap.setAttribute('aria-valuenow', '0');
+    return;
+  }
+  wrap.classList.remove('hidden');
+  if (typeof percent === 'number' && Number.isFinite(percent)) {
+    const pct = Math.max(0, Math.min(100, Math.round(percent)));
+    bar.classList.remove('indeterminate');
+    bar.style.width = `${pct}%`;
+    wrap.setAttribute('aria-valuenow', String(pct));
+    if (pill) {
+      if (stage === 'verifying') pill.textContent = `Verifying ${pct}%`;
+      else if (stage === 'downloading') pill.textContent = `Downloading ${pct}%`;
+      else if (stage === 'done') pill.textContent = 'Installed ✓';
+      else pill.textContent = `Installing ${pct}%`;
+    }
+  } else {
+    bar.classList.add('indeterminate');
+    if (pill) pill.textContent = stage === 'verifying' ? 'Verifying…' : 'Installing…';
+  }
+}
+
 function renderOfflineModelStatus(st) {
   if (!st) return;
+  setOfflineProgressUi('en-zh', null, 'idle');
+  setOfflineProgressUi('ru', null, 'idle');
   offlinePkgDetail.textContent = st.detail || '';
   if (st.state === 'installed_appdata') {
     offlinePkgPill.textContent = 'Installed ✓';
@@ -3052,11 +3089,25 @@ function renderOfflineModelStatus(st) {
 if (window.__TAURI__?.event?.listen) {
   window.__TAURI__.event.listen('offline-model-progress', ({ payload }) => {
     if (!payload) return;
-    if (offlineInstallTarget === 'ru' && offlineRuPkgDetail) {
-      offlineRuPkgDetail.textContent = String(payload);
-    } else {
-      offlinePkgDetail.textContent = String(payload);
+    let pack = offlineInstallTarget;
+    let message = '';
+    let percent = null;
+    let stage = 'runtime';
+    if (typeof payload === 'string') {
+      message = payload;
+    } else if (typeof payload === 'object') {
+      if (payload.pack === 'ru' || payload.pack === 'en-zh') pack = payload.pack;
+      message = String(payload.message || '');
+      if (typeof payload.percent === 'number') percent = payload.percent;
+      if (payload.stage) stage = String(payload.stage);
     }
+    if (!message) return;
+    if (pack === 'ru' && offlineRuPkgDetail) {
+      offlineRuPkgDetail.textContent = message;
+    } else {
+      offlinePkgDetail.textContent = message;
+    }
+    setOfflineProgressUi(pack, percent, stage);
   });
   window.__TAURI__.event.listen('bridge-open-query', ({ payload }) => {
     const query = String(payload || '').trim();
@@ -3135,11 +3186,13 @@ offlinePkgInstall.addEventListener('click', async () => {
   offlineInstallTarget = 'en-zh';
   offlinePkgInstall.disabled = true;
   if (offlineRuPkgInstall) offlineRuPkgInstall.disabled = true;
-  offlinePkgPill.textContent = 'Installing…';
+  offlinePkgPill.textContent = 'Installing 1%';
   offlinePkgDetail.textContent = 'Preparing offline EN ↔ ZH package…';
+  setOfflineProgressUi('en-zh', null, 'runtime');
   try {
     renderOfflineModelStatus(await invoke('install_offline_model', { pack: 'en-zh' }));
   } catch (e) {
+    setOfflineProgressUi('en-zh', null, 'idle');
     offlinePkgPill.textContent = 'Failed';
     offlinePkgDetail.textContent = String(e);
   } finally {
@@ -3163,11 +3216,13 @@ offlineRuPkgInstall?.addEventListener('click', async () => {
   offlineInstallTarget = 'ru';
   offlineRuPkgInstall.disabled = true;
   offlinePkgInstall.disabled = true;
-  offlineRuPkgPill.textContent = 'Installing…';
+  offlineRuPkgPill.textContent = 'Installing 1%';
   offlineRuPkgDetail.textContent = 'Preparing offline RU ↔ EN package…';
+  setOfflineProgressUi('ru', null, 'runtime');
   try {
     renderOfflineModelStatus(await invoke('install_offline_model', { pack: 'ru' }));
   } catch (e) {
+    setOfflineProgressUi('ru', null, 'idle');
     offlineRuPkgPill.textContent = 'Failed';
     offlineRuPkgDetail.textContent = String(e);
   } finally {

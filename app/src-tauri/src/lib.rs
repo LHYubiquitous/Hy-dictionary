@@ -853,8 +853,8 @@ async fn install_offline_model(
     let pack_name = pack.unwrap_or_else(|| "en-zh".to_owned());
     let app_clone = app.clone();
     let status = tauri::async_runtime::spawn_blocking(move || {
-        translate::install_offline_model_pack(&app_data_dir, &pack_name, |msg| {
-            let _ = app_clone.emit("offline-model-progress", msg.to_owned());
+        translate::install_offline_model_pack(&app_data_dir, &pack_name, |progress| {
+            let _ = app_clone.emit("offline-model-progress", &progress);
         })
     })
     .await

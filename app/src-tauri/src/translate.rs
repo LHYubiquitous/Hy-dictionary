@@ -1199,13 +1199,173 @@ pub fn offline_model_status(_app_data_dir: &Path) -> OfflineModelStatus {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OfflineModelProgress {
+    /// Target pack identifier (`"en-zh"` or `"ru"`).
+    pub pack: String,
+    /// Human-readable live status text (e.g. `Downloading RU → EN (1/2): 24.3M / 57.3M (42%) · 1.5M/s · ETA 0:22`).
+    pub message: String,
+    /// Overall percentage `0..=100`, or `None` for indeterminate phases.
+    pub percent: Option<u8>,
+    /// Stage identifier: `"runtime"` | `"downloading"` | `"verifying"` | `"done"`.
+    pub stage: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CurlProgress {
+    percent: u8,
+    total: String,
+    received: String,
+    speed: String,
+    eta: String,
+}
+
+/// Parses a single `curl` standard progress-meter line (split on `\r` or `\n`):
+/// ` 37 57.3M   37 21.2M    0     0  1420k      0  0:00:41  0:00:15  0:00:26 1680k`
+fn parse_curl_progress_line(line: &str) -> Option<CurlProgress> {
+    let cols: Vec<&str> = line.split_whitespace().collect();
+    if cols.len() < 12 {
+        return None;
+    }
+    let percent = cols[0].parse::<u8>().ok()?;
+    if percent > 100 {
+        return None;
+    }
+    // Sanity check: col[2] is also a 0..=100 percentage (Received %).
+    let recv_pct = cols[2].parse::<u8>().ok()?;
+    if recv_pct > 100 {
+        return None;
+    }
+    let total = cols[1].to_owned();
+    let received = cols[3].to_owned();
+    let avg_speed = cols[6];
+    let cur_speed = cols[11];
+    let speed = if cur_speed != "0" && cur_speed != "--:--:--" {
+        cur_speed.to_owned()
+    } else if avg_speed != "0" {
+        avg_speed.to_owned()
+    } else {
+        String::new()
+    };
+    let eta = if cols[10] != "--:--:--" && cols[10] != "0:00:00" {
+        cols[10].to_owned()
+    } else {
+        String::new()
+    };
+    Some(CurlProgress {
+        percent,
+        total,
+        received,
+        speed,
+        eta,
+    })
+}
+
+#[cfg(desktop)]
+fn download_with_curl_progress<F>(
+    model_url: &str,
+    model_file: &Path,
+    mut on_curl_progress: F,
+) -> Result<(), String>
+where
+    F: FnMut(&CurlProgress),
+{
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+
+    let mut child = crate::platform::curl_command()
+        .args([
+            "-fL",
+            "-C",
+            "-",
+            "--connect-timeout",
+            "20",
+            "--retry",
+            "2",
+            "--retry-delay",
+            "2",
+            "--max-time",
+            "600",
+            "-o",
+            &model_file.to_string_lossy(),
+            model_url,
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Download failed to start: {e}"))?;
+
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "Failed to capture curl progress stream".to_owned())?;
+
+    let mut buf = [0u8; 512];
+    let mut pending = Vec::with_capacity(256);
+    let mut last_emit = Instant::now() - Duration::from_secs(1);
+    let mut last_pct: Option<u8> = None;
+    let mut last_error_line = String::new();
+
+    let mut process_line = |raw: &[u8]| {
+        let line = String::from_utf8_lossy(raw).trim().to_owned();
+        if line.is_empty() {
+            return;
+        }
+        if let Some(p) = parse_curl_progress_line(&line) {
+            let now = Instant::now();
+            let pct_changed = last_pct != Some(p.percent);
+            if pct_changed || now.duration_since(last_emit) >= Duration::from_millis(300) {
+                last_pct = Some(p.percent);
+                last_emit = now;
+                on_curl_progress(&p);
+            }
+        } else if !line.starts_with("% Total") && !line.starts_with("Dload") {
+            last_error_line = line;
+        }
+    };
+
+    loop {
+        match stderr.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                for &b in &buf[..n] {
+                    if b == b'\r' || b == b'\n' {
+                        if !pending.is_empty() {
+                            process_line(&pending);
+                            pending.clear();
+                        }
+                    } else if pending.len() < 1024 {
+                        pending.push(b);
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    if !pending.is_empty() {
+        process_line(&pending);
+    }
+
+    let status = child
+        .wait()
+        .map_err(|e| format!("Failed waiting for curl: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else if last_error_line.is_empty() {
+        Err(format!("curl exited with status {status}"))
+    } else {
+        Err(last_error_line)
+    }
+}
+
 #[cfg(mobile)]
 pub fn install_offline_model<F>(
     app_data_dir: &Path,
     on_progress: F,
 ) -> Result<OfflineModelStatus, String>
 where
-    F: FnMut(&str),
+    F: FnMut(OfflineModelProgress),
 {
     install_offline_model_pack(app_data_dir, "en-zh", on_progress)
 }
@@ -1217,7 +1377,7 @@ pub fn install_offline_model_pack<F>(
     _on_progress: F,
 ) -> Result<OfflineModelStatus, String>
 where
-    F: FnMut(&str),
+    F: FnMut(OfflineModelProgress),
 {
     Err("Argos Python offline runtime is not supported on iOS/Android. Configure a LAN LLM or Online Fallback in Settings → Translation.".to_owned())
 }
@@ -1399,6 +1559,8 @@ fn run_pip_install<F>(
 where
     F: FnMut(&str),
 {
+    use std::io::{BufRead, BufReader};
+
     let mut indexes: Vec<(&str, Option<&str>)> = vec![("default PyPI", None)];
     // Respect explicit user PIP_INDEX_URL; otherwise fall back to fast HTTPS mirrors on timeout/network failure.
     if std::env::var_os("PIP_INDEX_URL").is_none() {
@@ -1415,8 +1577,9 @@ where
         let mut cmd = crate::platform::command(pip);
         cmd.args([
             "install",
-            "--quiet",
             "--no-input",
+            "--progress-bar",
+            "off",
             "--disable-pip-version-check",
             "--default-timeout",
             "120",
@@ -1428,9 +1591,26 @@ where
         }
         cmd.args(extra_args);
         cmd.args(packages);
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
-        let out = cmd
-            .output()
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("pip install failed: {e}"))?;
+        if let Some(stdout) = child.stdout.take() {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                let trimmed = line.trim();
+                if trimmed.starts_with("Collecting ")
+                    || trimmed.starts_with("Downloading ")
+                    || trimmed.starts_with("Installing collected packages")
+                {
+                    let compact: String = trimmed.chars().take(90).collect();
+                    on_progress(&compact);
+                }
+            }
+        }
+        let out = child
+            .wait_with_output()
             .map_err(|e| format!("pip install failed: {e}"))?;
         if out.status.success() {
             return Ok(());
@@ -1453,7 +1633,7 @@ pub fn install_offline_model<F>(
     on_progress: F,
 ) -> Result<OfflineModelStatus, String>
 where
-    F: FnMut(&str),
+    F: FnMut(OfflineModelProgress),
 {
     install_offline_model_pack(app_data_dir, "en-zh", on_progress)
 }
@@ -1465,11 +1645,21 @@ pub fn install_offline_model_pack<F>(
     mut on_progress: F,
 ) -> Result<OfflineModelStatus, String>
 where
-    F: FnMut(&str),
+    F: FnMut(OfflineModelProgress),
 {
     let pack_norm = pack.trim().to_ascii_lowercase();
     let want_en_zh = matches!(pack_norm.as_str(), "" | "en-zh" | "en_zh" | "default" | "all");
     let want_ru = matches!(pack_norm.as_str(), "ru" | "ru-en" | "ru_en" | "ru-zh" | "all");
+    let pack_id = if want_ru && !want_en_zh { "ru" } else { "en-zh" }.to_owned();
+
+    let mut emit = |stage: &str, percent: Option<u8>, message: String| {
+        on_progress(OfflineModelProgress {
+            pack: pack_id.clone(),
+            message,
+            percent,
+            stage: stage.to_owned(),
+        });
+    };
 
     std::fs::create_dir_all(app_data_dir)
         .map_err(|e| format!("Failed to create app data dir: {e}"))?;
@@ -1479,13 +1669,13 @@ where
     // Fast path: migrate existing local `.tools` Argos runtime + packages into App Data
     if let Some((_, dev_root)) = find_local_argos(app_data_dir) {
         if dev_root != app_data_dir {
-            on_progress("Copying local offline model into App Data…");
+            emit("runtime", Some(10), "Copying local offline model into App Data…".into());
             if !target_pkgs.is_dir() {
                 crate::platform::copy_dir_recursive(&dev_root.join("argos-packages"), &target_pkgs)
                     .map_err(|e| format!("Failed to copy argos-packages into App Data: {e}"))?;
             }
             if !venv_python(&target_venv).is_file() {
-                on_progress("Copying lightweight Python runtime into App Data…");
+                emit("runtime", Some(25), "Copying lightweight Python runtime into App Data…".into());
                 crate::platform::copy_dir_recursive(&dev_root.join("argos-venv"), &target_venv)
                     .map_err(|e| format!("Failed to copy argos-venv into App Data: {e}"))?;
             }
@@ -1493,7 +1683,7 @@ where
             let en_zh_done = !want_en_zh || (packs.en_zh && packs.zh_en);
             let ru_done = !want_ru || (packs.ru_en && packs.en_ru);
             if en_zh_done && ru_done {
-                on_progress("Offline models ready in App Data ✓");
+                emit("done", Some(100), "Offline models ready in App Data ✓".into());
                 return Ok(offline_model_status(app_data_dir));
             }
         }
@@ -1517,11 +1707,11 @@ where
             .output()
             .is_ok_and(|o| o.status.success());
 
-    if !runtime_ready {
+    let model_base_pct: u8 = if !runtime_ready {
         let (python_bin, python_prefix) = find_compatible_python()?;
 
         let _ = std::fs::remove_dir_all(&target_venv);
-        on_progress("Creating Python 3.10–3.12 offline runtime…");
+        emit("runtime", Some(4), "Creating Python 3.10–3.12 offline runtime…".into());
         let venv_out = crate::platform::command(&python_bin)
             .args(&python_prefix)
             .args(["-m", "venv", &target_venv.to_string_lossy()])
@@ -1534,7 +1724,11 @@ where
         }
 
         let pip = venv_pip(&target_venv);
-        on_progress("Installing pinned runtime (ctranslate2, sentencepiece, sacremoses)…");
+        emit(
+            "runtime",
+            Some(12),
+            "Installing runtime wheels (ctranslate2, sentencepiece, sacremoses)…".into(),
+        );
         if let Err(err) = run_pip_install(
             &pip,
             &["--prefer-binary"],
@@ -1544,25 +1738,31 @@ where
                 "sacremoses>=0.1,<0.2",
                 "packaging>=23",
             ],
-            &mut on_progress,
+            &mut |msg| emit("runtime", Some(18), msg.to_owned()),
         ) {
             let _ = std::fs::remove_dir_all(&target_venv);
             return Err(format!("Failed to install Python dependencies: {err}"));
         }
 
-        on_progress("Installing argostranslate (lightweight, no torch/stanza/minisbd)…");
+        emit(
+            "runtime",
+            Some(25),
+            "Installing argostranslate (lightweight, no torch/stanza/minisbd)…".into(),
+        );
         if let Err(err) = run_pip_install(
             &pip,
             &["--no-deps"],
             &["argostranslate>=1.9,<2"],
-            &mut on_progress,
+            &mut |msg| emit("runtime", Some(28), msg.to_owned()),
         ) {
             let _ = std::fs::remove_dir_all(&target_venv);
             return Err(format!("Failed to install argostranslate: {err}"));
         }
+        30
     } else {
-        on_progress("Reusing existing Python offline runtime…");
-    }
+        emit("runtime", Some(5), "Reusing existing Python offline runtime…".into());
+        5
+    };
 
     std::fs::create_dir_all(&target_pkgs).map_err(|e| e.to_string())?;
     let packs = installed_argos_packs(app_data_dir);
@@ -1619,15 +1819,31 @@ where
         });
     }
 
-    for spec in models {
+    let total_models = models.len().max(1);
+    let span = 98u32.saturating_sub(u32::from(model_base_pct));
+
+    for (model_idx, spec) in models.into_iter().enumerate() {
+        let step_num = model_idx + 1;
+        let slice_start = u32::from(model_base_pct) + (span * model_idx as u32) / total_models as u32;
+        let slice_end = u32::from(model_base_pct) + (span * step_num as u32) / total_models as u32;
+        let slice_len = slice_end.saturating_sub(slice_start).max(1);
+
         if spec.already_installed {
-            on_progress(&format!("Keeping existing Argos {} model…", spec.label));
+            emit(
+                "downloading",
+                Some(slice_end.min(99) as u8),
+                format!("Keeping existing Argos {} model ({step_num}/{total_models})…", spec.label),
+            );
             continue;
         }
-        on_progress(&format!(
-            "Downloading Argos {} model ({})…",
-            spec.label, spec.size_hint
-        ));
+        emit(
+            "downloading",
+            Some(slice_start.min(99) as u8),
+            format!(
+                "Downloading Argos {} ({step_num}/{total_models}, {})…",
+                spec.label, spec.size_hint
+            ),
+        );
         let model_file = app_data_dir.join(spec.filename);
         let model_urls = [
             (
@@ -1647,37 +1863,37 @@ where
         let mut last_dl_err = String::new();
         for (idx, (host, model_url)) in model_urls.iter().enumerate() {
             if idx > 0 {
-                on_progress(&format!(
-                    "Primary model host failed, retrying {} via {host}…",
-                    spec.label
-                ));
+                emit(
+                    "downloading",
+                    Some(slice_start.min(99) as u8),
+                    format!(
+                        "Primary model host failed, retrying {} ({step_num}/{total_models}) via {host}…",
+                        spec.label
+                    ),
+                );
             }
-            let dl_out = crate::platform::curl_command()
-                .args([
-                    "-fSL",
-                    "-C",
-                    "-",
-                    "--connect-timeout",
-                    "20",
-                    "--retry",
-                    "2",
-                    "--retry-delay",
-                    "2",
-                    "--max-time",
-                    "600",
-                    "-o",
-                    &model_file.to_string_lossy(),
-                    model_url,
-                ])
-                .output()
-                .map_err(|e| format!("Download failed: {e}"))?;
-            if dl_out.status.success() {
-                downloaded = true;
-                break;
-            }
-            let detail = String::from_utf8_lossy(&dl_out.stderr).trim().to_owned();
-            if let Some(tail) = detail.lines().rev().find(|l| !l.trim().is_empty()) {
-                last_dl_err = format!("{host}: {tail}");
+            match download_with_curl_progress(model_url, &model_file, |cp| {
+                // Download occupies 88% of this model's slice; unpack/verify occupies the remaining 12%.
+                let overall = slice_start + (slice_len * 88 * u32::from(cp.percent)) / 10000;
+                let mut detail = format!(
+                    "Downloading {} ({step_num}/{total_models}): {} / {} ({}%)",
+                    spec.label, cp.received, cp.total, cp.percent
+                );
+                if !cp.speed.is_empty() {
+                    detail.push_str(&format!(" · {}/s", cp.speed));
+                }
+                if !cp.eta.is_empty() {
+                    detail.push_str(&format!(" · ETA {}", cp.eta));
+                }
+                emit("downloading", Some(overall.min(98) as u8), detail);
+            }) {
+                Ok(()) => {
+                    downloaded = true;
+                    break;
+                }
+                Err(err) => {
+                    last_dl_err = format!("{host}: {err}");
+                }
             }
         }
         if !downloaded {
@@ -1692,7 +1908,15 @@ where
             ));
         }
 
-        on_progress(&format!("Unpacking & verifying Argos {} model…", spec.label));
+        let verify_pct = (slice_start + (slice_len * 90) / 100).min(98) as u8;
+        emit(
+            "verifying",
+            Some(verify_pct),
+            format!(
+                "Unpacking & verifying Argos {} ({step_num}/{total_models})…",
+                spec.label
+            ),
+        );
         let verify_script = format!(
             "{ARGOS_STUB_PRELUDE}\nimport argostranslate.package as p, argostranslate.translate as t\np.install_from_path(sys.argv[1])\nassert t.translate(sys.argv[2], sys.argv[3], sys.argv[4])\n"
         );
@@ -1725,14 +1949,19 @@ where
                 err.lines().last().unwrap_or("unpack error")
             ));
         }
+        emit(
+            "verifying",
+            Some(slice_end.min(99) as u8),
+            format!("Verified Argos {} ({step_num}/{total_models}) ✓", spec.label),
+        );
     }
 
     if want_ru && !want_en_zh {
-        on_progress("Russian offline pack (RU ↔ EN) installed & verified ✓");
+        emit("done", Some(100), "Russian offline pack (RU ↔ EN) installed & verified ✓".into());
     } else if want_ru && want_en_zh {
-        on_progress("Offline EN ↔ ZH and RU ↔ EN models installed & verified ✓");
+        emit("done", Some(100), "Offline EN ↔ ZH and RU ↔ EN models installed & verified ✓".into());
     } else {
-        on_progress("Bidirectional EN ↔ ZH offline models installed & verified ✓");
+        emit("done", Some(100), "Bidirectional EN ↔ ZH offline models installed & verified ✓".into());
     }
     Ok(offline_model_status(app_data_dir))
 }
@@ -2802,5 +3031,24 @@ mod tests {
 
         let gtx_body = br#"[[["\u4f60\u597d\uff0c","\u041f\u0440\u0438\u0432\u0435\u0442, ",null,null,1],["\u4e16\u754c\uff01","\u043c\u0438\u0440!",null,null,1]],null,"ru"]"#;
         assert_eq!(parse_google_gtx_response(gtx_body).unwrap(), "你好，世界！");
+    }
+
+    #[test]
+    fn parses_curl_progress_lines_for_live_download_bar() {
+        assert!(parse_curl_progress_line("% Total    % Received % Xferd").is_none());
+        assert!(parse_curl_progress_line("curl: (28) Operation timed out").is_none());
+
+        let line = " 37 57.3M   37 21.2M    0     0  1420k      0  0:00:41  0:00:15  0:00:26 1680k";
+        let p = parse_curl_progress_line(line).expect("should parse curl progress");
+        assert_eq!(p.percent, 37);
+        assert_eq!(p.total, "57.3M");
+        assert_eq!(p.received, "21.2M");
+        assert_eq!(p.speed, "1680k");
+        assert_eq!(p.eta, "0:00:26");
+
+        let done = "100 57.3M  100 57.3M    0     0  2100k      0  0:00:28  0:00:28 --:--:-- 2400k";
+        let p2 = parse_curl_progress_line(done).expect("should parse 100% line");
+        assert_eq!(p2.percent, 100);
+        assert_eq!(p2.eta, "");
     }
 }
