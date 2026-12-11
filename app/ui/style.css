@@ -1592,9 +1592,8 @@ body.is-mobile .sources-mobile-list {
   header {
     position: sticky;
     top: 0;
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: 8px 6px;
     padding: 8px calc(12px + env(safe-area-inset-right, 0px)) 10px calc(12px + env(safe-area-inset-left, 0px));
   }
@@ -1604,8 +1603,8 @@ body.is-mobile .sources-mobile-list {
     display: contents;
   }
   #q {
-    order: 1;
-    flex: 1 1 calc(100% - 82px);
+    grid-column: 1 / 5;
+    grid-row: 1;
     min-width: 0;
     min-height: 44px;
     font-size: 16px; /* Prevents iOS WKWebView focus zoom */
@@ -1613,15 +1612,18 @@ body.is-mobile .sources-mobile-list {
     resize: none;
   }
   #go {
-    order: 2;
+    grid-column: 5;
+    grid-row: 1;
     min-height: 44px;
-    min-width: 70px;
-    padding: 0 14px;
+    min-width: 0;
+    width: 100%;
+    padding: 0 4px;
     font-size: 14px;
-    flex: none;
   }
   #query-mode {
-    order: 3;
+    grid-column: 1 / 5;
+    grid-row: 2;
+    justify-self: start;
     min-height: 40px;
     height: 40px;
     flex: 1 1 74px;
@@ -1629,7 +1631,8 @@ body.is-mobile .sources-mobile-list {
     padding: 0 8px;
   }
   #clear {
-    order: 4;
+    grid-column: 5;
+    grid-row: 2;
     min-height: 40px;
     height: 40px;
     padding: 0 10px;
@@ -1637,11 +1640,11 @@ body.is-mobile .sources-mobile-list {
     flex: none;
   }
   .quick-action-btn {
-    order: 5;
-    width: 40px;
-    height: 40px;
-    min-width: 40px;
-    min-height: 40px;
+    grid-row: 3;
+    width: 100%;
+    height: 44px;
+    min-width: 0;
+    min-height: 44px;
     padding: 0;
     gap: 0;
     border-radius: 10px;
@@ -1652,9 +1655,11 @@ body.is-mobile .sources-mobile-list {
     -webkit-user-select: none;
     -webkit-touch-callout: none;
   }
-  #photo-open {
-    margin-left: auto;
-  }
+  #photo-open { grid-column: 1; margin-left: 0; }
+  #doc-open { grid-column: 2; }
+  #history-toggle { grid-column: 3; }
+  #clipboard-toggle { grid-column: 4; }
+  #settings-open { grid-column: 5; }
   .quick-action-btn .quick-copy {
     display: none !important;
   }
@@ -1923,12 +1928,6 @@ body.is-mobile .sources-mobile-list {
 }
 
 @media (max-width: 380px) {
-  .quick-action-btn {
-    width: 37px;
-    height: 37px;
-    min-width: 37px;
-    min-height: 37px;
-  }
   #clear {
     padding: 0 8px;
   }

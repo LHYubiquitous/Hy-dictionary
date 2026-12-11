@@ -1,4 +1,17 @@
-const { invoke } = window.__TAURI__.core;
+const { invoke: tauriInvoke } = window.__TAURI__.core;
+
+// Android can load the WebView before Tauri's setup callback has registered
+// AppState. Retry only that startup condition; other command errors surface.
+async function invoke(command, args) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await tauriInvoke(command, args);
+    } catch (error) {
+      if (!String(error).includes('state not managed for field') || attempt >= 79) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+}
 const q = document.getElementById('q');
 const status = document.getElementById('status');
 const results = document.getElementById('results');
