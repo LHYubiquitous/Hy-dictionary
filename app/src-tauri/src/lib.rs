@@ -62,6 +62,7 @@ struct Inner {
     clipboard: ClipboardSettings,
     popup_pinned: bool,
     popup_shown_at: Option<std::time::Instant>,
+    pending_popup_query: Option<String>,
     self_copy_guard: Option<(std::time::Instant, String)>,
 }
 
@@ -1232,7 +1233,7 @@ fn set_clipboard_settings(
     app: tauri::AppHandle,
     state: tauri::State<AppState>,
 ) -> Result<ClipboardSettings, String> {
-    settings.double_window_ms = settings.double_window_ms.clamp(250, 1500);
+    settings.double_window_ms = settings.double_window_ms.clamp(250, 2000);
     if settings.trigger_mode != "single" && settings.trigger_mode != "double" {
         settings.trigger_mode = "double".to_owned();
     }
@@ -1263,6 +1264,15 @@ fn set_popup_pinned(pinned: bool, state: tauri::State<AppState>) -> Result<bool,
     let mut inner = lock(&state)?;
     inner.popup_pinned = pinned;
     Ok(pinned)
+}
+
+#[tauri::command]
+fn take_pending_popup_query(state: tauri::State<AppState>) -> Option<String> {
+    state
+        .0
+        .lock()
+        .ok()
+        .and_then(|mut g| g.pending_popup_query.take())
 }
 
 #[tauri::command]
@@ -1297,50 +1307,97 @@ fn open_in_main_tab(query: String, app: tauri::AppHandle) -> Result<(), String> 
 }
 
 #[cfg(desktop)]
-fn show_popup_near_cursor(app: &tauri::AppHandle, query: String) {
-    let Some(pop) = app.get_webview_window("popup") else {
-        return;
-    };
-    let _ = pop.emit("popup-query", query);
+fn show_popup_near_cursor(app: &tauri::AppHandle, inner: &Arc<Mutex<Inner>>, query: String) {
+    if let Ok(mut guard) = inner.lock() {
+        guard.pending_popup_query = Some(query.clone());
+        guard.popup_shown_at = Some(std::time::Instant::now());
+    }
+    let app_handle = app.clone();
+    let q_main = query.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(pop) = app_handle.get_webview_window("popup") else {
+            return;
+        };
 
-    // Position popup near cursor with multi-monitor clamping so it never clips off-screen.
-    if let Ok(cursor) = app.cursor_position() {
-        let pop_size = pop
-            .outer_size()
-            .unwrap_or(tauri::PhysicalSize { width: 800, height: 580 });
-        let scale = pop.scale_factor().unwrap_or(1.0);
-        let offset = (14.0 * scale) as i32;
-        let margin = (12.0 * scale) as i32;
-        let mut x = cursor.x as i32 + offset;
-        let mut y = cursor.y as i32 + offset;
+        // Position popup near cursor with multi-monitor clamping so it never clips off-screen.
+        if let Ok(cursor) = app_handle.cursor_position() {
+            let pop_size = pop
+                .outer_size()
+                .unwrap_or(tauri::PhysicalSize { width: 800, height: 580 });
+            let scale = pop.scale_factor().unwrap_or(1.0);
+            let offset = (14.0 * scale) as i32;
+            let margin = (12.0 * scale) as i32;
+            let mut x = cursor.x as i32 + offset;
+            let mut y = cursor.y as i32 + offset;
 
-        if let Ok(monitors) = pop.available_monitors() {
-            if let Some(mon) = monitors.into_iter().find(|m| {
-                let p = m.position();
-                let s = m.size();
-                cursor.x >= p.x as f64
-                    && cursor.x < (p.x + s.width as i32) as f64
-                    && cursor.y >= p.y as f64
-                    && cursor.y < (p.y + s.height as i32) as f64
-            }) {
-                let mp = mon.position();
-                let ms = mon.size();
-                let max_x = mp.x + ms.width as i32 - pop_size.width as i32 - margin;
-                let max_y = mp.y + ms.height as i32 - pop_size.height as i32 - margin;
-                if x > max_x {
-                    x = (cursor.x as i32 - pop_size.width as i32 - offset).max(mp.x + margin);
+            if let Ok(monitors) = pop.available_monitors() {
+                if let Some(mon) = monitors.into_iter().find(|m| {
+                    let p = m.position();
+                    let s = m.size();
+                    cursor.x >= p.x as f64
+                        && cursor.x < (p.x + s.width as i32) as f64
+                        && cursor.y >= p.y as f64
+                        && cursor.y < (p.y + s.height as i32) as f64
+                }) {
+                    let mp = mon.position();
+                    let ms = mon.size();
+                    let max_x = mp.x + ms.width as i32 - pop_size.width as i32 - margin;
+                    let max_y = mp.y + ms.height as i32 - pop_size.height as i32 - margin;
+                    if x > max_x {
+                        x = (cursor.x as i32 - pop_size.width as i32 - offset).max(mp.x + margin);
+                    }
+                    if y > max_y {
+                        y = (cursor.y as i32 - pop_size.height as i32 - offset).max(mp.y + margin);
+                    }
+                    x = x.clamp(mp.x + margin, max_x.max(mp.x + margin));
+                    y = y.clamp(mp.y + margin, max_y.max(mp.y + margin));
                 }
-                if y > max_y {
-                    y = (cursor.y as i32 - pop_size.height as i32 - offset).max(mp.y + margin);
-                }
-                x = x.clamp(mp.x + margin, max_x.max(mp.x + margin));
-                y = y.clamp(mp.y + margin, max_y.max(mp.y + margin));
+            }
+            let _ = pop.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y }));
+        }
+        let _ = pop.set_always_on_top(true);
+        clipboard_watch::activate_app_for_popup();
+        let _ = pop.show();
+        let _ = pop.set_focus();
+        let _ = pop.emit("popup-query", q_main);
+    });
+
+    // Follow-up emit for first-ever popup reveal when WKWebView finishes attaching JS listeners.
+    let app_retry = app.clone();
+    let inner_retry = Arc::clone(inner);
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        let still_pending = inner_retry
+            .lock()
+            .ok()
+            .and_then(|g| g.pending_popup_query.clone());
+        if let Some(q) = still_pending {
+            if let Some(pop) = app_retry.get_webview_window("popup") {
+                let _ = pop.emit("popup-query", q);
             }
         }
-        let _ = pop.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y }));
+    });
+}
+
+#[cfg(desktop)]
+fn read_clipboard_event_on_main(app: &tauri::AppHandle) -> (Option<String>, Option<String>) {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    if app
+        .run_on_main_thread(move || {
+            let frontmost = clipboard_watch::frontmost_app_id();
+            let text = if clipboard_watch::is_blocked_frontmost_app(frontmost.as_deref()) {
+                None
+            } else {
+                clipboard_watch::read_clipboard_native()
+            };
+            let _ = tx.send((frontmost, text));
+        })
+        .is_err()
+    {
+        return (None, None);
     }
-    let _ = pop.show();
-    let _ = pop.set_focus();
+    rx.recv_timeout(std::time::Duration::from_millis(400))
+        .unwrap_or((None, None))
 }
 
 #[cfg(desktop)]
@@ -1380,14 +1437,14 @@ fn spawn_clipboard_watcher(app: tauri::AppHandle, inner: Arc<Mutex<Inner>>) {
             let delta = seq.saturating_sub(last_seq).clamp(1, 2);
             last_seq = seq;
 
-            // Privacy guard: ignore copies from Hy-dictionary itself or password managers.
-            let frontmost = clipboard_watch::frontmost_app_id();
+            // Read frontmost app & pasteboard on the main thread (critical on macOS so NSWorkspace is never stale).
+            let (frontmost, raw_opt) = read_clipboard_event_on_main(&app);
             if clipboard_watch::is_blocked_frontmost_app(frontmost.as_deref()) {
                 detector.reset();
                 continue;
             }
 
-            let Some(raw) = clipboard_watch::read_clipboard_native() else {
+            let Some(raw) = raw_opt else {
                 continue;
             };
             let trimmed = raw.trim();
@@ -1409,10 +1466,7 @@ fn spawn_clipboard_watcher(app: tauri::AppHandle, inner: Arc<Mutex<Inner>>) {
                 if settings.action == "main" {
                     let _ = open_in_main_tab(triggered_query, app.clone());
                 } else {
-                    if let Ok(mut guard) = inner.lock() {
-                        guard.popup_shown_at = Some(std::time::Instant::now());
-                    }
-                    show_popup_near_cursor(&app, triggered_query);
+                    show_popup_near_cursor(&app, &inner, triggered_query);
                 }
             }
         }
@@ -2155,6 +2209,7 @@ fn build_state_with_resources(app_data_dir: PathBuf, resource_dir: Option<PathBu
         clipboard,
         popup_pinned: false,
         popup_shown_at: None,
+        pending_popup_query: None,
         self_copy_guard: None,
     };
     if let Some(e) = load_error {
@@ -2474,6 +2529,7 @@ pub fn run() {
             set_clipboard_settings,
             get_shortcut_status,
             set_popup_pinned,
+            take_pending_popup_query,
             hide_popup,
             open_in_main_tab,
             get_history,
@@ -2589,6 +2645,7 @@ mod tests {
             clipboard: ClipboardSettings::default(),
             popup_pinned: false,
             popup_shown_at: None,
+            pending_popup_query: None,
             self_copy_guard: None,
         };
         let res = execute_search(&inner, "run");

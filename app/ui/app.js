@@ -1705,6 +1705,17 @@ function buildStructuredView(s) {
     et.append(lbl, document.createTextNode(s.etymology.join(' · ')));
     wrap.append(et);
   }
+  if (s.tags && s.tags.length) {
+    const tagRow = document.createElement('div');
+    tagRow.className = 'entry-tags-row';
+    for (const tag of s.tags) {
+      const chip = document.createElement('span');
+      chip.className = 'entry-tag-chip';
+      chip.textContent = tag;
+      tagRow.append(chip);
+    }
+    wrap.append(tagRow);
+  }
   return wrap;
 }
 

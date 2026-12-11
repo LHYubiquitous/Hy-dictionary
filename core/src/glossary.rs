@@ -710,7 +710,7 @@ fn escape_html(s: &str) -> String {
     out
 }
 
-/// Normalizes common POS abbreviations found in ECDICT/glossaries.
+/// Normalizes common POS abbreviations found in WordNet, ECDICT, and open glossaries.
 fn split_pos_prefix(line: &str) -> (Option<&'static str>, &str) {
     let trimmed = line.trim();
     const PREFIXES: &[(&str, &str)] = &[
@@ -720,26 +720,84 @@ fn split_pos_prefix(line: &str) -> (Option<&'static str>, &str) {
         ("vi.", "verb"),
         ("adj.", "adjective"),
         ("a.", "adjective"),
+        ("s.", "adjective"), // WordNet adjective satellite used in ECDICT `definition`
         ("adv.", "adverb"),
         ("ad.", "adverb"),
+        ("r.", "adverb"), // WordNet adverb used in ECDICT `definition`
         ("prep.", "preposition"),
         ("conj.", "conjunction"),
         ("pron.", "pronoun"),
         ("art.", "article"),
         ("num.", "numeral"),
+        ("interj.", "interjection"),
         ("int.", "interjection"),
         ("aux.", "auxiliary"),
         ("abbr.", "abbreviation"),
         ("pl.", "plural"),
+        ("na.", "noun / adj."),
     ];
     for &(abbr, full) in PREFIXES {
         if let Some(rest) = trimmed.strip_prefix(abbr) {
-            if rest.is_empty() || rest.starts_with(char::is_whitespace) || rest.starts_with('、') {
+            if rest.is_empty()
+                || rest.starts_with(char::is_whitespace)
+                || rest.starts_with('、')
+                || rest.starts_with('（')
+                || rest.starts_with('(')
+            {
                 return (Some(full), rest.trim());
             }
         }
     }
     (None, trimmed)
+}
+
+/// Detects ECDICT domain-bracketed translation lines such as `[计] 算法` or `[医] 暂时的`.
+fn split_domain_bracket(line: &str) -> Option<(&'static str, &str)> {
+    let trimmed = line.trim();
+    const DOMAINS: &[(&str, &str)] = &[
+        ("[计]", "CS"),
+        ("[数]", "Math"),
+        ("[统]", "Stats"),
+        ("[医]", "Medicine"),
+        ("[经]", "Finance"),
+        ("[法]", "Law"),
+        ("[化]", "Chem"),
+        ("[物]", "Physics"),
+        ("[电]", "Elec"),
+        ("[机]", "Mech"),
+        ("[建]", "Arch"),
+        ("[生]", "Bio"),
+        ("[军]", "Military"),
+        ("[体]", "Sports"),
+        ("[音]", "Music"),
+    ];
+    for &(prefix, label) in DOMAINS {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            let body = rest.trim();
+            if !body.is_empty() {
+                return Some((label, body));
+            }
+        }
+    }
+    None
+}
+
+fn is_ecdict_morphology_note(line: &str) -> bool {
+    let t = line.trim();
+    t.contains("的过去式")
+        || t.contains("的过去分词")
+        || t.contains("的现在分词")
+        || t.contains("的第三人称单数")
+        || t.contains("的复数")
+        || t.contains("的比较级")
+        || t.contains("的最高级")
+}
+
+fn normalize_zh_punctuation(s: &str) -> String {
+    // ECDICT joins Chinese glosses with ASCII `, ` or `; `; render with clean `；`.
+    s.replace("; ", "；")
+        .replace(", ", "；")
+        .replace(';', "；")
 }
 
 /// Formats a `GlossaryEntry` into escaped `hy-fixture-v1` HTML that extracts cleanly
@@ -756,7 +814,6 @@ pub fn format_entry_html(entry: &GlossaryEntry) -> String {
         html.push_str("</span>");
     }
 
-    // Group lines by POS if definition/translation have POS-prefixed lines (e.g., ECDICT).
     let def_lines: Vec<&str> = entry
         .definition
         .as_deref()
@@ -777,14 +834,19 @@ pub fn format_entry_html(entry: &GlossaryEntry) -> String {
 
     // Collect (pos, en_lines, zh_lines) preserving order.
     let mut grouped: Vec<(Option<String>, Vec<String>, Vec<String>)> = Vec::new();
+    let mut extra_tags: Vec<String> = Vec::new();
+    let mut domain_glosses: Vec<(&'static str, String)> = Vec::new();
+
     let push_line = |groups: &mut Vec<(Option<String>, Vec<String>, Vec<String>)>,
                      pos: Option<String>,
                      text: String,
                      is_zh: bool| {
         if let Some(g) = groups.iter_mut().find(|g| g.0 == pos) {
             if is_zh {
-                g.2.push(text);
-            } else {
+                if !g.2.contains(&text) {
+                    g.2.push(text);
+                }
+            } else if !g.1.contains(&text) {
                 g.1.push(text);
             }
         } else if is_zh {
@@ -794,21 +856,33 @@ pub fn format_entry_html(entry: &GlossaryEntry) -> String {
         }
     };
 
+    // Parse Chinese translations first so POS ordering prioritizes groups with Chinese meanings.
+    for line in &tr_lines {
+        if line.starts_with("[网络]") {
+            continue;
+        }
+        if let Some((dom_label, body)) = split_domain_bracket(line) {
+            domain_glosses.push((dom_label, normalize_zh_punctuation(body)));
+            continue;
+        }
+        let (detected, body) = split_pos_prefix(line);
+        if detected.is_none() && is_ecdict_morphology_note(line) {
+            extra_tags.push((*line).to_owned());
+            continue;
+        }
+        let pos = detected
+            .map(str::to_owned)
+            .or_else(|| default_pos.clone());
+        let text = normalize_zh_punctuation(if body.is_empty() { *line } else { body });
+        push_line(&mut grouped, pos, text, true);
+    }
+
+    // Attach English definitions to their matching POS group.
     for line in &def_lines {
         let (detected, body) = split_pos_prefix(line);
         let pos = detected
             .map(str::to_owned)
-            .or_else(|| default_pos.clone());
-        let text = if body.is_empty() { *line } else { body };
-        push_line(&mut grouped, pos, text.to_owned(), false);
-    }
-
-    for line in &tr_lines {
-        let (detected, body) = split_pos_prefix(line);
-        let pos = detected
-            .map(str::to_owned)
             .or_else(|| {
-                // If there is only a single group already created from `definition`, attach to it.
                 if grouped.len() == 1 {
                     grouped[0].0.clone()
                 } else {
@@ -816,7 +890,17 @@ pub fn format_entry_html(entry: &GlossaryEntry) -> String {
                 }
             });
         let text = if body.is_empty() { *line } else { body };
-        push_line(&mut grouped, pos, text.to_owned(), true);
+        push_line(&mut grouped, pos, text.to_owned(), false);
+    }
+
+    // Attach non-duplicate domain-bracketed glosses (e.g. `[计] 运行`) cleanly.
+    for (dom_label, gloss) in domain_glosses {
+        let already_present = grouped
+            .iter()
+            .any(|g| g.2.iter().any(|z| z == &gloss || z.split('；').any(|p| p.trim() == gloss)));
+        if !already_present {
+            push_line(&mut grouped, Some(dom_label.to_owned()), gloss, true);
+        }
     }
 
     if grouped.is_empty() {
@@ -830,12 +914,54 @@ pub fn format_entry_html(entry: &GlossaryEntry) -> String {
         }
     }
 
+    // Stable sort: groups with Chinese meanings first so Chinese glosses are immediately visible.
+    grouped.sort_by_key(|g| if g.2.is_empty() { 1u8 } else { 0u8 });
+
     let mut emitted_examples = false;
     for (pos_opt, en_list, zh_list) in grouped {
-        let count = en_list.len().max(zh_list.len()).max(1);
-        for i in 0..count {
-            let en = en_list.get(i).map(String::as_str).unwrap_or("");
-            let zh = zh_list.get(i).map(String::as_str).unwrap_or("");
+        // When ECDICT packs all Chinese meanings for a POS onto 1 summary line while WordNet
+        // provides multiple English lines, pair the Chinese summary with a concise primary
+        // English definition (joining up to 2–3 short WordNet glosses) instead of leaving
+        // orphaned English-only senses without Chinese.
+        let pairs: Vec<(String, String)> = if !zh_list.is_empty() && en_list.len() > zh_list.len() {
+            if zh_list.len() == 1 {
+                let merged_zh = zh_list[0].clone();
+                let mut out = vec![(en_list[0].clone(), merged_zh)];
+                for extra_en in en_list.iter().skip(1).take(2) {
+                    out.push((extra_en.clone(), String::new()));
+                }
+                out
+            } else {
+                let count = en_list.len().max(zh_list.len());
+                (0..count)
+                    .map(|i| {
+                        (
+                            en_list.get(i).cloned().unwrap_or_default(),
+                            zh_list.get(i).cloned().unwrap_or_default(),
+                        )
+                    })
+                    .collect()
+            }
+        } else if zh_list.len() > en_list.len() && !en_list.is_empty() && en_list.len() == 1 {
+            // Multiple Chinese lines (e.g. `vt.` + `vi.` both under `verb`) with 1 English line:
+            // combine Chinese lines cleanly under the English definition.
+            vec![(en_list[0].clone(), zh_list.join("；"))]
+        } else if en_list.is_empty() && zh_list.len() > 1 {
+            // Multiple Chinese lines for same POS (e.g. `vi.` + `vt.`): join cleanly into 1 sense.
+            vec![(String::new(), zh_list.join("；"))]
+        } else {
+            let count = en_list.len().max(zh_list.len());
+            (0..count)
+                .map(|i| {
+                    (
+                        en_list.get(i).cloned().unwrap_or_default(),
+                        zh_list.get(i).cloned().unwrap_or_default(),
+                    )
+                })
+                .collect()
+        };
+
+        for (en, zh) in pairs {
             if en.is_empty() && zh.is_empty() {
                 continue;
             }
@@ -848,12 +974,12 @@ pub fn format_entry_html(entry: &GlossaryEntry) -> String {
             html.push('>');
             if !en.is_empty() {
                 html.push_str(r#"<p class="definition">"#);
-                html.push_str(&escape_html(en));
+                html.push_str(&escape_html(&en));
                 html.push_str("</p>");
             }
             if !zh.is_empty() {
                 html.push_str(r#"<p class="translation">"#);
-                html.push_str(&escape_html(zh));
+                html.push_str(&escape_html(&zh));
                 html.push_str("</p>");
             }
             if !emitted_examples && !entry.examples.is_empty() {
@@ -874,8 +1000,15 @@ pub fn format_entry_html(entry: &GlossaryEntry) -> String {
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        html.push_str(r#"<span class="etymology">"#);
-        html.push_str(&escape_html(note));
+        for part in note.split(" · ").map(str::trim).filter(|s| !s.is_empty()) {
+            html.push_str(r#"<span class="domain-tag">"#);
+            html.push_str(&escape_html(part));
+            html.push_str("</span>");
+        }
+    }
+    for tag in extra_tags {
+        html.push_str(r#"<span class="domain-tag">"#);
+        html.push_str(&escape_html(&tag));
         html.push_str("</span>");
     }
 
@@ -923,9 +1056,10 @@ mod tests {
         );
         assert_eq!(
             st.groups[0].senses[0].definition_zh.as_deref(),
-            Some("算法, 演算法")
+            Some("算法；演算法")
         );
-        assert_eq!(st.etymology, vec!["Computer Science"]);
+        assert_eq!(st.tags, vec!["Computer Science"]);
+        assert!(st.etymology.is_empty());
 
         // 2. Headerless 2-column TSV
         let tsv_path = d.join("terms.tsv");
@@ -980,7 +1114,36 @@ mod tests {
         assert_eq!(rst.groups.len(), 2);
         assert_eq!(rst.groups[0].pos.as_deref(), Some("verb"));
         assert_eq!(rst.groups[1].pos.as_deref(), Some("noun"));
-        assert_eq!(rst.groups[0].senses[0].definition_zh.as_deref(), Some("跑, 运转"));
+        assert_eq!(rst.groups[0].senses[0].definition_zh.as_deref(), Some("跑；运转"));
+
+        // 4b. Real ECDICT WordNet `s.` / `r.` prefixes and `[计]`/`[医]` domain tags pair cleanly
+        let bi_html = format_entry_html(&GlossaryEntry {
+            headword: "bilingual".into(),
+            phonetic: Some("bai'liŋgwəl".into()),
+            definition: Some(
+                "n. a person who speaks two languages fluently\ns. using or knowing two languages"
+                    .into(),
+            ),
+            translation: Some("a. 双语的".into()),
+            domain_or_note: Some("Collins ★1 · IELTS · GRE".into()),
+            ..Default::default()
+        });
+        let bi = structured::extract(&bi_html);
+        assert_eq!(bi.status, StructuredStatus::Structured);
+        assert_eq!(bi.groups.len(), 2);
+        // Chinese-backed `adjective` group appears first, paired cleanly with `s.` definition!
+        assert_eq!(bi.groups[0].pos.as_deref(), Some("adjective"));
+        assert_eq!(
+            bi.groups[0].senses[0].definition_en,
+            "using or knowing two languages"
+        );
+        assert_eq!(
+            bi.groups[0].senses[0].definition_zh.as_deref(),
+            Some("双语的")
+        );
+        assert_eq!(bi.groups[1].pos.as_deref(), Some("noun"));
+        assert_eq!(bi.tags, vec!["Collins ★1", "IELTS", "GRE"]);
+        assert!(bi.etymology.is_empty());
 
         // 5. Malformed files rejected cleanly
         let empty_csv = d.join("empty.csv");

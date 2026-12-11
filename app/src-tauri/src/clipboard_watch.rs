@@ -31,7 +31,7 @@ fn default_action() -> String {
 }
 
 fn default_double_window_ms() -> u64 {
-    650
+    900
 }
 
 fn default_shortcut() -> String {
@@ -61,7 +61,10 @@ impl ClipboardSettings {
             .ok()
             .and_then(|s| serde_json::from_str::<Self>(&s).ok())
             .map(|mut cfg| {
-                cfg.double_window_ms = cfg.double_window_ms.clamp(250, 1500);
+                if cfg.double_window_ms == 650 {
+                    cfg.double_window_ms = default_double_window_ms();
+                }
+                cfg.double_window_ms = cfg.double_window_ms.clamp(250, 2000);
                 if cfg.trigger_mode != "single" && cfg.trigger_mode != "double" {
                     cfg.trigger_mode = default_trigger_mode();
                 }
@@ -163,7 +166,7 @@ impl CopyTriggerDetector {
             return Some(trimmed.to_owned());
         }
         // Double-copy mode: same text copied twice within `double_window_ms`.
-        let window = Duration::from_millis(settings.double_window_ms.clamp(250, 1500));
+        let window = Duration::from_millis(settings.double_window_ms.clamp(250, 2000));
         if let Some((prev_at, prev_text)) = &self.pending {
             if now.duration_since(*prev_at) <= window && prev_text == trimmed {
                 self.pending = None;
@@ -205,6 +208,19 @@ pub fn frontmost_app_id() -> Option<String> {
     let bid = app.bundleIdentifier()?;
     Some(bid.to_string())
 }
+
+/// Raises Hy-dictionary's floating popup above other macOS apps so it reliably becomes
+/// visible when triggered from Chrome, Preview, WeChat, or fullscreen spaces.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+pub fn activate_app_for_popup() {
+    use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+    let app = NSRunningApplication::currentApplication();
+    let _ = app.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn activate_app_for_popup() {}
 
 #[cfg(target_os = "windows")]
 pub fn clipboard_change_count() -> u64 {

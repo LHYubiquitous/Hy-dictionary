@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """
-Reproducible builder for Hy-dictionary's curated open-source domain glossary packs
+Reproducible builder for Hy-dictionary's open-source domain dictionary packs
 and the embedded Open Dictionary Pack Center manifest (`open_packs_manifest.json`).
 
-All domain packs generated directly by this script are original, human-curated
-bilingual terminology tables released under CC0 1.0 / MIT alongside Hy-dictionary,
-and can also incorporate upstream openly licensed glossaries when supplied via
-`--cc-cedict` / `--ecdict-full`.
+Sources (all explicitly licensed and audited in `LICENSE_AUDIT.md`):
+- Curated modern terminology seeds (CS, Math & Stats, AI / ML, Russian-Chinese) — MIT
+- Domain-tagged entries (`[计]`, `[数]`, `[统]`, `[医]`, `[经]`, `[法]`) extracted
+  from official `skywind3000/ECDICT` (`ecdict.csv`) — MIT License
 
 Usage:
   python3 scripts/build_domain_packs.py \
+    --ecdict .tools/scratch/ecdict/ecdict.csv \
     --starter-meta app/src-tauri/resources/starter-en-zh.meta.json \
     --out-dir app/src-tauri/resources/packs \
     --manifest app/src-tauri/resources/open_packs_manifest.json
@@ -18,25 +19,30 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import csv
 import gzip
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
 REPO_RELEASES_BASE = "https://github.com/LHYubiquitous/Hy-dictionary/releases/download/open-packs-v1"
 REPO_URL = "https://github.com/LHYubiquitous/Hy-dictionary"
+ECDICT_URL = "https://github.com/skywind3000/ECDICT"
 
-# Curated, original bilingual domain terminology packs (MIT / CC0 1.0).
+# Curated, original bilingual domain terminology seeds (MIT).
 # Tuples: (headword, phonetic, pos, definition, translation, domain_or_note)
-DOMAIN_PACKS = [
+CURATED_PACKS = [
     {
         "id": "cs-terms",
-        "name": "Computer Science Core Glossary · MIT",
-        "description": "Essential algorithms, systems, networking, concurrency, and architecture terms (EN → ZH).",
+        "name": "Computer Science Core · MIT",
+        "description": "High-frequency algorithms, operating systems, networking, databases, and programming terms (EN → ZH).",
         "domain": "Computer Science",
         "license": "MIT",
-        "attribution_url": REPO_URL,
+        "attribution_url": ECDICT_URL,
+        "ecdict_tags": ["[计]"],
+        "ecdict_limit": 4000,
         "entries": [
             ("algorithm", "ˈælɡərɪðəm", "noun", "A finite, well-defined sequence of instructions for solving a computational problem.", "算法；演算法", "Computer Science · Algorithms"),
             ("amortized analysis", "", "noun", "Analysis of the average time per operation over a worst-case sequence of operations.", "均摊分析", "Computer Science · Algorithms"),
@@ -76,11 +82,14 @@ DOMAIN_PACKS = [
     },
     {
         "id": "math-stats",
-        "name": "Mathematics & Statistics Glossary · MIT",
-        "description": "Core linear algebra, calculus, probability, and statistical inference terms (EN → ZH).",
+        "name": "Mathematics & Statistics · MIT",
+        "description": "Linear algebra, calculus, probability, optimization, and statistical inference terms (EN → ZH).",
         "domain": "Math & Stats",
         "license": "MIT",
-        "attribution_url": REPO_URL,
+        "attribution_url": ECDICT_URL,
+        "ecdict_tags": ["[数]", "[统]"],
+        "ecdict_def_regex": r"\((?:mathematics|statistics|geometry|algebra|calculus|trigonometry|probability)\)",
+        "ecdict_limit": 2000,
         "entries": [
             ("asymptotic", "ˌæsɪmpˈtɒtɪk", "adjective", "Describing limiting behavior of a function as its argument approaches infinity or a boundary.", "渐近的", "Math & Stats · Analysis"),
             ("Bayesian inference", "", "noun", "Updating posterior probability distributions from priors and observed evidence via Bayes' theorem.", "贝叶斯推断", "Math & Stats · Statistics"),
@@ -117,11 +126,14 @@ DOMAIN_PACKS = [
     },
     {
         "id": "ml-ai",
-        "name": "AI & Machine Learning Glossary · MIT",
-        "description": "Deep learning, LLM, RL, evaluation, and training terminology (EN → ZH).",
+        "name": "AI & Machine Learning · MIT",
+        "description": "Deep learning, LLM, RL, evaluation, optimization, and neural network terminology (EN → ZH).",
         "domain": "AI / ML",
         "license": "MIT",
-        "attribution_url": REPO_URL,
+        "attribution_url": ECDICT_URL,
+        "ecdict_tags": [],
+        "ecdict_word_regex": r"^(?:neural|machine learning|deep learning|artificial intelligence|reinforcement|supervised|unsupervised|classifier|classification|clustering|perceptron|convolution|convolutional|recurrent|encoder|decoder|autoencoder|embedding|tokenizer|tokenization|gradient|backpropagat|regulariz|overfit|underfit|hyperparameter|inference|distill|quantiz|pruning|fine-tun|pretrain|hallucinat|benchmark|perplexity|softmax|sigmoid|activation|tensor|matrix|vector|kernel|bayesian|markov|monte carlo|heuristic|optimization|optimizer|loss function|cross-entropy|entropy|likelihood|posterior|prior|variance|bias|sampling|beam search|attention|transformer|diffusion|generative|discriminative|contrastive|self-supervised|zero-shot|few-shot|prompt|agent|alignment|reward|policy|value function|q-learning|latent|manifold|representation|feature|dimension|principal component|support vector|decision tree|random forest|boosting|bagging|ensemble|epoch|batch|mini-batch|learning rate|weight decay|dropout|normalization|residual|skip connection|multimodal|vision|segmentation|detection|recognition|synthesis|translation|summarization|retrieval|rerank|rag|lora|rlhf)",
+        "ecdict_limit": 800,
         "entries": [
             ("alignment", "əˈlaɪnmənt", "noun", "Steering AI systems so their behavior matches human intentions and safety constraints.", "对齐；模型对齐", "AI / ML · LLM Safety"),
             ("attention mechanism", "", "noun", "Weighted aggregation over sequence elements scored by query-key similarity.", "注意力机制", "AI / ML · Deep Learning"),
@@ -158,12 +170,47 @@ DOMAIN_PACKS = [
         ],
     },
     {
+        "id": "medicine-core",
+        "name": "Medicine & Biology Core · MIT",
+        "description": "High-frequency clinical medicine, anatomy, pharmacology, and biology terms extracted from MIT ECDICT (EN → ZH).",
+        "domain": "Medicine",
+        "license": "MIT",
+        "attribution_url": ECDICT_URL,
+        "ecdict_tags": ["[医]"],
+        "ecdict_limit": 3500,
+        "entries": [],
+    },
+    {
+        "id": "finance-core",
+        "name": "Finance & Economics Core · MIT",
+        "description": "High-frequency finance, accounting, macroeconomics, and markets terminology from MIT ECDICT (EN → ZH).",
+        "domain": "Finance",
+        "license": "MIT",
+        "attribution_url": ECDICT_URL,
+        "ecdict_tags": ["[经]"],
+        "ecdict_limit": 3000,
+        "entries": [],
+    },
+    {
+        "id": "law-core",
+        "name": "Law & Legal Core · MIT",
+        "description": "High-frequency legal, contracts, litigation, and statutory terminology from MIT ECDICT (EN → ZH).",
+        "domain": "Law",
+        "license": "MIT",
+        "attribution_url": ECDICT_URL,
+        "ecdict_tags": ["[法]"],
+        "ecdict_limit": 2500,
+        "entries": [],
+    },
+    {
         "id": "ru-zh-core",
         "name": "Russian-Chinese Core Vocabulary · MIT",
-        "description": "High-frequency Russian-Chinese bilingual starter lexicon for everyday & academic reading (RU → ZH).",
+        "description": "High-frequency Russian-Chinese bilingual starter lexicon for everyday, academic, and STEM reading (RU → ZH).",
         "domain": "Russian-Chinese",
         "license": "MIT",
         "attribution_url": REPO_URL,
+        "ecdict_tags": [],
+        "ecdict_limit": 0,
         "entries": [
             ("привет", "prʲɪˈvʲet", "interjection", "Informal greeting: hello, hi.", "你好；嗨", "Russian-Chinese · Everyday"),
             ("здравствуйте", "ˈzdrastvʊjtʲɪ", "interjection", "Formal or plural greeting: hello.", "您好；你们好", "Russian-Chinese · Everyday"),
@@ -174,32 +221,107 @@ DOMAIN_PACKS = [
             ("нет", "nʲet", "particle", "Negative response: no; there is not.", "不；没有", "Russian-Chinese · Everyday"),
             ("время", "ˈvrʲemʲə", "noun", "Time; period; tense.", "时间；时期；时态", "Russian-Chinese · Core"),
             ("человек", "tɕɪlɐˈvʲek", "noun", "Person; human being.", "人；人类", "Russian-Chinese · Core"),
+            ("люди", "ˈlʲudʲɪ", "noun", "People; human beings (plural of человек).", "人们；大家", "Russian-Chinese · Core"),
             ("день", "dʲenʲ", "noun", "Day; daytime.", "天；白天", "Russian-Chinese · Core"),
+            ("ночь", "notɕ", "noun", "Night.", "夜晚；黑夜", "Russian-Chinese · Core"),
+            ("утро", "ˈutrə", "noun", "Morning.", "早晨；上午", "Russian-Chinese · Core"),
+            ("вечер", "ˈvʲetɕɪr", "noun", "Evening.", "晚上；傍晚", "Russian-Chinese · Core"),
             ("год", "ɡot", "noun", "Year.", "年；岁", "Russian-Chinese · Core"),
+            ("месяц", "ˈmʲesʲɪts", "noun", "Month; moon.", "月；月份；月亮", "Russian-Chinese · Core"),
+            ("неделя", "nʲɪˈdʲelʲə", "noun", "Week.", "星期；周", "Russian-Chinese · Core"),
+            ("сегодня", "sʲɪˈvodnʲə", "adverb", "Today.", "今天", "Russian-Chinese · Everyday"),
+            ("завтра", "ˈzaftrə", "adverb", "Tomorrow.", "明天", "Russian-Chinese · Everyday"),
+            ("вчера", "ftɕɪˈra", "adverb", "Yesterday.", "昨天", "Russian-Chinese · Everyday"),
             ("дело", "ˈdʲelə", "noun", "Matter; business; affair; deed.", "事情；事务；事业", "Russian-Chinese · Core"),
             ("работа", "rɐˈbotə", "noun", "Work; job; labor.", "工作；劳动；作品", "Russian-Chinese · Core"),
             ("жизнь", "ʐɨznʲ", "noun", "Life; existence.", "生活；生命", "Russian-Chinese · Core"),
             ("мир", "mʲir", "noun", "World; peace.", "世界；和平", "Russian-Chinese · Core"),
+            ("страна", "strɐˈna", "noun", "Country; land; nation.", "国家；国土", "Russian-Chinese · Core"),
+            ("город", "ˈɡorət", "noun", "City; town.", "城市；城镇", "Russian-Chinese · Core"),
+            ("дом", "dom", "noun", "House; home; building.", "家；房子；大楼", "Russian-Chinese · Core"),
+            ("семья", "sʲɪˈmʲja", "noun", "Family.", "家庭；家人", "Russian-Chinese · Core"),
+            ("друг", "druk", "noun", "Friend.", "朋友", "Russian-Chinese · Core"),
+            ("вода", "vɐˈda", "noun", "Water.", "水", "Russian-Chinese · Everyday"),
+            ("еда", "jɪˈda", "noun", "Food; meal.", "食物；饭菜", "Russian-Chinese · Everyday"),
+            ("деньги", "ˈdʲenʲɡʲɪ", "noun", "Money.", "钱；货币", "Russian-Chinese · Everyday"),
+            ("вопрос", "vɐˈpros", "noun", "Question; issue; problem.", "问题；疑问", "Russian-Chinese · Core"),
+            ("ответ", "ɐtˈvʲet", "noun", "Answer; reply; response.", "回答；答案；回复", "Russian-Chinese · Core"),
             ("слово", "ˈslovə", "noun", "Word; speech.", "词；话语", "Russian-Chinese · Core"),
             ("словарь", "slɐˈvarʲ", "noun", "Dictionary; vocabulary; lexicon.", "词典；字典；词汇表", "Russian-Chinese · Study"),
             ("язык", "jɪˈzɨk", "noun", "Language; tongue.", "语言；舌头", "Russian-Chinese · Study"),
             ("книга", "ˈknʲiɡə", "noun", "Book.", "书；书籍", "Russian-Chinese · Study"),
+            ("текст", "tʲekst", "noun", "Text; passage.", "文本；正文；课文", "Russian-Chinese · Study"),
+            ("статья", "stɐˈtʲja", "noun", "Article; paper; clause.", "文章；论文；条款", "Russian-Chinese · Academic"),
+            ("университет", "ʊnʲɪvʲɪrsʲɪˈtʲet", "noun", "University.", "大学", "Russian-Chinese · Academic"),
+            ("студент", "stʊˈdʲent", "noun", "University student.", "大学生；学生", "Russian-Chinese · Academic"),
+            ("учитель", "ʊˈtɕitʲɪlʲ", "noun", "Teacher.", "老师；教师", "Russian-Chinese · Study"),
             ("наука", "nɐˈukə", "noun", "Science; scholarship.", "科学；学术", "Russian-Chinese · Academic"),
             ("исследование", "ɪsˈslʲedəvənʲɪjə", "noun", "Research; investigation; study.", "研究；调查", "Russian-Chinese · Academic"),
+            ("теория", "tʲɪˈorʲɪjə", "noun", "Theory.", "理论；学说", "Russian-Chinese · Academic"),
+            ("метод", "ˈmʲetət", "noun", "Method; approach.", "方法；手段", "Russian-Chinese · Academic"),
+            ("результат", "rʲɪzʊlʲˈtat", "noun", "Result; outcome.", "结果；成果", "Russian-Chinese · Academic"),
+            ("задача", "zɐˈdatɕə", "noun", "Task; problem; objective.", "任务；题目；目标", "Russian-Chinese · Academic"),
+            ("решение", "rʲɪˈʂenʲɪjə", "noun", "Decision; solution.", "决定；解决方案", "Russian-Chinese · Academic"),
+            ("модель", "mɐˈdʲelʲ", "noun", "Model.", "模型；型号", "Russian-Chinese · STEM"),
             ("алгоритм", "ɐlɡɐˈrʲitm", "noun", "Algorithm.", "算法", "Russian-Chinese · STEM"),
             ("данные", "ˈdanːɨjə", "noun", "Data; figures; facts.", "数据；资料", "Russian-Chinese · STEM"),
+            ("информация", "ɪnfɐrˈmatsɨjə", "noun", "Information.", "信息；情报", "Russian-Chinese · STEM"),
             ("система", "sʲɪˈsʲtʲemə", "noun", "System.", "系统；体系", "Russian-Chinese · STEM"),
             ("программа", "prɐˈɡramːə", "noun", "Program; software; curriculum.", "程序；软件；大纲", "Russian-Chinese · STEM"),
+            ("компьютер", "kɐmˈpʲjutər", "noun", "Computer.", "计算机；电脑", "Russian-Chinese · STEM"),
+            ("сеть", "sʲetʲ", "noun", "Network; net; web.", "网络；网", "Russian-Chinese · STEM"),
+            ("код", "kot", "noun", "Code.", "代码；编码", "Russian-Chinese · STEM"),
+            ("функция", "ˈfʊnktsɨjə", "noun", "Function.", "函数；功能", "Russian-Chinese · STEM"),
+            ("математика", "mətʲɪˈmatʲɪkə", "noun", "Mathematics.", "数学", "Russian-Chinese · STEM"),
+            ("вероятность", "vʲɪrɐˈjatnəsʲtʲ", "noun", "Probability.", "概率；可能性", "Russian-Chinese · STEM"),
+            ("ошибка", "ɐˈʂɨpkə", "noun", "Error; mistake; bug.", "错误；失误；故障", "Russian-Chinese · STEM"),
             ("перевод", "pʲɪrʲɪˈvot", "noun", "Translation; transfer.", "翻译；译文；转账", "Russian-Chinese · Study"),
+            ("быть", "bɨtʲ", "verb", "To be; to exist.", "是；存在；在", "Russian-Chinese · Core"),
+            ("иметь", "ɪˈmʲetʲ", "verb", "To have; to possess.", "有；拥有", "Russian-Chinese · Core"),
+            ("делать", "ˈdʲelətʲ", "verb", "To do; to make.", "做；制作", "Russian-Chinese · Core"),
+            ("мочь", "motɕ", "verb", "To be able to; can.", "能；可以", "Russian-Chinese · Core"),
+            ("хотеть", "xɐˈtʲetʲ", "verb", "To want; to wish.", "想；想要", "Russian-Chinese · Core"),
             ("понимать", "pənʲɪˈmatʲ", "verb", "To understand; to comprehend.", "理解；明白；懂", "Russian-Chinese · Core"),
             ("знать", "znatʲ", "verb", "To know.", "知道；认识；懂得", "Russian-Chinese · Core"),
+            ("думать", "ˈdumətʲ", "verb", "To think.", "想；思考；认为", "Russian-Chinese · Core"),
             ("говорить", "ɡəvɐˈrʲitʲ", "verb", "To speak; to talk; to say.", "说；讲；谈话", "Russian-Chinese · Core"),
+            ("сказать", "skɐˈzatʲ", "verb", "To say; to tell (perfective).", "说；告诉", "Russian-Chinese · Core"),
             ("читать", "tɕɪˈtatʲ", "verb", "To read.", "读；阅读", "Russian-Chinese · Core"),
             ("писать", "pʲɪˈsatʲ", "verb", "To write.", "写；书写", "Russian-Chinese · Core"),
+            ("учить", "ʊˈtɕitʲ", "verb", "To study; to learn; to teach.", "学习；教", "Russian-Chinese · Study"),
+            ("работать", "rɐˈbotətʲ", "verb", "To work; to operate.", "工作；运行", "Russian-Chinese · Core"),
+            ("видеть", "ˈvʲidʲɪtʲ", "verb", "To see.", "看见；看到", "Russian-Chinese · Core"),
+            ("слышать", "ˈslɨʂətʲ", "verb", "To hear.", "听见；听到", "Russian-Chinese · Core"),
+            ("идти", "ɪˈtʲːi", "verb", "To go (on foot); to walk.", "走；去；进行", "Russian-Chinese · Core"),
+            ("жить", "ʐɨtʲ", "verb", "To live.", "生活；居住", "Russian-Chinese · Core"),
+            ("любить", "lʲʊˈbʲitʲ", "verb", "To love; to like.", "爱；喜欢", "Russian-Chinese · Core"),
+            ("помогать", "pəmɐˈɡatʲ", "verb", "To help; to assist.", "帮助；协助", "Russian-Chinese · Core"),
+            ("использовать", "ɪsˈpolʲzəvətʲ", "verb", "To use; to utilize.", "使用；利用", "Russian-Chinese · Academic"),
             ("хорошо", "xərɐˈʂo", "adverb", "Well; good; all right.", "好；很好；行", "Russian-Chinese · Everyday"),
+            ("плохо", "ˈploxə", "adverb", "Badly; poorly.", "不好；糟糕", "Russian-Chinese · Everyday"),
+            ("очень", "ˈotɕɪnʲ", "adverb", "Very; very much.", "很；非常", "Russian-Chinese · Everyday"),
+            ("сейчас", "sʲɪjˈtɕas", "adverb", "Now; right now.", "现在；立刻", "Russian-Chinese · Everyday"),
+            ("всегда", "fsʲɪɡˈda", "adverb", "Always.", "总是；一直", "Russian-Chinese · Everyday"),
+            ("никогда", "nʲɪkɐɡˈda", "adverb", "Never.", "从不；永不", "Russian-Chinese · Everyday"),
+            ("новый", "ˈnovɨj", "adjective", "New.", "新的", "Russian-Chinese · Core"),
+            ("старый", "ˈstarɨj", "adjective", "Old.", "旧的；老的", "Russian-Chinese · Core"),
+            ("большой", "bɐlʲˈʂoj", "adjective", "Big; large; great.", "大的；巨大的", "Russian-Chinese · Core"),
+            ("маленький", "ˈmalʲɪnʲkʲɪj", "adjective", "Small; little.", "小的", "Russian-Chinese · Core"),
+            ("важный", "ˈvaʐnɨj", "adjective", "Important; significant.", "重要的", "Russian-Chinese · Academic"),
+            ("простой", "prɐˈstoj", "adjective", "Simple; easy.", "简单的；普通的", "Russian-Chinese · Core"),
+            ("сложный", "ˈsloʐnɨj", "adjective", "Complex; difficult; complicated.", "复杂的；困难的", "Russian-Chinese · Academic"),
+            ("быстрый", "ˈbɨstrɨj", "adjective", "Fast; quick; rapid.", "快的；迅速的", "Russian-Chinese · Core"),
+            ("точный", "ˈtotɕnɨj", "adjective", "Exact; precise; accurate.", "精确的；准确的", "Russian-Chinese · Academic"),
         ],
     },
 ]
+
+
+def parse_int(val: str) -> int:
+    try:
+        return int((val or "").strip())
+    except ValueError:
+        return 0
 
 
 def escape_tsv(s: str) -> str:
@@ -211,7 +333,103 @@ def escape_tsv(s: str) -> str:
     )
 
 
-def write_hydict_pack(out_path: Path, pack: dict) -> tuple[int, str]:
+def normalize_multiline(raw: str) -> str:
+    if not raw:
+        return ""
+    text = raw.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\r\n", "\n")
+    return "\n".join(line.strip() for line in text.split("\n") if line.strip())
+
+
+def extract_domain_entries_from_ecdict(ecdict_csv: Path, pack: dict) -> list[tuple[str, str, str, str, str, str]]:
+    limit = int(pack.get("ecdict_limit") or 0)
+    if limit <= 0 or not ecdict_csv.is_file():
+        return []
+
+    tags: list[str] = pack.get("ecdict_tags") or []
+    def_re = re.compile(pack["ecdict_def_regex"], re.I) if pack.get("ecdict_def_regex") else None
+    word_re = re.compile(pack["ecdict_word_regex"], re.I) if pack.get("ecdict_word_regex") else None
+    domain_name = pack["domain"]
+
+    scored: list[tuple[int, str, str, str, str, str, str]] = []
+    seen: set[str] = {e[0].lower() for e in pack["entries"]}
+
+    with open(ecdict_csv, "r", encoding="utf-8-sig", newline="") as f:
+        for row in csv.DictReader(f):
+            hw = (row.get("word") or "").strip()
+            if not hw or len(hw) > 48:
+                continue
+            low = hw.lower()
+            if low in seen:
+                continue
+            trans_raw = normalize_multiline(row.get("translation") or "")
+            if not trans_raw:
+                continue
+            defn_raw = normalize_multiline(row.get("definition") or "")
+
+            matched_tag = None
+            for t in tags:
+                if t in trans_raw:
+                    matched_tag = t
+                    break
+            matched_def = bool(def_re and defn_raw and def_re.search(defn_raw))
+            matched_word = bool(word_re and word_re.search(low))
+            if not (matched_tag or matched_def or matched_word):
+                continue
+
+            # For tag-matched entries, extract clean domain-specific lines (plus POS lines if concise)
+            trans_lines = [l for l in trans_raw.split("\n") if not l.startswith("[网络]")]
+            if not trans_lines:
+                continue
+            if matched_tag:
+                # Prioritize lines tagged with the domain bracket, stripping the redundant bracket prefix
+                dom_lines = []
+                for l in trans_lines:
+                    if l.startswith(matched_tag):
+                        cleaned = l[len(matched_tag):].strip()
+                        if cleaned:
+                            dom_lines.append(cleaned)
+                # Keep POS-prefixed lines too if there are few domain lines
+                clean_trans = "\n".join(dom_lines) if dom_lines else "\n".join(trans_lines[:3])
+            else:
+                clean_trans = "\n".join(trans_lines[:4])
+
+            oxford = (row.get("oxford") or "").strip() == "1"
+            collins = parse_int(row.get("collins") or "")
+            frq = parse_int(row.get("frq") or "")
+            bnc = parse_int(row.get("bnc") or "")
+            word_count = len(hw.split())
+
+            # Prefer high-frequency, concise 1-2 word core terms over obscure 5-word phrases
+            score = 0
+            if word_count == 1:
+                score += 20_000
+            elif word_count == 2:
+                score += 12_000
+            elif word_count == 3:
+                score += 4_000
+            if oxford:
+                score += 30_000
+            if collins > 0:
+                score += collins * 5_000
+            if 1 <= frq <= 50_000:
+                score += max(0, 50_000 - frq)
+            if 1 <= bnc <= 50_000:
+                score += max(0, 50_000 - bnc)
+            if defn_raw:
+                score += 3_000
+            if matched_word:
+                score += 15_000
+
+            seen.add(low)
+            phon = (row.get("phonetic") or "").strip()
+            scored.append((score, hw, phon, "", defn_raw, clean_trans, domain_name))
+
+    scored.sort(key=lambda x: (-x[0], x[1].lower()))
+    chosen = scored[:limit]
+    return [(hw, phon, pos, defn, trans, note) for _, hw, phon, pos, defn, trans, note in chosen]
+
+
+def write_hydict_pack(out_path: Path, pack: dict, entries: list[tuple[str, str, str, str, str, str]]) -> tuple[int, str]:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     meta_header = json.dumps(
         {
@@ -223,12 +441,13 @@ def write_hydict_pack(out_path: Path, pack: dict) -> tuple[int, str]:
         ensure_ascii=False,
         separators=(",", ":"),
     )
+    sorted_entries = sorted(entries, key=lambda x: x[0].lower())
     tmp = out_path.with_suffix(out_path.suffix + ".tmp")
     with open(tmp, "wb") as raw_f:
         with gzip.GzipFile(filename="", mode="wb", fileobj=raw_f, compresslevel=9, mtime=0) as gz:
             gz.write(f"# hydict-tsv-v1\t{meta_header}\n".encode("utf-8"))
             gz.write(b"headword\tphonetic\tpos\tdefinition\ttranslation\tdomain_or_note\n")
-            for hw, phon, pos, defn, trans, note in pack["entries"]:
+            for hw, phon, pos, defn, trans, note in sorted_entries:
                 line = (
                     f"{escape_tsv(hw)}\t{escape_tsv(phon)}\t{escape_tsv(pos)}\t"
                     f"{escape_tsv(defn)}\t{escape_tsv(trans)}\t{escape_tsv(note)}\n"
@@ -241,6 +460,12 @@ def write_hydict_pack(out_path: Path, pack: dict) -> tuple[int, str]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build domain packs and Open Dictionary Pack manifest.")
+    parser.add_argument(
+        "--ecdict",
+        type=Path,
+        default=Path(".tools/scratch/ecdict/ecdict.csv"),
+        help="Optional local MIT ecdict.csv for extracting multi-thousand-entry domain packs",
+    )
     parser.add_argument(
         "--starter-meta",
         type=Path,
@@ -280,7 +505,7 @@ def main() -> None:
             }
         )
 
-    # Large downloadable open-source packs (verified upstream MIT / CC BY-SA 4.0)
+    # Verified upstream full open-source dictionaries (MIT & CC BY-SA 4.0)
     manifest_packs.extend(
         [
             {
@@ -294,7 +519,7 @@ def main() -> None:
                 "entry_count": 770611,
                 "size_bytes": 66009548,
                 "license": "MIT",
-                "attribution_url": "https://github.com/skywind3000/ECDICT",
+                "attribution_url": ECDICT_URL,
                 "download_url": "https://raw.githubusercontent.com/skywind3000/ECDICT/master/ecdict.csv",
                 "sha256": "d1ecbdf9ee2b920afb6f430ca6b6bb9f559588cf0dff86e04bd255f9390843cc",
             },
@@ -316,10 +541,12 @@ def main() -> None:
         ]
     )
 
-    for pack in DOMAIN_PACKS:
+    for pack in CURATED_PACKS:
+        extra = extract_domain_entries_from_ecdict(args.ecdict, pack)
+        combined = list(pack["entries"]) + extra
         filename = f"{pack['id']}.hydict.tsv.gz"
         out_path = args.out_dir / filename
-        size_bytes, sha256 = write_hydict_pack(out_path, pack)
+        size_bytes, sha256 = write_hydict_pack(out_path, pack, combined)
         manifest_packs.append(
             {
                 "id": pack["id"],
@@ -329,7 +556,7 @@ def main() -> None:
                 "format": "hydict",
                 "filename": filename,
                 "bundled_resource": f"packs/{filename}",
-                "entry_count": len(pack["entries"]),
+                "entry_count": len(combined),
                 "size_bytes": size_bytes,
                 "license": pack["license"],
                 "attribution_url": pack["attribution_url"],
@@ -337,7 +564,7 @@ def main() -> None:
                 "sha256": sha256,
             }
         )
-        print(f"Built {out_path}: {len(pack['entries'])} entries, {size_bytes:,} bytes, sha256={sha256}")
+        print(f"Built {out_path}: {len(combined):,} entries, {size_bytes:,} bytes, sha256={sha256}")
 
     manifest = {
         "schema_version": 1,

@@ -582,50 +582,63 @@ where
 }
 
 /// Auto-registers the built-in MIT starter dictionary on first launch (only when
-/// `catalog.starter_initialized == false`). Also upgrades an already-installed
-/// starter dictionary in place when a newer bundled starter pack (different SHA-256)
-/// ships with an app update, preserving the user's priority, alias, and toggles.
-/// Returns `Some(source_id)` if the catalog was created or updated.
+/// `catalog.starter_initialized == false`), and upgrades any already-installed
+/// bundled open dictionary pack (starter or domain pack) in place when a newer
+/// bundled version ships with an app update, preserving user priority/alias/toggles.
+/// Returns `true` if `catalog` was modified and should be saved.
 pub fn ensure_starter_dictionary(
     app_data_dir: &Path,
     resource_dir: Option<&Path>,
     catalog: &mut Catalog,
 ) -> Option<u32> {
     let manifest = embedded_manifest();
-    let starter_spec = manifest.packs.iter().find(|p| p.id == STARTER_PACK_ID)?;
+    let mut changed_id: Option<u32> = None;
 
-    if let Some(existing) = catalog.find_by_pack_id(STARTER_PACK_ID) {
-        let existing_id = existing.id;
-        let existing_path = existing.mdx.clone();
-        let expected_sha = starter_spec.sha256.trim().to_ascii_lowercase();
-        if is_valid_sha256_hex(&expected_sha) {
-            let current_sha = Sha256::hash_file(&existing_path).ok();
-            if current_sha.as_deref() != Some(expected_sha.as_str()) {
-                if let Ok(upgraded) =
-                    install_pack_to_storage(app_data_dir, resource_dir, starter_spec, |_| {})
-                {
-                    catalog.update_entry_count(existing_id, upgraded.entry_count);
-                    catalog.starter_initialized = true;
-                    return Some(existing_id);
-                }
+    // 1. Upgrade any already-installed bundled pack whose on-disk SHA-256 differs from the new bundle.
+    let installed_bundled: Vec<(u32, String, PathBuf)> = catalog
+        .sources()
+        .iter()
+        .filter_map(|s| Some((s.id, s.pack_id.clone()?, s.mdx.clone())))
+        .collect();
+    for (src_id, pid, existing_path) in installed_bundled {
+        let Some(spec) = manifest
+            .packs
+            .iter()
+            .find(|p| p.id == pid && p.bundled_resource.is_some())
+        else {
+            continue;
+        };
+        let expected_sha = spec.sha256.trim().to_ascii_lowercase();
+        if !is_valid_sha256_hex(&expected_sha) {
+            continue;
+        }
+        let current_sha = Sha256::hash_file(&existing_path).ok();
+        if current_sha.as_deref() != Some(expected_sha.as_str()) {
+            if let Ok(upgraded) = install_pack_to_storage(app_data_dir, resource_dir, spec, |_| {}) {
+                catalog.update_entry_count(src_id, upgraded.entry_count);
+                changed_id = Some(src_id);
             }
         }
+    }
+
+    if catalog.find_by_pack_id(STARTER_PACK_ID).is_some() {
         if !catalog.starter_initialized {
             catalog.starter_initialized = true;
-            return Some(existing_id);
+            return changed_id.or_else(|| catalog.find_by_pack_id(STARTER_PACK_ID).map(|s| s.id));
         }
-        return None;
+        return changed_id;
     }
 
     if catalog.starter_initialized {
-        return None;
+        return changed_id;
     }
 
+    let starter_spec = manifest.packs.iter().find(|p| p.id == STARTER_PACK_ID)?;
     let source = match install_pack_to_storage(app_data_dir, resource_dir, starter_spec, |_| {}) {
         Ok(src) => src,
         Err(e) => {
             eprintln!("starter dictionary init skipped: {e}");
-            return None;
+            return changed_id;
         }
     };
     match catalog.add(source) {
@@ -635,7 +648,7 @@ pub fn ensure_starter_dictionary(
         }
         Err(e) => {
             eprintln!("starter dictionary catalog add failed: {e}");
-            None
+            changed_id
         }
     }
 }

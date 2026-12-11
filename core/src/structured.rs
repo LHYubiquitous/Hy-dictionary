@@ -49,6 +49,8 @@ pub struct StructuredEntry {
     pub synonyms: Vec<String>,
     pub etymology: Vec<String>,
     pub phrases: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 impl StructuredEntry {
@@ -62,6 +64,7 @@ impl StructuredEntry {
             synonyms: Vec::new(),
             etymology: Vec::new(),
             phrases: Vec::new(),
+            tags: Vec::new(),
         }
     }
 }
@@ -94,6 +97,10 @@ pub fn extract(raw: &str) -> StructuredEntry {
     }
     collect_class_texts(raw, &["phrase", "idiom"], 40, &mut phrases);
     dedup_preserve(&mut phrases);
+
+    let mut tags = Vec::new();
+    collect_class_texts(raw, &["domain-tag"], 16, &mut tags);
+    dedup_preserve(&mut tags);
 
     // 1. Try hy-fixture-v1 `<section class="sense" data-pos="...">`
     let mut groups = extract_fixture_groups(raw);
@@ -137,6 +144,7 @@ pub fn extract(raw: &str) -> StructuredEntry {
         synonyms,
         etymology,
         phrases,
+        tags,
     }
 }
 
