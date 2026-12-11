@@ -67,6 +67,24 @@ if [ ! -d "$CT2_DIR/.git" ]; then
     https://github.com/OpenNMT/CTranslate2.git "$CT2_DIR"
 fi
 
+# Android Bionic defines __linux__ but lacks glibc's pthread_setaffinity_np used in thread_pool.cc.
+if [ -f "$CT2_DIR/src/thread_pool.cc" ] && ! grep -q '!defined(__ANDROID__)' "$CT2_DIR/src/thread_pool.cc"; then
+  echo "Patching CTranslate2 src/thread_pool.cc for Android Bionic (no pthread_setaffinity_np)..."
+  python3 - "$CT2_DIR/src/thread_pool.cc" <<'PYEOF'
+import re, sys
+p = sys.argv[1]
+src = open(p, "r", encoding="utf-8").read()
+patched = re.sub(
+    r'#\s*(?:ifdef\s+__linux__|if\s+defined\s*\(\s*__linux__\s*\))',
+    '#if defined(__linux__) && !defined(__ANDROID__)',
+    src,
+)
+if patched == src:
+    raise SystemExit("Expected __linux__ guard not found in CTranslate2 src/thread_pool.cc")
+open(p, "w", encoding="utf-8").write(patched)
+PYEOF
+fi
+
 if [ ! -d "$SPM_DIR/.git" ]; then
   echo "Cloning google/sentencepiece ($SPM_VERSION)..."
   rm -rf "$SPM_DIR"
