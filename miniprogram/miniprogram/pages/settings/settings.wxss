@@ -1,0 +1,150 @@
+.brand-card {
+  display: flex;
+  align-items: center;
+  gap: 20rpx;
+  background: linear-gradient(135deg, #7E1322, #4D0913);
+  color: #FFFFFF;
+  border: none;
+}
+
+.brand-logo {
+  width: 96rpx;
+  height: 96rpx;
+  border-radius: 20rpx;
+  background: rgba(255, 255, 255, 0.12);
+  flex-shrink: 0;
+}
+
+.brand-name {
+  font-size: 36rpx;
+  font-weight: 700;
+  color: #FFFFFF;
+}
+
+.brand-sub {
+  margin-top: 6rpx;
+  font-size: 23rpx;
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  padding: 18rpx 0;
+  border-bottom: 1rpx solid var(--border);
+}
+
+.setting-row.no-border {
+  border-bottom: none;
+  padding-bottom: 4rpx;
+}
+
+.setting-label-wrap {
+  flex: 1;
+  min-width: 0;
+}
+
+.setting-label {
+  display: block;
+  font-size: 27rpx;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.setting-desc {
+  display: block;
+  margin-top: 4rpx;
+  font-size: 22rpx;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.picker-pill {
+  padding: 10rpx 18rpx;
+  border-radius: 12rpx;
+  background: var(--surface-muted);
+  border: 1rpx solid var(--border);
+  font-size: 24rpx;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.cloud-status-msg {
+  font-size: 25rpx;
+  color: var(--text-secondary);
+  margin-bottom: 8rpx;
+}
+
+.cloud-collections {
+  font-size: 23rpx;
+  color: var(--text-muted);
+  margin-bottom: 16rpx;
+}
+
+.env-input-group {
+  margin-top: 14rpx;
+  margin-bottom: 18rpx;
+}
+
+.env-label {
+  display: block;
+  font-size: 23rpx;
+  color: var(--text-secondary);
+  margin-bottom: 8rpx;
+}
+
+.env-input-row {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+}
+
+.env-input {
+  flex: 1;
+  background: var(--surface-muted);
+  border: 1rpx solid var(--border);
+  border-radius: 12rpx;
+  padding: 12rpx 16rpx;
+  font-size: 25rpx;
+}
+
+.env-save-btn {
+  margin: 0;
+  padding: 12rpx 22rpx;
+  font-size: 24rpx;
+}
+
+.test-cloud-btn {
+  width: 100% !important;
+  margin: 0;
+}
+
+.license-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12rpx 0;
+  border-bottom: 1rpx dashed var(--border);
+}
+
+.license-name {
+  font-size: 25rpx;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.license-tag {
+  font-size: 22rpx;
+  color: var(--brand-top);
+  font-weight: 600;
+}
+
+.privacy-note {
+  margin-top: 14rpx;
+  font-size: 23rpx;
+  color: var(--text-muted);
+  line-height: 1.55;
+}

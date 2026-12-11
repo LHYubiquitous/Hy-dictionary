@@ -1,0 +1,456 @@
+{
+  "meta": {
+    "name": "Hy-Core Starter Sample",
+    "version": "1.0.0",
+    "license": "MIT / CC BY-SA 4.0 (original curated sample for instant offline demo)",
+    "note": "Compact offline fallback (<150 KB). Connect CloudBase with ECDICT (MIT) & CC-CEDICT (CC BY-SA 4.0) for full 770k+ vocabulary."
+  },
+  "entries": [
+    {
+      "headword": "run",
+      "lang": "en",
+      "phonetics": [{ "region": "IPA", "ipa": "/rʌn/" }],
+      "tags": ["Oxford 3000", "CET4", "IELTS"],
+      "exchange": "p:ran / d:run / i:running / 3:runs",
+      "posGroups": [
+        {
+          "pos": "v.",
+          "senses": [
+            { "zh": "跑；奔跑", "en": "move at a speed faster than a walk", "exampleEn": "She runs five kilometers every morning.", "exampleZh": "她每天早上跑五公里。" },
+            { "zh": "运行；运转；执行（程序）", "en": "operate or execute a machine, service, or program", "exampleEn": "The cloud function runs automatically on request.", "exampleZh": "云函数会在收到请求时自动运行。" },
+            { "zh": "经营；管理", "en": "be in charge of or manage an organization", "exampleEn": "They run an independent bookshop.", "exampleZh": "他们经营着一家独立书店。" }
+          ]
+        },
+        {
+          "pos": "n.",
+          "senses": [
+            { "zh": "跑步；一段路程", "en": "an act or spell of running", "exampleEn": "He went for a morning run.", "exampleZh": "他去晨跑了。" },
+            { "zh": "连续的一段时间；一次运行", "en": "a continuous period or a single execution cycle", "exampleEn": "The test run finished in two seconds.", "exampleZh": "这次测试运行在两秒内完成了。" }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "MIT"
+    },
+    {
+      "headword": "go",
+      "lang": "en",
+      "phonetics": [{ "region": "IPA", "ipa": "/ɡoʊ/" }],
+      "tags": ["Oxford 3000", "CET4"],
+      "exchange": "p:went / d:gone / i:going / 3:goes",
+      "posGroups": [
+        {
+          "pos": "v.",
+          "senses": [
+            { "zh": "去；前往；离开", "en": "move from one place to another", "exampleEn": "We went to the library after class.", "exampleZh": "我们下课后去了图书馆。" },
+            { "zh": "进展；变成", "en": "proceed or turn out in a specified way", "exampleEn": "How did the interview go?", "exampleZh": "面试进展得怎么样？" }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "MIT"
+    },
+    {
+      "headword": "back out of",
+      "lang": "en",
+      "phonetics": [],
+      "tags": ["Phrase", "IELTS"],
+      "posGroups": [
+        {
+          "pos": "phr. v.",
+          "senses": [
+            { "zh": "退出；食言；撤销承诺", "en": "withdraw from a commitment, agreement, or deal", "exampleEn": "She decided to back out of the deal at the last minute.", "exampleZh": "她决定在最后一刻退出这笔交易。" }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "MIT"
+    },
+    {
+      "headword": "algorithm",
+      "lang": "en",
+      "phonetics": [{ "region": "IPA", "ipa": "/ˈælɡərɪðəm/" }],
+      "tags": ["CS", "TOEFL", "IELTS"],
+      "posGroups": [
+        {
+          "pos": "n.",
+          "senses": [
+            { "zh": "算法；计算步骤", "en": "a finite set of well-defined rules or instructions for solving a problem", "exampleEn": "The search algorithm indexes headwords in milliseconds.", "exampleZh": "该搜索算法可在毫秒内完成词头索引。" }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "MIT"
+    },
+    {
+      "headword": "ephemeral",
+      "lang": "en",
+      "phonetics": [{ "region": "IPA", "ipa": "/ɪˈfemərəl/" }],
+      "tags": ["GRE", "TOEFL"],
+      "posGroups": [
+        {
+          "pos": "adj.",
+          "senses": [
+            { "zh": "短暂的；瞬息的；朝生暮死的", "en": "lasting for a very short time", "exampleEn": "Temporary cache files are ephemeral by design.", "exampleZh": "临时缓存文件在设计上就是短暂存留的。" }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "MIT"
+    },
+    {
+      "headword": "context",
+      "lang": "en",
+      "phonetics": [{ "region": "IPA", "ipa": "/ˈkɒntekst/" }],
+      "tags": ["Oxford 3000", "CET4", "IELTS"],
+      "posGroups": [
+        {
+          "pos": "n.",
+          "senses": [
+            { "zh": "上下文；语境；背景", "en": "the circumstances or surrounding text that clarify meaning", "exampleEn": "You can often infer an unfamiliar word from its context.", "exampleZh": "你通常可以根据上下文推断生词的意思。" }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "MIT"
+    },
+    {
+      "headword": "dictionary",
+      "lang": "en",
+      "phonetics": [{ "region": "IPA", "ipa": "/ˈdɪkʃənəri/" }],
+      "tags": ["Oxford 3000", "CET4"],
+      "posGroups": [
+        {
+          "pos": "n.",
+          "senses": [
+            { "zh": "词典；字典", "en": "a reference work listing words with meanings, pronunciations, and usage", "exampleEn": "Look up the phrase in a bilingual dictionary.", "exampleZh": "在双语词典中查一下这个短语。" }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "MIT"
+    },
+    {
+      "headword": "translate",
+      "lang": "en",
+      "phonetics": [{ "region": "IPA", "ipa": "/trænzˈleɪt/" }],
+      "tags": ["Oxford 3000", "CET4"],
+      "exchange": "p:translated / d:translated / i:translating / 3:translates",
+      "posGroups": [
+        {
+          "pos": "v.",
+          "senses": [
+            { "zh": "翻译；转化", "en": "express the sense of words or text in another language", "exampleEn": "This tool translates English and Russian into Chinese.", "exampleZh": "这个工具可以把英语和俄语翻译成中文。" }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "MIT"
+    },
+    {
+      "headword": "generate",
+      "lang": "en",
+      "phonetics": [{ "region": "IPA", "ipa": "/ˈdʒenəreɪt/" }],
+      "tags": ["CET4", "IELTS", "TOEFL"],
+      "exchange": "p:generated / d:generated / i:generating / 3:generates",
+      "posGroups": [
+        {
+          "pos": "v.",
+          "senses": [
+            { "zh": "生成；产生；引起", "en": "produce, create, or bring into existence", "exampleEn": "The script generates clean JSONL records.", "exampleZh": "该脚本会生成规范的 JSONL 记录。" }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "MIT"
+    },
+    {
+      "headword": "protocol",
+      "lang": "en",
+      "phonetics": [{ "region": "IPA", "ipa": "/ˈproʊtəkɒl/" }],
+      "tags": ["CS", "IELTS", "TOEFL"],
+      "posGroups": [
+        {
+          "pos": "n.",
+          "senses": [
+            { "zh": "协议；规程；礼仪", "en": "a formal set of rules governing communication or procedure", "exampleEn": "All API requests use encrypted HTTPS protocol.", "exampleZh": "所有 API 请求均采用加密的 HTTPS 协议。" }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "MIT"
+    },
+    {
+      "headword": "resilient",
+      "lang": "en",
+      "phonetics": [{ "region": "IPA", "ipa": "/rɪˈzɪliənt/" }],
+      "tags": ["GRE", "IELTS"],
+      "posGroups": [
+        {
+          "pos": "adj.",
+          "senses": [
+            { "zh": "有韧性的；能迅速恢复的", "en": "able to withstand or recover quickly from difficult conditions", "exampleEn": "An offline fallback keeps the app resilient without network access.", "exampleZh": "离线兜底机制让应用在无网环境下依然保持韧性。" }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "MIT"
+    },
+    {
+      "headword": "heuristic",
+      "lang": "en",
+      "phonetics": [{ "region": "IPA", "ipa": "/hjʊəˈrɪstɪk/" }],
+      "tags": ["CS", "AI/ML", "GRE"],
+      "posGroups": [
+        {
+          "pos": "n. / adj.",
+          "senses": [
+            { "zh": "启发式方法；启发式的", "en": "a practical problem-solving shortcut that is sufficient for immediate goals", "exampleEn": "A script-ratio heuristic classifies CJK, Cyrillic, and Latin input.", "exampleZh": "字符比例启发式规则可对中文、西里尔字母和拉丁字母输入进行分类。" }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "MIT"
+    },
+    {
+      "headword": "ubiquitous",
+      "lang": "en",
+      "phonetics": [{ "region": "IPA", "ipa": "/juːˈbɪkwɪtəs/" }],
+      "tags": ["GRE", "TOEFL"],
+      "posGroups": [
+        {
+          "pos": "adj.",
+          "senses": [
+            { "zh": "无处不在的；普遍存在的", "en": "present, appearing, or found everywhere", "exampleEn": "Mobile messaging apps have become ubiquitous in daily life.", "exampleZh": "移动即时通讯应用在日常生活中已无处不在。" }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "MIT"
+    },
+    {
+      "headword": "machine learning",
+      "lang": "en",
+      "phonetics": [],
+      "tags": ["AI/ML", "Phrase"],
+      "posGroups": [
+        {
+          "pos": "n. phr.",
+          "senses": [
+            { "zh": "机器学习", "en": "a branch of AI focused on systems that learn patterns from data", "exampleEn": "Machine learning models improve translation fluency.", "exampleZh": "机器学习模型提升了翻译的流畅度。" }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "MIT"
+    },
+    {
+      "headword": "refer to",
+      "lang": "en",
+      "phonetics": [],
+      "tags": ["Phrase", "CET4"],
+      "posGroups": [
+        {
+          "pos": "phr. v.",
+          "senses": [
+            { "zh": "参考；查阅；提及；指的是", "en": "consult a source of information, or mention / allude to", "exampleEn": "Please refer to the setup guide before deployment.", "exampleZh": "部署前请参阅配置指南。" }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "MIT"
+    },
+    {
+      "headword": "算法",
+      "lang": "zh",
+      "phonetics": [{ "region": "Pinyin", "ipa": "suàn fǎ" }],
+      "tags": ["CS", "CC-CEDICT style"],
+      "posGroups": [
+        {
+          "pos": "n.",
+          "senses": [
+            { "zh": "algorithm; method of calculation", "en": "алгоритм (RU)", "exampleEn": "这个排序算法的时间复杂度很低。", "exampleZh": "This sorting algorithm has low time complexity." }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "CC BY-SA 4.0"
+    },
+    {
+      "headword": "词典",
+      "lang": "zh",
+      "phonetics": [{ "region": "Pinyin", "ipa": "cí diǎn" }],
+      "tags": ["General"],
+      "posGroups": [
+        {
+          "pos": "n.",
+          "senses": [
+            { "zh": "dictionary; lexicon", "en": "словарь (RU)", "exampleEn": "开源词典数据需明确标注许可证。", "exampleZh": "Open-source dictionary data must clearly state its license." }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "CC BY-SA 4.0"
+    },
+    {
+      "headword": "翻译",
+      "lang": "zh",
+      "phonetics": [{ "region": "Pinyin", "ipa": "fān yì" }],
+      "tags": ["General"],
+      "posGroups": [
+        {
+          "pos": "v. / n.",
+          "senses": [
+            { "zh": "translate; interpret; translation; translator", "en": "переводить; перевод (RU)", "exampleEn": "拍照后自动识别并翻译内容。", "exampleZh": "Automatically recognize and translate text after taking a photo." }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "CC BY-SA 4.0"
+    },
+    {
+      "headword": "语境",
+      "lang": "zh",
+      "phonetics": [{ "region": "Pinyin", "ipa": "yǔ jìng" }],
+      "tags": ["Linguistics"],
+      "posGroups": [
+        {
+          "pos": "n.",
+          "senses": [
+            { "zh": "context; linguistic environment", "en": "контекст (RU)", "exampleEn": "结合语境可以更准确地理解词义。", "exampleZh": "Understanding word meaning is more accurate in context." }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "CC BY-SA 4.0"
+    },
+    {
+      "headword": "привет",
+      "lang": "ru",
+      "phonetics": [{ "region": "IPA", "ipa": "[prʲɪˈvʲet]" }],
+      "tags": ["RU-ZH", "Core"],
+      "posGroups": [
+        {
+          "pos": "interj.",
+          "senses": [
+            { "zh": "你好；嗨（非正式问候）", "en": "hi; hello (informal)", "exampleEn": "Привет! Как дела?", "exampleZh": "嗨！最近怎么样？" }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "MIT"
+    },
+    {
+      "headword": "словарь",
+      "lang": "ru",
+      "phonetics": [{ "region": "IPA", "ipa": "[sɫɐˈvarʲ]" }],
+      "tags": ["RU-ZH", "Core"],
+      "posGroups": [
+        {
+          "pos": "n. (m.)",
+          "senses": [
+            { "zh": "词典；字典；词汇表", "en": "dictionary; vocabulary; glossary", "exampleEn": "Посмотри это слово в словаре.", "exampleZh": "在词典里查一下这个词。" }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "MIT"
+    },
+    {
+      "headword": "перевод",
+      "lang": "ru",
+      "phonetics": [{ "region": "IPA", "ipa": "[pʲɪrʲɪˈvot]" }],
+      "tags": ["RU-ZH", "Core"],
+      "posGroups": [
+        {
+          "pos": "n. (m.)",
+          "senses": [
+            { "zh": "翻译；译文；转账", "en": "translation; transfer", "exampleEn": "Двуязычный перевод помогает быстрее читать.", "exampleZh": "双语对照翻译有助于更快阅读。" }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "MIT"
+    },
+    {
+      "headword": "алгоритм",
+      "lang": "ru",
+      "phonetics": [{ "region": "IPA", "ipa": "[ɐɫɡɐˈrʲitm]" }],
+      "tags": ["RU-ZH", "CS"],
+      "posGroups": [
+        {
+          "pos": "n. (m.)",
+          "senses": [
+            { "zh": "算法", "en": "algorithm", "exampleEn": "Эффективный алгоритм ускоряет поиск.", "exampleZh": "高效的算法能加快搜索速度。" }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "MIT"
+    },
+    {
+      "headword": "контекст",
+      "lang": "ru",
+      "phonetics": [{ "region": "IPA", "ipa": "[kɐnˈtʲekst]" }],
+      "tags": ["RU-ZH", "Core"],
+      "posGroups": [
+        {
+          "pos": "n. (m.)",
+          "senses": [
+            { "zh": "上下文；语境；背景", "en": "context", "exampleEn": "Значение слова зависит от контекста.", "exampleZh": "词义取决于上下文。" }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "MIT"
+    },
+    {
+      "headword": "книга",
+      "lang": "ru",
+      "phonetics": [{ "region": "IPA", "ipa": "[ˈknʲiɡə]" }],
+      "tags": ["RU-ZH", "Core"],
+      "posGroups": [
+        {
+          "pos": "n. (f.)",
+          "senses": [
+            { "zh": "书；书籍", "en": "book", "exampleEn": "Эта книга переведена на китайский язык.", "exampleZh": "这本书已被翻译成中文。" }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "MIT"
+    },
+    {
+      "headword": "время",
+      "lang": "ru",
+      "phonetics": [{ "region": "IPA", "ipa": "[ˈvrʲemʲə]" }],
+      "tags": ["RU-ZH", "Core"],
+      "posGroups": [
+        {
+          "pos": "n. (n.)",
+          "senses": [
+            { "zh": "时间；时代；时态", "en": "time; era; grammatical tense", "exampleEn": "У нас достаточно времени.", "exampleZh": "我们有足够的时间。" }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "MIT"
+    },
+    {
+      "headword": "работа",
+      "lang": "ru",
+      "phonetics": [{ "region": "IPA", "ipa": "[rɐˈbotə]" }],
+      "tags": ["RU-ZH", "Core"],
+      "posGroups": [
+        {
+          "pos": "n. (f.)",
+          "senses": [
+            { "zh": "工作；作品；运转", "en": "work; job; operation", "exampleEn": "Отличная работа!", "exampleZh": "干得漂亮！" }
+          ]
+        }
+      ],
+      "source": "Hy-Core Starter Sample",
+      "license": "MIT"
+    }
+  ]
+}

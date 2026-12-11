@@ -1,0 +1,298 @@
+/* Hy-dictionary WeChat Mini Program — Brand Crimson Design System */
+
+page {
+  --brand-top: #7E1322;
+  --brand-bottom: #4D0913;
+  --brand-soft: rgba(126, 19, 34, 0.09);
+  --brand-border: rgba(126, 19, 34, 0.24);
+  --accent: #7E1322;
+  --accent-blue: #2563EB;
+  --accent-blue-soft: rgba(37, 99, 235, 0.10);
+  --bg: #F6F4F3;
+  --surface: #FFFFFF;
+  --surface-muted: #F2EEED;
+  --border: #E5DFDD;
+  --text-primary: #1F191A;
+  --text-secondary: #5B5254;
+  --text-muted: #847A7C;
+  --success: #166534;
+  --success-soft: #DCFCE7;
+  --warn: #92400E;
+  --warn-soft: #FEF3C7;
+  --danger: #991B1B;
+  --danger-soft: #FEE2E2;
+  --radius-sm: 12rpx;
+  --radius-md: 20rpx;
+  --radius-lg: 28rpx;
+
+  background-color: var(--bg);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Segoe UI", sans-serif;
+  font-size: 28rpx;
+  line-height: 1.5;
+  box-sizing: border-box;
+}
+
+view, text, input, textarea, button, scroll-view {
+  box-sizing: border-box;
+}
+
+.page-root {
+  min-height: 100vh;
+  padding: 20rpx 24rpx 48rpx;
+}
+
+/* Font scale modifiers controlled in Settings */
+.font-sm {
+  font-size: 26rpx;
+}
+.font-sm .entry-headword { font-size: 38rpx; }
+.font-sm .sense-zh { font-size: 28rpx; }
+.font-sm .sense-en { font-size: 24rpx; }
+.font-sm .bi-source { font-size: 26rpx; }
+.font-sm .bi-trans { font-size: 27rpx; }
+
+.font-md {
+  font-size: 28rpx;
+}
+.font-md .entry-headword { font-size: 42rpx; }
+.font-md .sense-zh { font-size: 31rpx; }
+.font-md .sense-en { font-size: 26rpx; }
+.font-md .bi-source { font-size: 29rpx; }
+.font-md .bi-trans { font-size: 30rpx; }
+
+.font-lg {
+  font-size: 32rpx;
+}
+.font-lg .entry-headword { font-size: 48rpx; }
+.font-lg .sense-zh { font-size: 35rpx; }
+.font-lg .sense-en { font-size: 29rpx; }
+.font-lg .bi-source { font-size: 33rpx; }
+.font-lg .bi-trans { font-size: 34rpx; }
+
+/* Shared surface cards */
+.card {
+  background: var(--surface);
+  border: 1rpx solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 24rpx;
+  margin-bottom: 20rpx;
+  box-shadow: 0 4rpx 16rpx rgba(31, 25, 26, 0.04);
+}
+
+.card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  margin-bottom: 16rpx;
+}
+
+.card-title {
+  font-size: 30rpx;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* Badges & pills */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4rpx 14rpx;
+  border-radius: 999rpx;
+  font-size: 22rpx;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.badge-brand {
+  background: var(--brand-soft);
+  color: var(--brand-top);
+}
+
+.badge-blue {
+  background: var(--accent-blue-soft);
+  color: var(--accent-blue);
+}
+
+.badge-neutral {
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+}
+
+.badge-success {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.badge-warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+/* Segmented controls */
+.segment-row {
+  display: inline-flex;
+  align-items: center;
+  background: var(--surface-muted);
+  border-radius: 14rpx;
+  padding: 4rpx;
+  gap: 4rpx;
+}
+
+.segment-item {
+  padding: 10rpx 20rpx;
+  border-radius: 11rpx;
+  font-size: 24rpx;
+  font-weight: 500;
+  color: var(--text-secondary);
+  transition: all 0.15s ease;
+}
+
+.segment-item.active {
+  background: var(--surface);
+  color: var(--brand-top);
+  font-weight: 600;
+  box-shadow: 0 2rpx 8rpx rgba(31, 25, 26, 0.08);
+}
+
+/* Chip buttons */
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12rpx;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 8rpx 18rpx;
+  border-radius: 999rpx;
+  border: 1rpx solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 24rpx;
+}
+
+.chip.active {
+  background: var(--brand-soft);
+  border-color: var(--brand-border);
+  color: var(--brand-top);
+  font-weight: 600;
+}
+
+/* Buttons (override WeChat style: "v2" default 184px button width) */
+button.btn-primary,
+button.btn-secondary,
+button.btn-ghost {
+  width: auto !important;
+  min-height: 0;
+  margin: 0;
+  font-weight: 600;
+}
+
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8rpx;
+  background: linear-gradient(135deg, var(--brand-top), var(--brand-bottom));
+  color: #FFFFFF;
+  border: none;
+  border-radius: 16rpx;
+  padding: 16rpx 28rpx;
+  font-size: 27rpx;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.btn-primary::after,
+.btn-secondary::after,
+.btn-ghost::after {
+  border: none;
+}
+
+.btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8rpx;
+  background: var(--surface);
+  color: var(--text-primary);
+  border: 1rpx solid var(--border);
+  border-radius: 16rpx;
+  padding: 14rpx 24rpx;
+  font-size: 26rpx;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: var(--brand-top);
+  border: none;
+  padding: 8rpx 14rpx;
+  font-size: 24rpx;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.btn-disabled {
+  opacity: 0.5;
+}
+
+/* Provenance footer */
+.provenance-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10rpx;
+  margin-top: 18rpx;
+  padding-top: 14rpx;
+  border-top: 1rpx solid var(--border);
+  font-size: 22rpx;
+  color: var(--text-muted);
+}
+
+.empty-state {
+  text-align: center;
+  padding: 64rpx 32rpx;
+  color: var(--text-muted);
+}
+
+.empty-title {
+  font-size: 30rpx;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 10rpx;
+}
+
+.empty-desc {
+  font-size: 25rpx;
+  color: var(--text-muted);
+  line-height: 1.6;
+}
+
+.error-banner {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-radius: var(--radius-sm);
+  padding: 16rpx 20rpx;
+  margin-bottom: 18rpx;
+  font-size: 25rpx;
+  line-height: 1.5;
+}
+
+.info-banner {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-radius: var(--radius-sm);
+  padding: 14rpx 20rpx;
+  margin-bottom: 18rpx;
+  font-size: 24rpx;
+  line-height: 1.5;
+}

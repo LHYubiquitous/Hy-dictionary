@@ -1,0 +1,87 @@
+<view class="page-root font-{{fontSize}}">
+  <view class="card top-bar-card">
+    <view class="top-row">
+      <view class="segment-row">
+        <view
+          class="segment-item {{activeTab === 'history' ? 'active' : ''}}"
+          data-tab="history"
+          bindtap="onSwitchTab"
+        >History ({{historyCount}})</view>
+        <view
+          class="segment-item {{activeTab === 'vocab' ? 'active' : ''}}"
+          data-tab="vocab"
+          bindtap="onSwitchTab"
+        >Vocabulary ({{vocabCount}})</view>
+      </view>
+
+      <view class="top-actions">
+        <button wx:if="{{activeTab === 'vocab' && vocabCount > 0}}" class="btn-ghost" bindtap="onCopyVocab">Copy All</button>
+        <button wx:if="{{activeTab === 'history' && historyCount > 0}}" class="btn-ghost" bindtap="onClearHistory">Clear</button>
+      </view>
+    </view>
+
+    <view class="filter-box">
+      <input
+        class="filter-input"
+        value="{{filterText}}"
+        placeholder="Filter saved words or queries..."
+        bindinput="onFilterInput"
+      />
+      <view wx:if="{{filterText}}" class="filter-clear" bindtap="onClearFilter">✕</view>
+    </view>
+  </view>
+
+  <!-- History List -->
+  <view wx:if="{{activeTab === 'history'}}">
+    <view wx:if="{{filteredHistory.length === 0}}" class="card empty-state">
+      <view class="empty-title">{{filterText ? 'No matching history' : 'No search history yet'}}</view>
+      <view class="empty-desc">
+        Words and sentences you search in the Search tab are saved locally on this device.
+      </view>
+    </view>
+
+    <view wx:for="{{filteredHistory}}" wx:key="query" class="card list-item-card">
+      <view class="item-main" data-query="{{item.query}}" bindtap="onOpenQuery">
+        <view class="item-head-row">
+          <text class="item-query">{{item.query}}</text>
+          <text class="item-time">{{item.timeLabel}}</text>
+        </view>
+        <view wx:if="{{item.summary}}" class="item-summary">{{item.summary}}</view>
+        <view class="item-meta">
+          <text wx:if="{{item.lang}}" class="badge badge-neutral">{{item.lang}}</text>
+          <text class="badge badge-brand">{{item.kind}}</text>
+        </view>
+      </view>
+      <view class="item-side-actions">
+        <view class="side-btn" data-query="{{item.query}}" bindtap="onRemoveHistory">✕</view>
+      </view>
+    </view>
+  </view>
+
+  <!-- Vocabulary List -->
+  <view wx:else>
+    <view wx:if="{{filteredVocab.length === 0}}" class="card empty-state">
+      <view class="empty-title">{{filterText ? 'No matching vocabulary' : 'Vocabulary list is empty'}}</view>
+      <view class="empty-desc">
+        Tap "☆ Save" on any dictionary entry card to build your personal study list.
+      </view>
+    </view>
+
+    <view wx:for="{{filteredVocab}}" wx:key="headword" class="card list-item-card">
+      <view class="item-main" data-query="{{item.headword}}" bindtap="onOpenQuery">
+        <view class="item-head-row">
+          <text class="item-query">{{item.headword}}</text>
+          <text wx:if="{{item.phonetic}}" class="item-phonetic">{{item.phonetic}}</text>
+        </view>
+        <view wx:if="{{item.brief}}" class="item-summary">{{item.brief}}</view>
+        <view class="item-meta">
+          <text wx:if="{{item.source}}" class="badge badge-neutral">{{item.source}}</text>
+          <text class="item-time">{{item.timeLabel}}</text>
+        </view>
+      </view>
+      <view class="item-side-actions">
+        <view class="side-btn" data-word="{{item.headword}}" bindtap="onRemoveVocab">✕</view>
+      </view>
+    </view>
+  </view>
+</view>
