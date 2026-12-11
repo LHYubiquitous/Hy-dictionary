@@ -19,17 +19,20 @@ pub struct SentenceToken {
     pub kind: TokenKind,
 }
 
-/// Distinguishes full sentences (e.g. "She decided to back out of the deal."
-/// or Chinese sentences) from dictionary headwords or short phrases.
+/// Distinguishes full sentences (e.g. "She decided to back out of the deal.",
+/// Chinese sentences, or Cyrillic multi-word sentences) from dictionary headwords or short phrases.
 pub fn is_sentence_query(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return false;
     }
-    let ends_punct = trimmed
+    let without_closing = trimmed.trim_end_matches(|c: char| {
+        matches!(c, '»' | '"' | '\'' | '”' | '’' | ')' | ']' | '」' | '』' | '）')
+    });
+    let ends_punct = without_closing
         .chars()
         .last()
-        .is_some_and(|c| matches!(c, '.' | '!' | '?' | '。' | '！' | '？'));
+        .is_some_and(|c| matches!(c, '.' | '!' | '?' | '。' | '！' | '？' | '…'));
     let cjk_count = trimmed
         .chars()
         .filter(|&c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
@@ -42,6 +45,19 @@ pub fn is_sentence_query(raw: &str) -> bool {
         return true;
     }
     if words.len() >= 2 && ends_punct {
+        return true;
+    }
+    let cyrillic_words = words
+        .iter()
+        .filter(|w| w.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c)))
+        .count();
+    if cyrillic_words >= 4 {
+        return true;
+    }
+    let has_clause_punct = trimmed
+        .chars()
+        .any(|c| matches!(c, ',' | ';' | ':' | '—'));
+    if cyrillic_words >= 3 && has_clause_punct {
         return true;
     }
     false
@@ -93,7 +109,7 @@ where
                 .map(|wi| raw_spans[word_indices[wi]].1.as_str())
                 .collect::<Vec<_>>()
                 .join(" ");
-            let lower = candidate.to_ascii_lowercase();
+            let lower = candidate.to_lowercase();
             if COMMON_PHRASES.contains(&lower.as_str()) || is_known_phrase(&lower) {
                 matched_phrase = Some((end_span, candidate));
                 break;
@@ -194,6 +210,30 @@ mod tests {
         assert!(!is_sentence_query("back out of"));
         assert!(is_sentence_query("She decided to back out of the deal."));
         assert!(is_sentence_query("What does this mean?"));
+    }
+
+    #[test]
+    fn classifies_russian_words_vs_sentences_and_tokenizes_cyrillic() {
+        // Single Russian words stay dictionary lookups (even with trailing punctuation)
+        assert!(!is_sentence_query("привет"));
+        assert!(!is_sentence_query("достопримечательность"));
+        assert!(!is_sentence_query("Спасибо!"));
+        // Short 2-word Russian phrase without punctuation stays dictionary-first
+        assert!(!is_sentence_query("доброе утро"));
+        // Multi-word Russian sentences are detected cleanly
+        assert!(is_sentence_query("Как дела?"));
+        assert!(is_sentence_query("Привет, как дела"));
+        assert!(is_sentence_query("Я хочу выучить русский язык"));
+        assert!(is_sentence_query("Он решил отказаться от сделки."));
+        assert!(is_sentence_query("«Это отличный день!»"));
+
+        let tokens = tokenize_sentence("Привет, как дела?", |_| false);
+        let words: Vec<&str> = tokens
+            .iter()
+            .filter(|t| t.kind == TokenKind::Word)
+            .map(|t| t.lookup.as_str())
+            .collect();
+        assert_eq!(words, vec!["Привет", "как", "дела"]);
     }
 
     #[test]

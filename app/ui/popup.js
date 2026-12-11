@@ -4,12 +4,22 @@ const titleEl = document.getElementById('pop-title');
 const bodyEl = document.getElementById('pop-body');
 const sourceEl = document.getElementById('pop-source');
 const pinBtn = document.getElementById('pop-pin');
+const langSel = document.getElementById('pop-lang');
 const openTabBtn = document.getElementById('pop-open-tab');
 const closeBtn = document.getElementById('pop-close');
 
 let currentQuery = '';
 let reqSeq = 0;
 let pinned = false;
+let popTargetLang = localStorage.getItem('hy_popup_target_lang') || 'auto';
+if (langSel && ['auto', 'zh', 'en', 'ru'].includes(popTargetLang)) {
+  langSel.value = popTargetLang;
+}
+langSel?.addEventListener('change', () => {
+  popTargetLang = langSel.value || 'auto';
+  localStorage.setItem('hy_popup_target_lang', popTargetLang);
+  if (currentQuery) runPopupLookup(currentQuery);
+});
 
 function setPinUI() {
   pinBtn.classList.toggle('active', pinned);
@@ -49,7 +59,10 @@ function renderTranslationCard(tr) {
   head.className = 'pop-tr-head';
   const tag = document.createElement('span');
   tag.className = 'pop-tr-tag';
-  tag.textContent = `${tr.provider} · ${tr.network}`;
+  const dir = (tr.source_lang && tr.target_lang)
+    ? `${tr.source_lang.toUpperCase()} → ${tr.target_lang.toUpperCase()} · `
+    : '';
+  tag.textContent = `${dir}${tr.provider} · ${tr.network}`;
   head.append(tag);
 
   if (tr.translation) {
@@ -191,8 +204,13 @@ async function runPopupLookup(rawQuery) {
   invoke('record_history', { query, mode: 'auto' }).catch(() => {});
 
   try {
+    const targetOverride = popTargetLang === 'auto' ? null : popTargetLang;
     // 1. Check sentence first
-    const sent = await invoke('analyze_sentence', { query, forceSentence: null });
+    const sent = await invoke('analyze_sentence', {
+      query,
+      forceSentence: null,
+      targetLang: targetOverride,
+    });
     if (id !== reqSeq) return;
     if (sent.is_sentence && sent.translation) {
       bodyEl.replaceChildren(renderTranslationCard(sent.translation));
@@ -210,7 +228,11 @@ async function runPopupLookup(rawQuery) {
 
     // Multi-word unmatched phrase: also show whole-phrase translation at top
     if (isMultiWord && !hasDirectHit) {
-      const trRes = await invoke('analyze_sentence', { query, forceSentence: true });
+      const trRes = await invoke('analyze_sentence', {
+        query,
+        forceSentence: true,
+        targetLang: targetOverride,
+      });
       if (id !== reqSeq) return;
       if (trRes.translation) {
         bodyEl.append(renderTranslationCard(trRes.translation));

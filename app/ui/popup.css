@@ -41,6 +41,11 @@ body {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .pop-head-actions { display: flex; align-items: center; gap: 5px; flex: none; }
+.pop-lang-select {
+  height: 24px; padding: 0 5px; font-size: 11px;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg); color: CanvasText;
+}
 
 button {
   font: inherit; cursor: pointer;

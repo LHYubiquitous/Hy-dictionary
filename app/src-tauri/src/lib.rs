@@ -462,6 +462,7 @@ fn set_translation_settings(
     inner.translation = settings;
     persist_translation_settings(&mut inner)?;
     inner.tr_cache.clear();
+    inner.photo_cache.clear();
     Ok(inner.translation.to_view())
 }
 
@@ -576,6 +577,7 @@ async fn analyze_sentence(
     query: String,
     force_sentence: Option<bool>,
     provider_id: Option<String>,
+    target_lang: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<SentenceAnalysis, String> {
     let is_sent = force_sentence.unwrap_or_else(|| sentence::is_sentence_query(&query));
@@ -589,17 +591,20 @@ async fn analyze_sentence(
     let clean_pid = provider_id
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
+    let clean_target = target_lang
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
     let (tokens, translation_settings, app_data_dir, ai_profiles, active_ai_id, cache_key, cached) = {
         let inner = lock(&state)?;
         let tokens = sentence::tokenize_sentence(&query, |_| false);
         let eff_pid = clean_pid
             .as_deref()
             .unwrap_or(&inner.translation.active_online_profile_id);
-        let cache_key = format!(
-            "{}|{}|{}",
-            inner.translation.offline_engine,
+        let cache_key = translate::translation_cache_key(
+            &inner.translation,
             eff_pid,
-            query.trim()
+            &query,
+            clean_target.as_deref(),
         );
         let cached = inner.tr_cache.get(&cache_key).cloned();
         (
@@ -617,6 +622,7 @@ async fn analyze_sentence(
     } else {
         let q_clone = query.clone();
         let pid_clone = clean_pid.clone();
+        let target_clone = clean_target.clone();
         let res = tauri::async_runtime::spawn_blocking(move || {
             translate::translate_sentence_with_profiles(
                 &q_clone,
@@ -625,6 +631,7 @@ async fn analyze_sentence(
                 &ai_profiles,
                 &active_ai_id,
                 pid_clone.as_deref(),
+                target_clone.as_deref(),
             )
         })
         .await
@@ -835,6 +842,7 @@ fn get_offline_model_status(state: tauri::State<AppState>) -> Result<OfflineMode
 
 #[tauri::command]
 async fn install_offline_model(
+    pack: Option<String>,
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<OfflineModelStatus, String> {
@@ -842,10 +850,11 @@ async fn install_offline_model(
         let inner = lock(&state)?;
         inner.app_data_dir.clone()
     };
+    let pack_name = pack.unwrap_or_else(|| "en-zh".to_owned());
     let app_clone = app.clone();
     let status = tauri::async_runtime::spawn_blocking(move || {
-        translate::install_offline_model(&app_data_dir, |msg| {
-            let _ = app_clone.emit("offline-model-progress", msg.to_owned());
+        translate::install_offline_model_pack(&app_data_dir, &pack_name, |progress| {
+            let _ = app_clone.emit("offline-model-progress", &progress);
         })
     })
     .await
@@ -880,9 +889,12 @@ fn clear_deepl_key(state: tauri::State<AppState>) -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn remove_offline_model(state: tauri::State<AppState>) -> Result<OfflineModelStatus, String> {
+fn remove_offline_model(
+    pack: Option<String>,
+    state: tauri::State<AppState>,
+) -> Result<OfflineModelStatus, String> {
     let mut inner = lock(&state)?;
-    let status = translate::remove_offline_model(&inner.app_data_dir)?;
+    let status = translate::remove_offline_model_pack(&inner.app_data_dir, pack.as_deref())?;
     inner.tr_cache.clear();
     Ok(status)
 }
@@ -1340,6 +1352,15 @@ impl bridge::BridgeBackend for DesktopBridgeBackend {
     }
 
     fn translate(&self, query: &str, force_sentence: bool) -> serde_json::Value {
+        self.translate_with_target(query, force_sentence, None)
+    }
+
+    fn translate_with_target(
+        &self,
+        query: &str,
+        force_sentence: bool,
+        target_lang: Option<&str>,
+    ) -> serde_json::Value {
         let is_sent = if force_sentence {
             true
         } else {
@@ -1353,12 +1374,21 @@ impl bridge::BridgeBackend for DesktopBridgeBackend {
             })
             .unwrap_or_default();
         }
+        let clean_target = target_lang
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let snapshot = {
             let Ok(inner) = self.inner.lock() else {
                 return serde_json::json!({ "error": "state poisoned" });
             };
             let tokens = sentence::tokenize_sentence(query, |_| false);
-            let cached = inner.tr_cache.get(query.trim()).cloned();
+            let cache_key = translate::translation_cache_key(
+                &inner.translation,
+                &inner.translation.active_online_profile_id,
+                query,
+                clean_target,
+            );
+            let cached = inner.tr_cache.get(&cache_key).cloned();
             let pid = if inner.translation.online_ai_profile_id.trim().is_empty() {
                 inner.ai.active_profile_id.as_str()
             } else {
@@ -1376,22 +1406,24 @@ impl bridge::BridgeBackend for DesktopBridgeBackend {
                 inner.translation.clone(),
                 inner.app_data_dir.clone(),
                 ai_profile,
+                cache_key,
                 cached,
             )
         };
-        let (tokens, translation_settings, app_data_dir, ai_profile, cached) = snapshot;
+        let (tokens, translation_settings, app_data_dir, ai_profile, cache_key, cached) = snapshot;
         let translation = if let Some(hit) = cached {
             hit
         } else {
-            let res = translate::translate_sentence_with_ai(
+            let res = translate::translate_sentence_with_ai_target(
                 query,
                 &translation_settings,
                 &app_data_dir,
                 ai_profile.as_ref(),
+                clean_target,
             );
             if res.status == "translated" {
                 if let Ok(mut inner) = self.inner.lock() {
-                    inner.tr_cache.insert(query.trim().to_owned(), res.clone());
+                    inner.tr_cache.insert(cache_key, res.clone());
                 }
             }
             res
@@ -1501,7 +1533,8 @@ impl bridge::BridgeBackend for DesktopBridgeBackend {
                     .lock()
                     .map_err(|_| "state poisoned".to_owned())?;
                 let ai_p = active_translation_ai_profile(&inner);
-                let sig = doc_translate::engine_signature(&inner.translation, ai_p.as_ref());
+                let sig =
+                    doc_translate::engine_signature_for_target(&inner.translation, ai_p.as_ref(), Some(&lang));
                 let key = vision::cache_key("apple-vision", &sig, &lang, &image_data_url);
                 let cached = inner.photo_cache.get(&key).cloned();
                 (
@@ -1518,6 +1551,7 @@ impl bridge::BridgeBackend for DesktopBridgeBackend {
             }
             let res = vision::run_native_ocr_translate(
                 &image_data_url,
+                &lang,
                 &tr_settings,
                 &app_data_dir,
                 tr_ai_profile.as_ref(),
@@ -1533,7 +1567,7 @@ impl bridge::BridgeBackend for DesktopBridgeBackend {
             return serde_json::to_value(res).map_err(|e| e.to_string());
         }
 
-        let (profile, key, cached) = {
+        let (profile, foreign_target, key, cached) = {
             let inner = self
                 .inner
                 .lock()
@@ -1550,16 +1584,17 @@ impl bridge::BridgeBackend for DesktopBridgeBackend {
                 .or_else(|| inner.ai.profiles.first())
                 .cloned()
                 .ok_or_else(|| "No AI profile configured in Desktop App".to_owned())?;
-            let sig = format!("{}|{}", profile.id, profile.model.trim());
+            let foreign = inner.translation.foreign_target_lang.clone();
+            let sig = format!("{}|{}|{}", profile.id, profile.model.trim(), foreign);
             let key = vision::cache_key("vlm", &sig, &lang, &image_data_url);
             let cached = inner.photo_cache.get(&key).cloned();
-            (profile, key, cached)
+            (profile, foreign, key, cached)
         };
         if let Some(mut hit) = cached {
             hit.cached = true;
             return serde_json::to_value(hit).map_err(|e| e.to_string());
         }
-        let res = vision::run_photo_translate(&image_data_url, &lang, &profile);
+        let res = vision::run_photo_translate(&image_data_url, &lang, &foreign_target, &profile);
         if res.status == "ok" {
             if let Ok(mut inner) = self.inner.lock() {
                 if inner.photo_cache.len() >= 24 {
@@ -1684,7 +1719,11 @@ async fn translate_photo(
         let (tr_settings, app_data_dir, tr_ai_profile, key, cached) = {
             let inner = lock(&state)?;
             let ai_p = active_translation_ai_profile(&inner);
-            let sig = doc_translate::engine_signature(&inner.translation, ai_p.as_ref());
+            let sig = doc_translate::engine_signature_for_target(
+                &inner.translation,
+                ai_p.as_ref(),
+                Some(&lang),
+            );
             let key = vision::cache_key("apple-vision", &sig, &lang, &image_data_url);
             let cached = inner.photo_cache.get(&key).cloned();
             (
@@ -1699,9 +1738,11 @@ async fn translate_photo(
             hit.cached = true;
             return Ok(hit);
         }
+        let lang_clone = lang.clone();
         let res = tauri::async_runtime::spawn_blocking(move || {
             vision::run_native_ocr_translate(
                 &image_data_url,
+                &lang_clone,
                 &tr_settings,
                 &app_data_dir,
                 tr_ai_profile.as_ref(),
@@ -1720,7 +1761,7 @@ async fn translate_photo(
         return Ok(res);
     }
 
-    let (profile, key, cached) = {
+    let (profile, foreign_target, key, cached) = {
         let inner = lock(&state)?;
         let pid = profile_id
             .as_deref()
@@ -1734,17 +1775,18 @@ async fn translate_photo(
             .or_else(|| inner.ai.profiles.first())
             .cloned()
             .ok_or_else(|| "No AI profile configured".to_owned())?;
-        let sig = format!("{}|{}", profile.id, profile.model.trim());
+        let foreign = inner.translation.foreign_target_lang.clone();
+        let sig = format!("{}|{}|{}", profile.id, profile.model.trim(), foreign);
         let key = vision::cache_key("vlm", &sig, &lang, &image_data_url);
         let cached = inner.photo_cache.get(&key).cloned();
-        (profile, key, cached)
+        (profile, foreign, key, cached)
     };
     if let Some(mut hit) = cached {
         hit.cached = true;
         return Ok(hit);
     }
     let res = tauri::async_runtime::spawn_blocking(move || {
-        vision::run_photo_translate(&image_data_url, &lang, &profile)
+        vision::run_photo_translate(&image_data_url, &lang, &foreign_target, &profile)
     })
     .await
     .map_err(|e| format!("Photo translation task failed: {e}"))?;
@@ -1763,12 +1805,17 @@ async fn translate_photo(
 #[tauri::command]
 async fn load_text_document(
     path: String,
+    target_lang: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<LoadedDocument, String> {
     let (app_data_dir, engine_sig) = {
         let inner = lock(&state)?;
         let ai_profile = active_translation_ai_profile(&inner);
-        let sig = doc_translate::engine_signature(&inner.translation, ai_profile.as_ref());
+        let sig = doc_translate::engine_signature_for_target(
+            &inner.translation,
+            ai_profile.as_ref(),
+            target_lang.as_deref(),
+        );
         (inner.app_data_dir.clone(), sig)
     };
     let file_path = PathBuf::from(path);
@@ -1785,12 +1832,17 @@ async fn parse_text_document(
     title: String,
     content: String,
     format: String,
+    target_lang: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<LoadedDocument, String> {
     let (app_data_dir, engine_sig) = {
         let inner = lock(&state)?;
         let ai_profile = active_translation_ai_profile(&inner);
-        let sig = doc_translate::engine_signature(&inner.translation, ai_profile.as_ref());
+        let sig = doc_translate::engine_signature_for_target(
+            &inner.translation,
+            ai_profile.as_ref(),
+            target_lang.as_deref(),
+        );
         (inner.app_data_dir.clone(), sig)
     };
     tauri::async_runtime::spawn_blocking(move || {
@@ -1811,6 +1863,7 @@ async fn translate_document_block(
     doc_hash: String,
     block: DocBlock,
     bypass_cache: Option<bool>,
+    target_lang: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<BlockTranslateResponse, String> {
     let (settings, app_data_dir, ai_profile) = {
@@ -1823,13 +1876,14 @@ async fn translate_document_block(
     };
     let bypass = bypass_cache.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
-        doc_translate::translate_doc_block(
+        doc_translate::translate_doc_block_with_target(
             &doc_hash,
             &block,
             &settings,
             &app_data_dir,
             ai_profile.as_ref(),
             bypass,
+            target_lang.as_deref(),
         )
     })
     .await
@@ -1847,12 +1901,17 @@ fn clear_document_cache(doc_hash: String, state: tauri::State<AppState>) -> Resu
 #[tauri::command]
 async fn load_pdf_document(
     path: String,
+    target_lang: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<LoadedPdfMeta, String> {
     let (app_data_dir, engine_sig) = {
         let inner = lock(&state)?;
         let ai_profile = active_translation_ai_profile(&inner);
-        let sig = doc_translate::engine_signature(&inner.translation, ai_profile.as_ref());
+        let sig = doc_translate::engine_signature_for_target(
+            &inner.translation,
+            ai_profile.as_ref(),
+            target_lang.as_deref(),
+        );
         (inner.app_data_dir.clone(), sig)
     };
     let file_path = PathBuf::from(path);
@@ -1887,11 +1946,16 @@ fn get_active_pdf_bytes(
 #[tauri::command]
 fn hydrate_pdf_cache(
     doc_hash: String,
+    target_lang: Option<String>,
     state: tauri::State<AppState>,
 ) -> Result<HashMap<String, DocBlockTranslation>, String> {
     let inner = lock(&state)?;
     let ai_profile = active_translation_ai_profile(&inner);
-    let sig = doc_translate::engine_signature(&inner.translation, ai_profile.as_ref());
+    let sig = doc_translate::engine_signature_for_target(
+        &inner.translation,
+        ai_profile.as_ref(),
+        target_lang.as_deref(),
+    );
     Ok(doc_translate::hydrate_cache_for_engine(
         &inner.app_data_dir,
         &doc_hash,

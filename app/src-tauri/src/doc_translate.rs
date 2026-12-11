@@ -119,7 +119,23 @@ pub fn detect_format(filename: &str) -> Result<&'static str, String> {
     }
 }
 
+#[allow(dead_code)]
 pub fn engine_signature(settings: &TranslationSettings, ai_profile: Option<&AiProfile>) -> String {
+    engine_signature_for_target(settings, ai_profile, None)
+}
+
+pub fn engine_signature_for_target(
+    settings: &TranslationSettings,
+    ai_profile: Option<&AiProfile>,
+    target_lang: Option<&str>,
+) -> String {
+    let eff_target = target_lang
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(translate::normalize_target_lang)
+        .unwrap_or_else(|| translate::normalize_target_lang(&settings.default_target_lang));
+    let foreign = translate::normalize_foreign_target_lang(&settings.foreign_target_lang);
+    let lang_part = format!("tgt:{eff_target}:{foreign}");
     if settings.online_enabled {
         let model = if settings.online_provider == "ai-profile" {
             ai_profile.map(|p| p.model.as_str()).unwrap_or("")
@@ -127,11 +143,14 @@ pub fn engine_signature(settings: &TranslationSettings, ai_profile: Option<&AiPr
             ""
         };
         format!(
-            "off:{}:{}|on:{}:{}",
+            "off:{}:{}|on:{}:{}|{lang_part}",
             settings.offline_engine, settings.offline_model, settings.online_provider, model
         )
     } else {
-        format!("off:{}:{}", settings.offline_engine, settings.offline_model)
+        format!(
+            "off:{}:{}|{lang_part}",
+            settings.offline_engine, settings.offline_model
+        )
     }
 }
 
@@ -259,17 +278,17 @@ fn join_pdf_lines(prev: &str, next: &str) -> String {
     if n.is_empty() {
         return p.to_owned();
     }
-    // Rejoin hyphenated line wraps (`trans-\nformer` -> `transformer`)
+    // Rejoin hyphenated line wraps (`trans-\nformer` -> `transformer`, Cyrillic too)
     if let Some(stripped) = p.strip_suffix('-').or_else(|| p.strip_suffix('\u{00AD}')) {
         let prev_alpha = stripped
             .chars()
             .last()
-            .map(|c| c.is_ascii_alphabetic())
+            .map(|c| c.is_alphabetic() && !('\u{4E00}'..='\u{9FFF}').contains(&c))
             .unwrap_or(false);
         let next_lower = n
             .chars()
             .next()
-            .map(|c| c.is_ascii_lowercase())
+            .map(|c| c.is_lowercase())
             .unwrap_or(false);
         if prev_alpha && next_lower {
             return format!("{stripped}{n}");
@@ -601,8 +620,11 @@ pub fn is_translatable_prose(text: &str) -> bool {
         }
     }
     let has_cjk = t.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
-    let ascii_alpha = t.chars().filter(|c| c.is_ascii_alphabetic()).count();
-    has_cjk || ascii_alpha >= 2
+    let alpha_count = t
+        .chars()
+        .filter(|c| c.is_alphabetic() && !('\u{4E00}'..='\u{9FFF}').contains(c))
+        .count();
+    has_cjk || alpha_count >= 2
 }
 
 fn make_block(
@@ -1287,8 +1309,8 @@ pub fn load_document_from_path(
 
 fn is_abbreviation(token: &str) -> bool {
     let clean = token
-        .trim_matches(|c: char| matches!(c, '(' | '[' | '"' | '\'' | '“' | '‘'))
-        .to_ascii_lowercase();
+        .trim_matches(|c: char| matches!(c, '(' | '[' | '"' | '\'' | '“' | '‘' | '«'))
+        .to_lowercase();
     matches!(
         clean.as_str(),
         "dr."
@@ -1329,6 +1351,17 @@ fn is_abbreviation(token: &str) -> bool {
             | "oct."
             | "nov."
             | "dec."
+            | "г."
+            | "гг."
+            | "т.д."
+            | "т.п."
+            | "т.е."
+            | "др."
+            | "ул."
+            | "стр."
+            | "руб."
+            | "см."
+            | "н.э."
     )
 }
 
@@ -1392,7 +1425,7 @@ pub fn split_sentences(text: &str) -> Vec<String> {
             // Consume optional closing quote/paren
             let mut end_i = i + 1;
             while end_i < chars.len()
-                && matches!(chars[end_i].1, '"' | '\'' | ')' | ']' | '”' | '’')
+                && matches!(chars[end_i].1, '"' | '\'' | ')' | ']' | '”' | '’' | '»')
             {
                 end_i += 1;
             }
@@ -1404,9 +1437,11 @@ pub fn split_sentences(text: &str) -> Vec<String> {
                 let end_punct = byte_idx + ch.len_utf8();
                 let current_slice = &trimmed[start..end_punct];
                 let last_word = current_slice.split_whitespace().last().unwrap_or("");
+                let mut lw_chars = last_word.chars();
                 let single_initial = ch == '.'
-                    && last_word.len() == 2
-                    && last_word.as_bytes()[0].is_ascii_uppercase();
+                    && lw_chars.next().is_some_and(|c| c.is_uppercase())
+                    && lw_chars.next() == Some('.')
+                    && lw_chars.next().is_none();
                 let inside_url = last_word.contains("://") || last_word.starts_with("www.");
 
                 if !(ch == '.' && (is_abbreviation(last_word) || single_initial || inside_url)) {
@@ -1448,6 +1483,7 @@ fn translate_lines_chunked(
     settings: &TranslationSettings,
     app_data_dir: &Path,
     ai_profile: Option<&AiProfile>,
+    target_lang: Option<&str>,
 ) -> Result<(Vec<String>, String, String), (&'static str, String)> {
     let mut translated_all = Vec::with_capacity(lines.len());
     let mut provider_out = String::new();
@@ -1467,7 +1503,13 @@ fn translate_lines_chunked(
             idx += 1;
         }
         let joined = chunk.join("\n");
-        let res = translate::translate_sentence_with_ai(&joined, settings, app_data_dir, ai_profile);
+        let res = translate::translate_sentence_with_ai_target(
+            &joined,
+            settings,
+            app_data_dir,
+            ai_profile,
+            target_lang,
+        );
         if res.status != "translated" {
             let msg = res
                 .message
@@ -1494,8 +1536,13 @@ fn translate_lines_chunked(
         } else {
             // Provider merged/split lines differently: fall back to per-sentence calls so alignment stays 1:1.
             for item in chunk {
-                let single =
-                    translate::translate_sentence_with_ai(item, settings, app_data_dir, ai_profile);
+                let single = translate::translate_sentence_with_ai_target(
+                    item,
+                    settings,
+                    app_data_dir,
+                    ai_profile,
+                    target_lang,
+                );
                 if single.status == "translated" {
                     translated_all.push(single.translation.trim().to_owned());
                 } else {
@@ -1508,6 +1555,7 @@ fn translate_lines_chunked(
     Ok((translated_all, provider_out, network_out))
 }
 
+#[allow(dead_code)]
 pub fn translate_doc_block(
     doc_hash: &str,
     block: &DocBlock,
@@ -1515,6 +1563,26 @@ pub fn translate_doc_block(
     app_data_dir: &Path,
     ai_profile: Option<&AiProfile>,
     bypass_cache: bool,
+) -> BlockTranslateResponse {
+    translate_doc_block_with_target(
+        doc_hash,
+        block,
+        settings,
+        app_data_dir,
+        ai_profile,
+        bypass_cache,
+        None,
+    )
+}
+
+pub fn translate_doc_block_with_target(
+    doc_hash: &str,
+    block: &DocBlock,
+    settings: &TranslationSettings,
+    app_data_dir: &Path,
+    ai_profile: Option<&AiProfile>,
+    bypass_cache: bool,
+    target_lang: Option<&str>,
 ) -> BlockTranslateResponse {
     if !block.translatable {
         return BlockTranslateResponse {
@@ -1526,7 +1594,7 @@ pub fn translate_doc_block(
         };
     }
 
-    let sig = engine_signature(settings, ai_profile);
+    let sig = engine_signature_for_target(settings, ai_profile, target_lang);
     let cache_key = format!("{sig}|{}", block.hash);
 
     if !bypass_cache {
@@ -1563,7 +1631,7 @@ pub fn translate_doc_block(
                 message: None,
             };
         }
-        match translate_lines_chunked(&flat_cells, settings, app_data_dir, ai_profile) {
+        match translate_lines_chunked(&flat_cells, settings, app_data_dir, ai_profile, target_lang) {
             Ok((tr_cells, provider, network)) => {
                 let mut table_rows = block.rows.clone();
                 for ((r_idx, c_idx), tr) in coords.into_iter().zip(tr_cells.into_iter()) {
@@ -1596,7 +1664,7 @@ pub fn translate_doc_block(
         }
     } else {
         let sentences = split_sentences(&block.text);
-        match translate_lines_chunked(&sentences, settings, app_data_dir, ai_profile) {
+        match translate_lines_chunked(&sentences, settings, app_data_dir, ai_profile, target_lang) {
             Ok((tr_sentences, provider, network)) => {
                 let segments: Vec<TranslatedSegment> = sentences
                     .iter()
@@ -2166,5 +2234,26 @@ fn main() { println!("keep untouched"); }
         assert!(right_pos > left_pos);
         // Page number "12" must be stripped
         assert!(!blocks.iter().any(|b| b.text == "12"));
+    }
+
+    #[test]
+    fn supports_russian_prose_sentence_splitting_and_target_signature_isolation() {
+        assert!(is_translatable_prose("Привет, мир!"));
+        assert!(is_translatable_prose("Москва"));
+        assert_eq!(join_pdf_lines("програм-", "мирование"), "программирование");
+
+        let sents = split_sentences("В 2026 г. мы поехали в Москву. Это было здорово!");
+        assert_eq!(
+            sents,
+            vec![
+                "В 2026 г. мы поехали в Москву.",
+                "Это было здорово!"
+            ]
+        );
+
+        let settings = TranslationSettings::default();
+        let sig_zh = engine_signature_for_target(&settings, None, Some("zh"));
+        let sig_ru = engine_signature_for_target(&settings, None, Some("ru"));
+        assert_ne!(sig_zh, sig_ru);
     }
 }

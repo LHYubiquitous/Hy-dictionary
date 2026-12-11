@@ -25,6 +25,9 @@ const trOfflineEngine = document.getElementById('tr-offline-engine');
 const trOfflineEndpoint = document.getElementById('tr-offline-endpoint');
 const trOfflineModel = document.getElementById('tr-offline-model');
 const trOfflineMsg = document.getElementById('tr-offline-msg');
+const trDefaultTarget = document.getElementById('tr-default-target');
+const trForeignTarget = document.getElementById('tr-foreign-target');
+const trLangMsg = document.getElementById('tr-lang-msg');
 const trOnline = document.getElementById('tr-online');
 const trActiveSelect = document.getElementById('tr-active-profile');
 const trProfilesList = document.getElementById('tr-profiles-list');
@@ -79,10 +82,13 @@ let trConfig = {
   offline_engine: 'argos-local',
   offline_endpoint: '',
   offline_model: '',
+  default_target_lang: 'auto',
+  foreign_target_lang: 'en',
   online_enabled: false,
   active_online_profile_id: 'mymemory',
   online_profiles: [],
 };
+let sentenceTargetLang = localStorage.getItem('hy_sentence_target_lang') || 'auto';
 let historyState = { max_items: 100, items: [] };
 const expandedAiIds = new Set();
 const expandedTrIds = new Set();
@@ -739,6 +745,7 @@ function syncTrRows() {
   const off = trOfflineEngine.value;
   const showArgos = platformInfo.supports_argos_local && off === 'argos-local';
   document.getElementById('offline-pkg-row')?.classList.toggle('hidden', !showArgos);
+  document.getElementById('offline-ru-pkg-row')?.classList.toggle('hidden', !showArgos);
   trOfflineEndpointRow.classList.toggle('hidden', off === 'argos-local');
   document.getElementById('tr-offline-model-row')?.classList.toggle('hidden', off !== 'ollama-local');
 }
@@ -1030,18 +1037,19 @@ function hidePopover() {
 popClose.addEventListener('click', hidePopover);
 
 function expandSelectionToWholeEnglishWords(range) {
+  const wordRe = /[A-Za-z0-9\u0400-\u04FF\u0301'-]/;
   const expandLeft = (node, offset) => {
     if (node.nodeType !== Node.TEXT_NODE) return offset;
     const text = node.textContent || '';
     let i = offset;
-    while (i > 0 && /[A-Za-z0-9'-]/.test(text[i - 1])) i -= 1;
+    while (i > 0 && wordRe.test(text[i - 1])) i -= 1;
     return i;
   };
   const expandRight = (node, offset) => {
     if (node.nodeType !== Node.TEXT_NODE) return offset;
     const text = node.textContent || '';
     let i = offset;
-    while (i < text.length && /[A-Za-z0-9'-]/.test(text[i])) i += 1;
+    while (i < text.length && wordRe.test(text[i])) i += 1;
     return i;
   };
 
@@ -1091,7 +1099,11 @@ async function showSelectionPreview(text, rect) {
     const [dictRes, trRes] = await Promise.all([
       invoke('search', { query: text }).catch(() => ({ hits: [] })),
       text.includes(' ')
-        ? invoke('analyze_sentence', { query: text, forceSentence: true }).catch(() => null)
+        ? invoke('analyze_sentence', {
+          query: text,
+          forceSentence: true,
+          targetLang: sentenceTargetLang === 'auto' ? null : sentenceTargetLang,
+        }).catch(() => null)
         : Promise.resolve(null),
     ]);
     popBody.replaceChildren();
@@ -1678,10 +1690,10 @@ function buildStructuredView(s) {
 let trLayout = localStorage.getItem('hy_tr_layout') || 'bilingual';
 
 function appendClickableText(container, text) {
-  const parts = String(text || '').split(/([A-Za-z][A-Za-z0-9'-]*)/g);
+  const parts = String(text || '').split(/([A-Za-z\u0400-\u04FF][A-Za-z0-9\u0400-\u04FF\u0301'-]*)/g);
   for (const part of parts) {
     if (!part) continue;
-    if (/^[A-Za-z][A-Za-z0-9'-]*$/.test(part)) {
+    if (/^[A-Za-z\u0400-\u04FF][A-Za-z0-9\u0400-\u04FF\u0301'-]*$/.test(part)) {
       const span = document.createElement('span');
       span.setAttribute('role', 'button');
       span.tabIndex = 0;
@@ -1707,13 +1719,13 @@ function renderSentencePanel(analysis) {
   const hasSegments = Boolean(tr && tr.translation && Array.isArray(tr.segments) && tr.segments.length > 0);
   const useBilingual = hasSegments && trLayout === 'bilingual';
 
-  // Top action strip (layout switch + quick online provider switcher + Copy)
+  // Top action strip (layout switch + target language + quick online provider switcher + Copy)
   const canSwitchProvider = Boolean(
     trConfig.online_enabled
     && Array.isArray(trConfig.online_profiles)
     && trConfig.online_profiles.length > 0
   );
-  if ((tr && tr.translation) || (tr && canSwitchProvider)) {
+  if (tr) {
     const bar = document.createElement('div');
     bar.className = 'tr-top-bar';
 
@@ -1742,6 +1754,51 @@ function renderSentencePanel(analysis) {
     const actions = document.createElement('div');
     actions.className = 'tr-top-actions';
 
+    const langSel = document.createElement('select');
+    langSel.className = 'tr-lang-switch';
+    langSel.setAttribute('aria-label', 'Target language');
+    for (const [val, label] of [
+      ['auto', 'Auto'],
+      ['zh', '→ 中文'],
+      ['en', '→ EN'],
+      ['ru', '→ RU 俄语'],
+    ]) {
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = label;
+      langSel.append(opt);
+    }
+    langSel.value = ['auto', 'zh', 'en', 'ru'].includes(sentenceTargetLang) ? sentenceTargetLang : 'auto';
+    langSel.addEventListener('change', async () => {
+      sentenceTargetLang = langSel.value || 'auto';
+      localStorage.setItem('hy_sentence_target_lang', sentenceTargetLang);
+      const targetText = (tr?.source || activeTab().query || q.value || '').trim();
+      langSel.disabled = true;
+      status.textContent = 'Translating…';
+      try {
+        if (targetText) {
+          const curPid = (tr?.provider_id && trConfig.online_profiles.some((p) => p.id === tr.provider_id))
+            ? tr.provider_id
+            : null;
+          const updated = await invoke('analyze_sentence', {
+            query: targetText,
+            forceSentence: true,
+            providerId: curPid,
+            targetLang: sentenceTargetLang === 'auto' ? null : sentenceTargetLang,
+          });
+          if (updated?.is_sentence) {
+            activeTab().sentence = updated;
+            renderSentencePanel(updated);
+          }
+        }
+        status.textContent = '';
+      } catch (e) {
+        status.textContent = `Translation switch failed: ${e}`;
+        langSel.disabled = false;
+      }
+    });
+    actions.append(langSel);
+
     if (canSwitchProvider) {
       const provSel = document.createElement('select');
       provSel.className = 'tr-provider-switch';
@@ -1768,6 +1825,7 @@ function renderSentencePanel(analysis) {
               query: targetText,
               forceSentence: true,
               providerId: nextId,
+              targetLang: sentenceTargetLang === 'auto' ? null : sentenceTargetLang,
             });
             if (updated?.is_sentence) {
               activeTab().sentence = updated;
@@ -1852,7 +1910,10 @@ function renderSentencePanel(analysis) {
   if (tr) {
     const foot = document.createElement('div');
     foot.className = 'tr-foot';
-    foot.textContent = `${tr.provenance} · ${tr.provider} · ${tr.network}`;
+    const dir = (tr.source_lang && tr.target_lang)
+      ? `${tr.source_lang.toUpperCase()} → ${tr.target_lang.toUpperCase()} · `
+      : '';
+    foot.textContent = `${tr.provenance} · ${dir}${tr.provider} · ${tr.network}`;
     sentenceBox.append(foot);
   }
   sentenceBox.classList.remove('hidden');
@@ -1977,7 +2038,11 @@ async function runLookup(query, keepSentence = false, autoTranslateFallback = fa
     const hasDirectHit = res.hits.some((h) => h.match_kind === 'exact' || h.match_kind === 'inflection');
     const isMultiWord = query.trim().split(/\s+/).length >= 2;
     if (autoTranslateFallback && isMultiWord && !hasDirectHit) {
-      const phraseAnalysis = await invoke('analyze_sentence', { query, forceSentence: true });
+      const phraseAnalysis = await invoke('analyze_sentence', {
+        query,
+        forceSentence: true,
+        targetLang: sentenceTargetLang === 'auto' ? null : sentenceTargetLang,
+      });
       if (id !== latest) return;
       if (phraseAnalysis.is_sentence) {
         t.sentence = phraseAnalysis;
@@ -2022,7 +2087,11 @@ async function runSearch() {
   status.textContent = 'Analyzing…';
   try {
     const forceSentence = mode === 'sentence' ? true : null;
-    const analysis = await invoke('analyze_sentence', { query, forceSentence });
+    const analysis = await invoke('analyze_sentence', {
+      query,
+      forceSentence,
+      targetLang: sentenceTargetLang === 'auto' ? null : sentenceTargetLang,
+    });
     if (id !== latest) return;
     if (analysis.is_sentence) {
       t.sentence = analysis;
@@ -2168,6 +2237,7 @@ document.querySelectorAll('#modules-bar input[type="checkbox"]').forEach((cb) =>
 // Multi-provider Online Translation Manager (mirrors AI Providers card pattern)
 const TR_PRESETS = {
   mymemory: { name: 'MyMemory (Free)', kind: 'mymemory', endpoint: '' },
+  'google-free': { name: 'Google Translate (Free)', kind: 'google-free', endpoint: '' },
   deepl: { name: 'DeepL API', kind: 'deepl', endpoint: '' },
   'ai-profile': { name: 'AI Profile (Reuse)', kind: 'ai-profile', endpoint: '' },
   custom: { name: 'Custom HTTP', kind: 'custom', endpoint: '' },
@@ -2175,6 +2245,7 @@ const TR_PRESETS = {
 
 const TR_KIND_LABELS = {
   mymemory: 'MyMemory',
+  'google-free': 'Google Free',
   deepl: 'DeepL',
   'ai-profile': 'AI Profile',
   custom: 'Custom HTTP',
@@ -2213,6 +2284,8 @@ function applyTrConfig(cfg, expandAndFocusId = null) {
   }
   trOfflineEndpoint.value = cfg.offline_endpoint || '';
   trOfflineModel.value = cfg.offline_model || '';
+  if (trDefaultTarget) trDefaultTarget.value = cfg.default_target_lang || 'auto';
+  if (trForeignTarget) trForeignTarget.value = cfg.foreign_target_lang || 'en';
   trOnline.checked = Boolean(cfg.online_enabled);
   syncTrRows();
   syncActiveTrDropdown();
@@ -2354,6 +2427,7 @@ function renderTrProfileCards(expandAndFocusId = null) {
     const kindSel = document.createElement('select');
     for (const [k, label] of [
       ['mymemory', 'MyMemory (Free)'],
+      ['google-free', 'Google Translate (Free · Unofficial)'],
       ['deepl', 'DeepL API (Free / Pro)'],
       ['ai-profile', 'AI Profile (Reuse)'],
       ['custom', 'Custom HTTP'],
@@ -2503,6 +2577,8 @@ async function saveGeneralTranslationSettings(msgEl) {
         offline_engine: platformInfo.supports_argos_local ? trOfflineEngine.value : 'none',
         offline_endpoint: trOfflineEndpoint.value.trim(),
         offline_model: trOfflineModel.value.trim(),
+        default_target_lang: trDefaultTarget?.value || 'auto',
+        foreign_target_lang: trForeignTarget?.value || 'en',
         online_enabled: trOnline.checked,
         active_online_profile_id: trConfig.active_online_profile_id || '',
         online_profiles: [],
@@ -2513,6 +2589,7 @@ async function saveGeneralTranslationSettings(msgEl) {
       msgEl.textContent = 'Saved ✓';
       setTimeout(() => {
         if (msgEl === trMsg) msgEl.textContent = 'Default provider used for sentence translation.';
+        else if (msgEl === trLangMsg) msgEl.textContent = 'Used when input is Chinese and Target is Auto (switch to RU for ZH ↔ RU mode).';
         else msgEl.textContent = '';
       }, 1500);
     }
@@ -2522,6 +2599,8 @@ async function saveGeneralTranslationSettings(msgEl) {
 }
 
 document.getElementById('tr-offline-save').addEventListener('click', () => saveGeneralTranslationSettings(trOfflineMsg));
+trDefaultTarget?.addEventListener('change', () => saveGeneralTranslationSettings(trLangMsg));
+trForeignTarget?.addEventListener('change', () => saveGeneralTranslationSettings(trLangMsg));
 trOnline.addEventListener('change', () => saveGeneralTranslationSettings(trMsg));
 trActiveSelect.addEventListener('change', async () => {
   try {
@@ -2917,11 +2996,54 @@ aiRunBtn.addEventListener('click', async () => {
 const offlinePkgRow = document.getElementById('offline-pkg-row');
 const offlinePkgPill = document.getElementById('offline-pkg-pill');
 const offlinePkgDetail = document.getElementById('offline-pkg-detail');
+const offlinePkgProgressWrap = document.getElementById('offline-pkg-progress-wrap');
+const offlinePkgProgressBar = document.getElementById('offline-pkg-progress-bar');
 const offlinePkgInstall = document.getElementById('offline-pkg-install');
 const offlinePkgRemove = document.getElementById('offline-pkg-remove');
+const offlineRuPkgRow = document.getElementById('offline-ru-pkg-row');
+const offlineRuPkgPill = document.getElementById('offline-ru-pkg-pill');
+const offlineRuPkgDetail = document.getElementById('offline-ru-pkg-detail');
+const offlineRuPkgProgressWrap = document.getElementById('offline-ru-pkg-progress-wrap');
+const offlineRuPkgProgressBar = document.getElementById('offline-ru-pkg-progress-bar');
+const offlineRuPkgInstall = document.getElementById('offline-ru-pkg-install');
+const offlineRuPkgRemove = document.getElementById('offline-ru-pkg-remove');
+let offlineInstallTarget = 'en-zh';
+
+function setOfflineProgressUi(pack, percent, stage) {
+  const isRu = pack === 'ru';
+  const wrap = isRu ? offlineRuPkgProgressWrap : offlinePkgProgressWrap;
+  const bar = isRu ? offlineRuPkgProgressBar : offlinePkgProgressBar;
+  const pill = isRu ? offlineRuPkgPill : offlinePkgPill;
+  if (!wrap || !bar) return;
+  if (stage === 'idle') {
+    wrap.classList.add('hidden');
+    bar.classList.remove('indeterminate');
+    bar.style.width = '0%';
+    wrap.setAttribute('aria-valuenow', '0');
+    return;
+  }
+  wrap.classList.remove('hidden');
+  if (typeof percent === 'number' && Number.isFinite(percent)) {
+    const pct = Math.max(0, Math.min(100, Math.round(percent)));
+    bar.classList.remove('indeterminate');
+    bar.style.width = `${pct}%`;
+    wrap.setAttribute('aria-valuenow', String(pct));
+    if (pill) {
+      if (stage === 'verifying') pill.textContent = `Verifying ${pct}%`;
+      else if (stage === 'downloading') pill.textContent = `Downloading ${pct}%`;
+      else if (stage === 'done') pill.textContent = 'Installed ✓';
+      else pill.textContent = `Installing ${pct}%`;
+    }
+  } else {
+    bar.classList.add('indeterminate');
+    if (pill) pill.textContent = stage === 'verifying' ? 'Verifying…' : 'Installing…';
+  }
+}
 
 function renderOfflineModelStatus(st) {
   if (!st) return;
+  setOfflineProgressUi('en-zh', null, 'idle');
+  setOfflineProgressUi('ru', null, 'idle');
   offlinePkgDetail.textContent = st.detail || '';
   if (st.state === 'installed_appdata') {
     offlinePkgPill.textContent = 'Installed ✓';
@@ -2929,7 +3051,7 @@ function renderOfflineModelStatus(st) {
     offlinePkgRemove.classList.remove('hidden');
   } else if (st.state === 'installed_partial') {
     offlinePkgPill.textContent = 'Partial';
-    offlinePkgInstall.textContent = 'Add ZH → EN';
+    offlinePkgInstall.textContent = 'Complete EN ↔ ZH';
     offlinePkgInstall.classList.remove('hidden');
     offlinePkgRemove.classList.remove('hidden');
   } else if (st.state === 'installed_dev') {
@@ -2943,11 +3065,49 @@ function renderOfflineModelStatus(st) {
     offlinePkgInstall.classList.remove('hidden');
     offlinePkgRemove.classList.add('hidden');
   }
+
+  if (offlineRuPkgRow && offlineRuPkgPill && offlineRuPkgDetail && offlineRuPkgInstall && offlineRuPkgRemove) {
+    offlineRuPkgDetail.textContent = st.ru_detail || '';
+    if (st.ru_state === 'installed') {
+      offlineRuPkgPill.textContent = 'Installed ✓';
+      offlineRuPkgInstall.classList.add('hidden');
+      offlineRuPkgRemove.classList.remove('hidden');
+    } else if (st.ru_state === 'partial') {
+      offlineRuPkgPill.textContent = 'Partial';
+      offlineRuPkgInstall.textContent = 'Complete RU ↔ EN';
+      offlineRuPkgInstall.classList.remove('hidden');
+      offlineRuPkgRemove.classList.remove('hidden');
+    } else {
+      offlineRuPkgPill.textContent = 'Optional';
+      offlineRuPkgInstall.textContent = 'Install RU ↔ EN';
+      offlineRuPkgInstall.classList.remove('hidden');
+      offlineRuPkgRemove.classList.add('hidden');
+    }
+  }
 }
 
 if (window.__TAURI__?.event?.listen) {
   window.__TAURI__.event.listen('offline-model-progress', ({ payload }) => {
-    if (payload) offlinePkgDetail.textContent = String(payload);
+    if (!payload) return;
+    let pack = offlineInstallTarget;
+    let message = '';
+    let percent = null;
+    let stage = 'runtime';
+    if (typeof payload === 'string') {
+      message = payload;
+    } else if (typeof payload === 'object') {
+      if (payload.pack === 'ru' || payload.pack === 'en-zh') pack = payload.pack;
+      message = String(payload.message || '');
+      if (typeof payload.percent === 'number') percent = payload.percent;
+      if (payload.stage) stage = String(payload.stage);
+    }
+    if (!message) return;
+    if (pack === 'ru' && offlineRuPkgDetail) {
+      offlineRuPkgDetail.textContent = message;
+    } else {
+      offlinePkgDetail.textContent = message;
+    }
+    setOfflineProgressUi(pack, percent, stage);
   });
   window.__TAURI__.event.listen('bridge-open-query', ({ payload }) => {
     const query = String(payload || '').trim();
@@ -3023,27 +3183,62 @@ bridgeTokenRegen.addEventListener('click', async () => {
 });
 
 offlinePkgInstall.addEventListener('click', async () => {
+  offlineInstallTarget = 'en-zh';
   offlinePkgInstall.disabled = true;
-  offlinePkgPill.textContent = 'Installing…';
-  offlinePkgDetail.textContent = 'Preparing offline package…';
+  if (offlineRuPkgInstall) offlineRuPkgInstall.disabled = true;
+  offlinePkgPill.textContent = 'Installing 1%';
+  offlinePkgDetail.textContent = 'Preparing offline EN ↔ ZH package…';
+  setOfflineProgressUi('en-zh', null, 'runtime');
   try {
-    renderOfflineModelStatus(await invoke('install_offline_model'));
+    renderOfflineModelStatus(await invoke('install_offline_model', { pack: 'en-zh' }));
   } catch (e) {
+    setOfflineProgressUi('en-zh', null, 'idle');
     offlinePkgPill.textContent = 'Failed';
     offlinePkgDetail.textContent = String(e);
   } finally {
     offlinePkgInstall.disabled = false;
+    if (offlineRuPkgInstall) offlineRuPkgInstall.disabled = false;
   }
 });
 
 offlinePkgRemove.addEventListener('click', async () => {
   offlinePkgRemove.disabled = true;
   try {
-    renderOfflineModelStatus(await invoke('remove_offline_model'));
+    renderOfflineModelStatus(await invoke('remove_offline_model', { pack: null }));
   } catch (e) {
     offlinePkgDetail.textContent = String(e);
   } finally {
     offlinePkgRemove.disabled = false;
+  }
+});
+
+offlineRuPkgInstall?.addEventListener('click', async () => {
+  offlineInstallTarget = 'ru';
+  offlineRuPkgInstall.disabled = true;
+  offlinePkgInstall.disabled = true;
+  offlineRuPkgPill.textContent = 'Installing 1%';
+  offlineRuPkgDetail.textContent = 'Preparing offline RU ↔ EN package…';
+  setOfflineProgressUi('ru', null, 'runtime');
+  try {
+    renderOfflineModelStatus(await invoke('install_offline_model', { pack: 'ru' }));
+  } catch (e) {
+    setOfflineProgressUi('ru', null, 'idle');
+    offlineRuPkgPill.textContent = 'Failed';
+    offlineRuPkgDetail.textContent = String(e);
+  } finally {
+    offlineRuPkgInstall.disabled = false;
+    offlinePkgInstall.disabled = false;
+  }
+});
+
+offlineRuPkgRemove?.addEventListener('click', async () => {
+  offlineRuPkgRemove.disabled = true;
+  try {
+    renderOfflineModelStatus(await invoke('remove_offline_model', { pack: 'ru' }));
+  } catch (e) {
+    offlineRuPkgDetail.textContent = String(e);
+  } finally {
+    offlineRuPkgRemove.disabled = false;
   }
 });
 

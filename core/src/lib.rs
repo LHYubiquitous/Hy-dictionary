@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 pub mod catalog;
+pub mod dsl;
 pub mod language;
 pub mod resources;
 pub mod sanitize;
@@ -88,9 +89,16 @@ impl From<MdictError> for LookupError {
     }
 }
 
+enum DictionaryBackend {
+    Mdx {
+        mdx: MdxFile,
+        index: Option<KeyIndex>,
+    },
+    Dsl(dsl::DslDictionary),
+}
+
 pub struct Dictionary {
-    mdx: MdxFile,
-    index: Option<KeyIndex>,
+    backend: DictionaryBackend,
 }
 
 /// How a persistent key index was obtained when opening.
@@ -125,64 +133,82 @@ fn sidecar_path(index_dir: &Path, mdx: &Path) -> std::path::PathBuf {
 }
 
 impl Dictionary {
-    /// Opens an MDX with checksum verification, no persistent index.
+    /// Opens an MDX (with checksum verification) or ABBYY Lingvo `.dsl`/`.dsl.dz`/`.dsl.gz`
+    /// dictionary without a persistent sidecar index.
     pub fn open(path: &Path) -> Result<Self, LookupError> {
+        if dsl::is_dsl_path(path) {
+            return Ok(Self {
+                backend: DictionaryBackend::Dsl(dsl::DslDictionary::open(path)?),
+            });
+        }
         let options = OpenOptions::new().with_checksum_policy(ChecksumPolicy::Verify);
         Ok(Self {
-            mdx: MdxFile::open_with_options(path, &options)?,
-            index: None,
+            backend: DictionaryBackend::Mdx {
+                mdx: MdxFile::open_with_options(path, &options)?,
+                index: None,
+            },
         })
     }
 
-    /// Opens an MDX and a persistent key index stored in `index_dir`. The
-    /// sidecar is bound to the source's identity (length etc.); if it is
-    /// missing, stale or damaged it is rebuilt atomically (temp file, rename).
-    /// Any index failure beyond rebuild falls back to unindexed lookup.
+    /// Opens an MDX with a persistent key index stored in `index_dir`, or opens
+    /// an ABBYY Lingvo `.dsl`/`.dsl.dz`/`.dsl.gz` dictionary directly in memory.
+    /// For MDX, the sidecar is bound to the source's identity (length etc.); if
+    /// it is missing, stale or damaged it is rebuilt atomically (temp file, rename).
     pub fn open_indexed(path: &Path, index_dir: &Path) -> Result<(Self, IndexState), LookupError> {
+        if dsl::is_dsl_path(path) {
+            let dict = Self::open(path)?;
+            return Ok((dict, IndexState::Reused));
+        }
         let mut dict = Self::open(path)?;
         std::fs::create_dir_all(index_dir).map_err(|e| LookupError::Dictionary(e.to_string()))?;
         let sidecar = sidecar_path(index_dir, path);
         let index_options = KeyIndexOptions::new().with_scratch_directory(index_dir);
-        let identity = dict.mdx.key_index_source_identity()?;
-        let reason = match dict.mdx.open_key_index(&sidecar, &identity, &index_options) {
-            Ok(index) => {
-                dict.index = Some(index);
+        let DictionaryBackend::Mdx { mdx, index } = &mut dict.backend else {
+            unreachable!();
+        };
+        let identity = mdx.key_index_source_identity()?;
+        let reason = match mdx.open_key_index(&sidecar, &identity, &index_options) {
+            Ok(opened_index) => {
+                *index = Some(opened_index);
                 return Ok((dict, IndexState::Reused));
             }
             Err(e) => e.to_string(),
         };
         let tmp = sidecar.with_extension("aaidx.tmp");
-        let build = dict.mdx.build_key_index_to_path(&tmp, &index_options, || false)?;
+        let build = mdx.build_key_index_to_path(&tmp, &index_options, || false)?;
         replace_file(&tmp, &sidecar).map_err(|e| LookupError::Dictionary(e.to_string()))?;
-        dict.index = Some(
-            dict.mdx
-                .open_key_index(&sidecar, &build.source_identity(), &index_options)?,
-        );
+        *index = Some(mdx.open_key_index(&sidecar, &build.source_identity(), &index_options)?);
         Ok((dict, IndexState::Rebuilt { reason }))
     }
 
     pub fn has_persistent_index(&self) -> bool {
-        self.index.is_some()
+        match &self.backend {
+            DictionaryBackend::Mdx { index, .. } => index.is_some(),
+            DictionaryBackend::Dsl(_) => false,
+        }
     }
 
     fn locate(&self, query: &str) -> Result<Option<KeyMatches>, MdictError> {
-        match &self.index {
-            Some(index) => {
-                self.mdx
-                    .locate_with_key_index_and_mode(index, query, MatchMode::IncludeCaseVariants)
+        match &self.backend {
+            DictionaryBackend::Mdx { mdx, index: Some(index) } => {
+                mdx.locate_with_key_index_and_mode(index, query, MatchMode::IncludeCaseVariants)
             }
-            None => self
-                .mdx
-                .locate_with_mode(query, MatchMode::IncludeCaseVariants),
+            DictionaryBackend::Mdx { mdx, index: None } => {
+                mdx.locate_with_mode(query, MatchMode::IncludeCaseVariants)
+            }
+            DictionaryBackend::Dsl(_) => Ok(None),
         }
     }
 
     fn first_entry_text(&self, query: &str) -> Result<Option<String>, MdictError> {
+        let DictionaryBackend::Mdx { mdx, .. } = &self.backend else {
+            return Ok(None);
+        };
         let Some(matches) = self.locate(query)? else {
             return Ok(None);
         };
         for ordinal in matches.iter() {
-            if let Some(entry) = self.mdx.entry_at(ordinal)? {
+            if let Some(entry) = mdx.entry_at(ordinal)? {
                 return Ok(Some(entry.text().to_owned()));
             }
         }
@@ -190,13 +216,19 @@ impl Dictionary {
     }
 
     pub fn entry_count(&self) -> u64 {
-        self.mdx.len() as u64
+        match &self.backend {
+            DictionaryBackend::Mdx { mdx, .. } => mdx.len() as u64,
+            DictionaryBackend::Dsl(d) => d.entry_count(),
+        }
     }
 
     /// Exact, phrase, and inflection lookup. Exact (and case-variant) matches
     /// are always tried first; if none exist, inflected base forms and then
     /// shorter phrase prefixes are tried.
     pub fn lookup(&self, query: &str) -> Result<Vec<Hit>, LookupError> {
+        if let DictionaryBackend::Dsl(d) = &self.backend {
+            return d.lookup(query);
+        }
         let normalized = language::normalize_query(query);
         if normalized.is_empty() {
             return Err(LookupError::EmptyQuery);
@@ -208,6 +240,16 @@ impl Dictionary {
         let exact = self.lookup_exact(&normalized, MatchKind::Exact)?;
         if !exact.is_empty() {
             return Ok(exact);
+        }
+
+        // Unicode lowercase fallback (ensures Cyrillic `Привет` matches `привет`
+        // even if underlying MDX index only folds ASCII case).
+        let lowered = normalized.to_lowercase();
+        if lowered != normalized {
+            let exact_lower = self.lookup_exact(&lowered, MatchKind::Exact)?;
+            if !exact_lower.is_empty() {
+                return Ok(exact_lower);
+            }
         }
 
         let is_phrase = normalized.contains(' ');
@@ -246,12 +288,15 @@ impl Dictionary {
     }
 
     fn lookup_exact(&self, headword: &str, match_kind: MatchKind) -> Result<Vec<Hit>, LookupError> {
+        let DictionaryBackend::Mdx { mdx, .. } = &self.backend else {
+            return Ok(Vec::new());
+        };
         let Some(matches) = self.locate(headword)? else {
             return Ok(Vec::new());
         };
         let mut hits = Vec::new();
         for ordinal in matches.iter() {
-            let Some(entry) = self.mdx.entry_at(ordinal)? else {
+            let Some(entry) = mdx.entry_at(ordinal)? else {
                 continue;
             };
             let text = entry.text().to_owned();

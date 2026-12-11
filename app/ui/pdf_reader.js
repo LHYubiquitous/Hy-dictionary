@@ -342,6 +342,7 @@
         docHash: pdfMeta.doc_hash,
         block,
         bypassCache,
+        targetLang: window.__hyPhotoDoc?.getDocTargetLang?.() || null,
       });
       if (res.status === 'ok' && res.result) {
         pdfTranslations[block.hash] = res.result;
@@ -510,7 +511,10 @@
 
   async function openFromPath(path) {
     try {
-      const meta = await invoke('load_pdf_document', { path });
+      const meta = await invoke('load_pdf_document', {
+        path,
+        targetLang: window.__hyPhotoDoc?.getDocTargetLang?.() || null,
+      });
       const raw = await invoke('get_active_pdf_bytes', { docHash: meta.doc_hash });
       const u8 = raw instanceof Uint8Array
         ? raw
@@ -526,7 +530,10 @@
       const buf = await file.arrayBuffer();
       const u8 = new Uint8Array(buf);
       const docHash = fnv1a64HexBytes(u8);
-      const cached = await invoke('hydrate_pdf_cache', { docHash }).catch(() => ({}));
+      const cached = await invoke('hydrate_pdf_cache', {
+        docHash,
+        targetLang: window.__hyPhotoDoc?.getDocTargetLang?.() || null,
+      }).catch(() => ({}));
       const meta = {
         title: file.name || 'Untitled.pdf',
         doc_hash: docHash,
@@ -601,7 +608,10 @@
     onTranslationSettingsChanged: async () => {
       if (!pdfMeta) return;
       try {
-        const cached = await invoke('hydrate_pdf_cache', { docHash: pdfMeta.doc_hash });
+        const cached = await invoke('hydrate_pdf_cache', {
+          docHash: pdfMeta.doc_hash,
+          targetLang: window.__hyPhotoDoc?.getDocTargetLang?.() || null,
+        });
         pdfTranslations = Object.assign({}, cached || {});
         renderCurrentPageBilingual();
       } catch (_) {}

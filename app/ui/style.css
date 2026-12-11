@@ -219,8 +219,12 @@ button:hover, select:hover { background: var(--surface-hover); }
 .tr-top-actions {
   display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap;
 }
-.tr-provider-switch {
+.tr-provider-switch,
+.tr-lang-switch {
   height: 28px; padding: 2px 8px; font-size: 12px; max-width: 190px;
+}
+.tr-lang-switch {
+  max-width: 118px;
 }
 .tr-text {
   font-size: calc(15px * var(--content-scale, 1)); line-height: 1.6; font-weight: 500;
@@ -464,6 +468,30 @@ button:hover, select:hover { background: var(--surface-hover); }
   padding: 3px 9px; border-radius: 999px;
   background: var(--accent-soft); color: var(--accent);
 }
+.offline-progress-wrap {
+  margin-top: 6px;
+  width: 100%;
+  max-width: 340px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+.offline-progress-bar {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--brand-top, var(--accent)), var(--accent));
+  transition: width 0.22s ease;
+}
+.offline-progress-bar.indeterminate {
+  width: 38% !important;
+  animation: hyProgressSlide 1.15s ease-in-out infinite;
+}
+@keyframes hyProgressSlide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(290%); }
+}
 .group-footer {
   display: flex; justify-content: space-between; align-items: center;
   gap: 10px; margin-top: 12px; padding-top: 10px;
@@ -612,7 +640,8 @@ body.is-mobile .ai-card-summary {
   touch-action: manipulation;
   cursor: pointer;
 }
-body.is-mobile .tr-provider-switch {
+body.is-mobile .tr-provider-switch,
+body.is-mobile .tr-lang-switch {
   height: 36px;
   max-width: 170px;
 }
