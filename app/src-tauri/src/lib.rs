@@ -2515,6 +2515,15 @@ pub fn run() {
         })
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
+            #[cfg(target_os = "android")]
+            let res_dir = match dict_packs::materialize_android_bundled_resources(&dir) {
+                Ok(path) => Some(path),
+                Err(e) => {
+                    eprintln!("Android bundled dictionary extraction failed: {e}");
+                    None
+                }
+            };
+            #[cfg(not(target_os = "android"))]
             let res_dir = app.path().resource_dir().ok();
             let app_state = build_state_with_resources(dir.clone(), res_dir);
             let inner_arc = Arc::clone(&app_state.0);

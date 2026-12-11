@@ -16,6 +16,31 @@ pub const STARTER_PACK_ID: &str = "hy-starter-en-zh";
 const MAX_PACK_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
 const EMBEDDED_MANIFEST_JSON: &str = include_str!("../resources/open_packs_manifest.json");
 
+// Android bundle resources live inside the APK. They are not filesystem paths, and
+// the Android asset packager expands .gz assets, so preserve the original bytes in
+// the native library and materialize them once in the app's private data directory.
+#[cfg(target_os = "android")]
+pub fn materialize_android_bundled_resources(app_data_dir: &Path) -> Result<PathBuf, String> {
+    const PACKS: &[(&str, &[u8])] = &[
+        ("starter-en-zh.hydict.tsv.gz", include_bytes!("../resources/starter-en-zh.hydict.tsv.gz")),
+        ("packs/cs-terms.hydict.tsv.gz", include_bytes!("../resources/packs/cs-terms.hydict.tsv.gz")),
+        ("packs/finance-core.hydict.tsv.gz", include_bytes!("../resources/packs/finance-core.hydict.tsv.gz")),
+        ("packs/law-core.hydict.tsv.gz", include_bytes!("../resources/packs/law-core.hydict.tsv.gz")),
+        ("packs/math-stats.hydict.tsv.gz", include_bytes!("../resources/packs/math-stats.hydict.tsv.gz")),
+        ("packs/medicine-core.hydict.tsv.gz", include_bytes!("../resources/packs/medicine-core.hydict.tsv.gz")),
+        ("packs/ml-ai.hydict.tsv.gz", include_bytes!("../resources/packs/ml-ai.hydict.tsv.gz")),
+        ("packs/ru-zh-core.hydict.tsv.gz", include_bytes!("../resources/packs/ru-zh-core.hydict.tsv.gz")),
+    ];
+    let root = app_data_dir.join("bundled-resources");
+    for (name, bytes) in PACKS {
+        let path = root.join("resources").join(name);
+        if std::fs::read(&path).ok().as_deref() != Some(*bytes) {
+            crate::platform::atomic_write(&path, bytes)?;
+        }
+    }
+    Ok(root)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackManifest {
     #[serde(default = "default_schema_version")]
