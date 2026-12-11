@@ -183,20 +183,90 @@ fn detect_windows_system_proxy() -> (Option<String>, Option<String>) {
     parse_windows_proxy_server(&server)
 }
 
+/// Parses `scutil --proxy` output on macOS into `(http_proxy, https_proxy, all_proxy)`.
+pub fn parse_macos_scutil_proxy(output: &str) -> (Option<String>, Option<String>, Option<String>) {
+    let mut http_en = false;
+    let mut http_host = String::new();
+    let mut http_port = String::new();
+    let mut https_en = false;
+    let mut https_host = String::new();
+    let mut https_port = String::new();
+    let mut socks_en = false;
+    let mut socks_host = String::new();
+    let mut socks_port = String::new();
+
+    for line in output.lines() {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        match key {
+            "HTTPEnable" => http_en = val == "1",
+            "HTTPProxy" => http_host = val.to_owned(),
+            "HTTPPort" => http_port = val.to_owned(),
+            "HTTPSEnable" => https_en = val == "1",
+            "HTTPSProxy" => https_host = val.to_owned(),
+            "HTTPSPort" => https_port = val.to_owned(),
+            "SOCKSEnable" => socks_en = val == "1",
+            "SOCKSProxy" => socks_host = val.to_owned(),
+            "SOCKSPort" => socks_port = val.to_owned(),
+            _ => {}
+        }
+    }
+
+    let make_url = |scheme: &str, host: &str, port: &str| -> Option<String> {
+        if host.is_empty() || port.is_empty() || port == "0" {
+            return None;
+        }
+        Some(format!("{scheme}://{host}:{port}"))
+    };
+
+    let http = if http_en {
+        make_url("http", &http_host, &http_port)
+    } else {
+        None
+    };
+    let https = if https_en {
+        make_url("http", &https_host, &https_port)
+    } else {
+        None
+    };
+    let socks = if socks_en {
+        make_url("socks5h", &socks_host, &socks_port)
+    } else {
+        None
+    };
+    (http, https, socks)
+}
+
+#[cfg(target_os = "macos")]
+fn detect_macos_system_proxy() -> (Option<String>, Option<String>, Option<String>) {
+    let Ok(out) = command("scutil").arg("--proxy").output() else {
+        return (None, None, None);
+    };
+    if !out.status.success() {
+        return (None, None, None);
+    }
+    parse_macos_scutil_proxy(&String::from_utf8_lossy(&out.stdout))
+}
+
 /// Returns a `Command` targeting the platform `curl` binary without console windows on Windows.
-/// On Windows, automatically inherits the WinINet system proxy when no explicit proxy env var is set.
+/// On Windows and macOS, automatically inherits the OS system proxy (WinINet / `scutil --proxy`)
+/// when no explicit proxy env var is set.
 /// Desktop-only: mobile platforms (iOS/Android) use pure-Rust `crate::http`.
 #[cfg(desktop)]
 pub fn curl_command() -> Command {
+    let has_env_proxy = std::env::var_os("HTTPS_PROXY").is_some()
+        || std::env::var_os("https_proxy").is_some()
+        || std::env::var_os("HTTP_PROXY").is_some()
+        || std::env::var_os("http_proxy").is_some()
+        || std::env::var_os("ALL_PROXY").is_some()
+        || std::env::var_os("all_proxy").is_some();
+
     #[cfg(target_os = "windows")]
     {
         let mut cmd = command("curl.exe");
-        let has_env_proxy = std::env::var_os("HTTPS_PROXY").is_some()
-            || std::env::var_os("https_proxy").is_some()
-            || std::env::var_os("HTTP_PROXY").is_some()
-            || std::env::var_os("http_proxy").is_some()
-            || std::env::var_os("ALL_PROXY").is_some()
-            || std::env::var_os("all_proxy").is_some();
         if !has_env_proxy {
             let (http_p, https_p) = detect_windows_system_proxy();
             if let Some(p) = http_p {
@@ -209,8 +279,27 @@ pub fn curl_command() -> Command {
         }
         cmd
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
+        let mut cmd = command("curl");
+        if !has_env_proxy {
+            let (http_p, https_p, socks_p) = detect_macos_system_proxy();
+            if let Some(p) = http_p {
+                cmd.env("HTTP_PROXY", p);
+            }
+            if let Some(p) = https_p {
+                cmd.env("HTTPS_PROXY", p);
+            }
+            if let Some(p) = socks_p {
+                cmd.env("ALL_PROXY", p);
+            }
+            cmd.env("NO_PROXY", "localhost,127.0.0.1,::1");
+        }
+        cmd
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = has_env_proxy;
         command("curl")
     }
 }
@@ -306,6 +395,18 @@ mod tests {
         assert_eq!(std::fs::read(dst.join("sub").join("b.txt")).unwrap(), b"world");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_macos_scutil_proxy_output() {
+        let sample = "<dictionary> {\n  HTTPEnable : 1\n  HTTPPort : 7890\n  HTTPProxy : 127.0.0.1\n  HTTPSEnable : 1\n  HTTPSPort : 7890\n  HTTPSProxy : 127.0.0.1\n  SOCKSEnable : 1\n  SOCKSPort : 7891\n  SOCKSProxy : 127.0.0.1\n}\n";
+        let (http, https, socks) = parse_macos_scutil_proxy(sample);
+        assert_eq!(http.as_deref(), Some("http://127.0.0.1:7890"));
+        assert_eq!(https.as_deref(), Some("http://127.0.0.1:7890"));
+        assert_eq!(socks.as_deref(), Some("socks5h://127.0.0.1:7891"));
+
+        let disabled = "<dictionary> {\n  HTTPEnable : 0\n  HTTPSEnable : 0\n  SOCKSEnable : 0\n}\n";
+        assert_eq!(parse_macos_scutil_proxy(disabled), (None, None, None));
     }
 
     #[test]

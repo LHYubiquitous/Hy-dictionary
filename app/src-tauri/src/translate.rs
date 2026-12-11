@@ -1078,15 +1078,15 @@ fn ru_pack_status(packs: ArgosInstalledPacks) -> (&'static str, String) {
         }
     } else if packs.ru_en || packs.en_ru {
         let missing = if packs.ru_en {
-            "EN → RU (~60 MB)"
+            "EN → RU (~187 MB)"
         } else {
-            "RU → EN (~57 MB)"
+            "RU → EN (~149 MB)"
         };
         ("partial", format!("Partial Russian pack; missing {missing}"))
     } else {
         (
             "not_installed",
-            "Optional (~117 MB RU ↔ EN; pivots RU ↔ ZH offline when EN ↔ ZH is installed)"
+            "Optional (~336 MB RU ↔ EN; pivots RU ↔ ZH offline when EN ↔ ZH is installed)"
                 .to_owned(),
         )
     }
@@ -1179,7 +1179,7 @@ pub fn offline_model_status(app_data_dir: &Path) -> OfflineModelStatus {
         ru_en_installed: false,
         en_ru_installed: false,
         ru_state: "not_installed",
-        ru_detail: "Optional (~117 MB RU ↔ EN; pivots RU ↔ ZH offline when EN ↔ ZH is installed)"
+        ru_detail: "Optional (~336 MB RU ↔ EN; pivots RU ↔ ZH offline when EN ↔ ZH is installed)"
             .to_owned(),
     }
 }
@@ -1279,13 +1279,17 @@ where
             "-C",
             "-",
             "--connect-timeout",
-            "20",
+            "30",
+            "--speed-limit",
+            "512",
+            "--speed-time",
+            "90",
             "--retry",
-            "2",
+            "5",
             "--retry-delay",
-            "2",
+            "3",
             "--max-time",
-            "600",
+            "7200",
             "-o",
             &model_file.to_string_lossy(),
             model_url,
@@ -1802,7 +1806,7 @@ where
         models.push(ArgosModelSpec {
             label: "RU → EN",
             filename: "translate-ru_en-1_9.argosmodel",
-            size_hint: "~57 MB",
+            size_hint: "~149 MB",
             already_installed: packs.ru_en,
             smoke_text: "привет",
             from_code: "ru",
@@ -1811,7 +1815,7 @@ where
         models.push(ArgosModelSpec {
             label: "EN → RU",
             filename: "translate-en_ru-1_9.argosmodel",
-            size_hint: "~60 MB",
+            size_hint: "~187 MB",
             already_installed: packs.en_ru,
             smoke_text: "hello",
             from_code: "en",
@@ -1847,12 +1851,8 @@ where
         let model_file = app_data_dir.join(spec.filename);
         let model_urls = [
             (
-                "argos-net.com",
+                "argos-net.com (Cloudflare)",
                 format!("https://argos-net.com/v1/{}", spec.filename),
-            ),
-            (
-                "argosopentech.com",
-                format!("https://www.argosopentech.com/argospm/v1/{}", spec.filename),
             ),
             (
                 "data.argosopentech.com",
