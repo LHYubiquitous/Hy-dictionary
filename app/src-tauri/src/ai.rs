@@ -484,10 +484,16 @@ pub fn build_supplement_system_prompt(query: &str, active_tasks: &[String]) -> S
     let has_cyrillic = query
         .chars()
         .any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
+    let is_german = !has_cyrillic
+        && crate::translate::detect_language(query) == crate::translate::DetectedLang::De;
     let lang_guidance = if has_cyrillic {
         "Concise multilingual (Russian + Simplified Chinese) dictionary assistant. No greetings or filler.\n\
          For Russian words/phrases, include stress mark (́), part of speech, noun gender or verb aspect (сов./несов.), \
          key declension/conjugation forms (if helpful), and accurate Simplified Chinese explanations.\n"
+    } else if is_german {
+        "Concise multilingual (German + Simplified Chinese) dictionary assistant. No greetings or filler.\n\
+         For German words/phrases, include noun article/gender (der/die/das) & plural, or verb separable prefix / Partizip II / Präteritum (if helpful), \
+         and accurate Simplified Chinese explanations.\n"
     } else {
         "Concise bilingual (Chinese + English) dictionary assistant. No greetings or filler.\n"
     };
@@ -767,5 +773,8 @@ mod tests {
         assert!(ru_prompt.contains("сов./несов."));
         let en_prompt = build_supplement_system_prompt("quasar", &["term".into()]);
         assert!(en_prompt.contains("Chinese + English"));
+        let de_prompt = build_supplement_system_prompt("Straße", &["term".into()]);
+        assert!(de_prompt.contains("German + Simplified Chinese"));
+        assert!(de_prompt.contains("der/die/das"));
     }
 }

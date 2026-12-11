@@ -304,7 +304,7 @@ try {
     if ($null -eq $engine) {
         $langs = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
         if ($langs.Count -gt 0) {
-            $preferred = $langs | Where-Object { $_.LanguageTag -match '^(ru|en|zh)' } | Select-Object -First 1
+            $preferred = $langs | Where-Object { $_.LanguageTag -match '^(ru|de|en|zh)' } | Select-Object -First 1
             if ($null -ne $preferred) {
                 $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($preferred)
             } else {
@@ -313,7 +313,7 @@ try {
         }
     }
     if ($null -eq $engine) {
-        Write-Output '{"error":"No Windows OCR language pack installed. Install English/Chinese/Russian language pack in Windows Settings, or switch to Vision AI Profile."}'
+        Write-Output '{"error":"No Windows OCR language pack installed. Install English/Chinese/Russian/German language pack in Windows Settings, or switch to Vision AI Profile."}'
         exit 0
     }
 
@@ -776,7 +776,7 @@ pub fn vlm_target_instruction(target_lang: &str, foreign_target_lang: &str) -> S
         "ja" => "Translate all extracted text into natural Japanese.".to_owned(),
         "ko" => "Translate all extracted text into natural Korean.".to_owned(),
         "fr" => "Translate all extracted text into natural French.".to_owned(),
-        "de" => "Translate all extracted text into natural German.".to_owned(),
+        "de" => "Translate all extracted text into natural German (Deutsch).".to_owned(),
         "es" => "Translate all extracted text into natural Spanish.".to_owned(),
         _ => {
             let foreign_name = translate::lang_display_name(
@@ -784,7 +784,7 @@ pub fn vlm_target_instruction(target_lang: &str, foreign_target_lang: &str) -> S
             );
             format!(
                 "If the image text is primarily Chinese, translate into natural {foreign_name}; \
-                 otherwise (including Russian, English, or other languages) translate into natural Simplified Chinese."
+                 otherwise (including German, Russian, English, or other languages) translate into natural Simplified Chinese."
             )
         }
     }
@@ -844,7 +844,7 @@ pub fn run_photo_translate(
          (respecting columns, headings, lists, captions, and paragraph breaks). {target_instruction}\n\
          Split paragraphs into sentence-level bilingual pairs. Keep code blocks or raw equations intact in `source` (set `kind` to `code`).\n\
          Return ONLY valid JSON with this exact schema (no markdown fences, no commentary):\n\
-         {{\"detected_lang\":\"en|zh|ru|other\",\"segments\":[{{\"prefix\":\"\",\"source\":\"original sentence\",\"translation\":\"translated sentence\",\"line_break\":true,\"kind\":\"heading|list|paragraph|caption|code\"}}]}}\n\
+         {{\"detected_lang\":\"en|zh|ru|de|other\",\"segments\":[{{\"prefix\":\"\",\"source\":\"original sentence\",\"translation\":\"translated sentence\",\"line_break\":true,\"kind\":\"heading|list|paragraph|caption|code\"}}]}}\n\
          If no readable text exists in the image, return {{\"detected_lang\":\"none\",\"segments\":[]}}."
     );
 
@@ -1014,9 +1014,12 @@ mod tests {
     #[test]
     fn builds_vlm_instructions_for_russian_and_auto_foreign_target() {
         assert!(vlm_target_instruction("ru", "en").contains("Russian (Русский)"));
+        assert!(vlm_target_instruction("de", "en").contains("German (Deutsch)"));
         assert!(vlm_target_instruction("zh", "en").contains("Simplified Chinese"));
         assert!(vlm_target_instruction("auto", "ru").contains("Russian (Русский)"));
+        assert!(vlm_target_instruction("auto", "de").contains("German (Deutsch)"));
         assert!(vlm_target_instruction("auto", "en").contains("English"));
+        assert!(vlm_target_instruction("auto", "en").contains("German"));
     }
 
     #[cfg(target_os = "macos")]
@@ -1226,5 +1229,290 @@ mod tests {
             has_cyrillic,
             "Expected Apple Vision ru-RU OCR to recognize Cyrillic characters, got: {joined:?}"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apple_vision_recognizes_rendered_german_png() {
+        // Render crisp high-contrast German text ("Größe, Übung und Straße in München.")
+        // using macOS AppKit / CoreGraphics via a short inline script or fallback bitmap.
+        let tmp_png = std::env::temp_dir().join(format!(
+            "hy-vision-de-{}.png",
+            std::process::id()
+        ));
+        let rendered_via_cg = std::process::Command::new("/usr/bin/swift")
+            .args([
+                "-e",
+                r#"
+import AppKit
+let args = CommandLine.arguments
+let outPath = args[1]
+let text = "Größe, Übung und Straße in München."
+let width = 1200, height = 160
+let rep = NSBitmapImageRep(
+    bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+    colorSpaceName: .calibratedRGB, bytesPerRow: 0, bitsPerPixel: 0
+)!
+NSGraphicsContext.saveGraphicsState()
+NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+NSColor.white.setFill()
+NSRect(x: 0, y: 0, width: width, height: height).fill()
+let font = NSFont(name: "Helvetica", size: 54) ?? NSFont.systemFont(ofSize: 54)
+let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
+NSAttributedString(string: text, attributes: attrs).draw(at: NSPoint(x: 40, y: 48))
+NSGraphicsContext.restoreGraphicsState()
+let data = rep.representation(using: .png, properties: [:])!
+try! data.write(to: URL(fileURLWithPath: outPath))
+"#,
+                &tmp_png.to_string_lossy(),
+            ])
+            .output()
+            .is_ok_and(|o| o.status.success() && tmp_png.is_file());
+
+        let png = if rendered_via_cg {
+            let bytes = std::fs::read(&tmp_png).unwrap();
+            let _ = std::fs::remove_file(&tmp_png);
+            bytes
+        } else {
+            // Pure-Rust fallback bitmap if swift is unavailable
+            let glyph = |ch: char| -> [&'static str; 12] {
+                match ch {
+                    'G' => [
+                        "........",
+                        "........",
+                        ".######.",
+                        "##....##",
+                        "##......",
+                        "##..####",
+                        "##....##",
+                        "##....##",
+                        ".######.",
+                        "........",
+                        "........",
+                        "........",
+                    ],
+                    'R' => [
+                        "........",
+                        "........",
+                        "#######.",
+                        "##....##",
+                        "##....##",
+                        "#######.",
+                        "##...##.",
+                        "##....##",
+                        "##....##",
+                        "........",
+                        "........",
+                        "........",
+                    ],
+                    'Ö' => [
+                        ".##..##.",
+                        "........",
+                        ".######.",
+                        "##....##",
+                        "##....##",
+                        "##....##",
+                        "##....##",
+                        "##....##",
+                        ".######.",
+                        "........",
+                        "........",
+                        "........",
+                    ],
+                    'Ü' => [
+                        ".##..##.",
+                        "........",
+                        "##....##",
+                        "##....##",
+                        "##....##",
+                        "##....##",
+                        "##....##",
+                        "##....##",
+                        ".######.",
+                        "........",
+                        "........",
+                        "........",
+                    ],
+                    'Ä' => [
+                        ".##..##.",
+                        "........",
+                        "..####..",
+                        ".##..##.",
+                        "##....##",
+                        "########",
+                        "##....##",
+                        "##....##",
+                        "##....##",
+                        "........",
+                        "........",
+                        "........",
+                    ],
+                    'ß' => [
+                        "........",
+                        "..####..",
+                        ".##..##.",
+                        ".##..##.",
+                        ".#####..",
+                        ".##..##.",
+                        ".##...##",
+                        ".##...##",
+                        ".#####..",
+                        ".##.....",
+                        "........",
+                        "........",
+                    ],
+                    'E' => [
+                        "........",
+                        "........",
+                        "########",
+                        "##......",
+                        "##......",
+                        "######..",
+                        "##......",
+                        "##......",
+                        "########",
+                        "........",
+                        "........",
+                        "........",
+                    ],
+                    'B' => [
+                        "........",
+                        "........",
+                        "#######.",
+                        "##....##",
+                        "##....##",
+                        "#######.",
+                        "##....##",
+                        "##....##",
+                        "#######.",
+                        "........",
+                        "........",
+                        "........",
+                    ],
+                    'U' => [
+                        "........",
+                        "........",
+                        "##....##",
+                        "##....##",
+                        "##....##",
+                        "##....##",
+                        "##....##",
+                        "##....##",
+                        ".######.",
+                        "........",
+                        "........",
+                        "........",
+                    ],
+                    'N' => [
+                        "........",
+                        "........",
+                        "##....##",
+                        "###...##",
+                        "####..##",
+                        "##.##.##",
+                        "##..####",
+                        "##...###",
+                        "##....##",
+                        "........",
+                        "........",
+                        "........",
+                    ],
+                    'S' => [
+                        "........",
+                        "........",
+                        ".######.",
+                        "##....##",
+                        "##......",
+                        ".######.",
+                        "......##",
+                        "##....##",
+                        ".######.",
+                        "........",
+                        "........",
+                        "........",
+                    ],
+                    'T' => [
+                        "........",
+                        "........",
+                        "########",
+                        "...##...",
+                        "...##...",
+                        "...##...",
+                        "...##...",
+                        "...##...",
+                        "...##...",
+                        "........",
+                        "........",
+                        "........",
+                    ],
+                    'A' => [
+                        "........",
+                        "........",
+                        "..####..",
+                        ".##..##.",
+                        "##....##",
+                        "########",
+                        "##....##",
+                        "##....##",
+                        "##....##",
+                        "........",
+                        "........",
+                        "........",
+                    ],
+                    _ => ["........"; 12],
+                }
+            };
+            let text = "GRÖßE ÜBUNG STRÄßE";
+            let scale = 6usize;
+            let pad_x = 60usize;
+            let pad_y = 60usize;
+            let char_adv = 10usize * scale;
+            let w = pad_x * 2 + text.chars().count() * char_adv;
+            let h = pad_y * 2 + 12 * scale;
+            let mut pixels = vec![255u8; w * h];
+            for (idx, ch) in text.chars().enumerate() {
+                let rows = glyph(ch);
+                let ox = pad_x + idx * char_adv;
+                for (ry, row) in rows.iter().enumerate() {
+                    for (rx, b) in row.bytes().enumerate() {
+                        if b == b'#' {
+                            for dy in 0..scale {
+                                for dx in 0..scale {
+                                    pixels[(pad_y + ry * scale + dy) * w + (ox + rx * scale + dx)] = 0;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            encode_rgb_png(w as u32, h as u32, &pixels)
+        };
+
+        let lines = match run_native_ocr_bytes(&png) {
+            Ok(l) => l,
+            Err(e) if std::env::var_os("CI").is_some() && e.contains("CVPixelBuffer") => {
+                eprintln!("Skipping live Vision OCR assertion on headless CI VM without GPU: {e}");
+                return;
+            }
+            Err(e) => panic!("Apple Vision OCR failed on German PNG: {e:?}"),
+        };
+        let joined: String = lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        eprintln!("Apple Vision German OCR output (cg={rendered_via_cg}): {joined:?}");
+        if rendered_via_cg {
+            assert!(
+                joined.contains("Größe") && joined.contains("Übung") && joined.contains("Straße") && joined.contains("München"),
+                "Expected Apple Vision de-DE OCR to recognize German umlauts & ß, got: {joined:?}"
+            );
+        } else {
+            assert!(
+                joined.chars().any(|c| matches!(c, 'ä' | 'ö' | 'ü' | 'Ä' | 'Ö' | 'Ü' | 'ß')),
+                "Expected Apple Vision de-DE OCR to recognize German diacritics, got: {joined:?}"
+            );
+        }
     }
 }
