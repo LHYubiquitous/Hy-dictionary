@@ -20,14 +20,21 @@ pub struct SentenceToken {
 }
 
 /// Distinguishes full sentences (e.g. "She decided to back out of the deal.",
-/// Chinese sentences, or Cyrillic multi-word sentences) from dictionary headwords or short phrases.
+/// Chinese sentences, Russian multi-word sentences, or German clauses/sentences)
+/// from dictionary headwords, short phrases, or abbreviations (e.g. "z. B.", "d. h.").
 pub fn is_sentence_query(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return false;
     }
+    if is_german_abbreviation_query(trimmed) {
+        return false;
+    }
     let without_closing = trimmed.trim_end_matches(|c: char| {
-        matches!(c, '»' | '"' | '\'' | '”' | '’' | ')' | ']' | '」' | '』' | '）')
+        matches!(
+            c,
+            '»' | '«' | '‹' | '›' | '"' | '\'' | '“' | '”' | '‘' | '’' | ')' | ']' | '」' | '』' | '）'
+        )
     });
     let ends_punct = without_closing
         .chars()
@@ -57,10 +64,37 @@ pub fn is_sentence_query(raw: &str) -> bool {
     let has_clause_punct = trimmed
         .chars()
         .any(|c| matches!(c, ',' | ';' | ':' | '—'));
-    if cyrillic_words >= 3 && has_clause_punct {
+    if words.len() >= 3 && has_clause_punct {
         return true;
     }
     false
+}
+
+fn is_german_abbreviation_query(trimmed: &str) -> bool {
+    let collapsed = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lower = collapsed.to_lowercase();
+    matches!(
+        lower.as_str(),
+        "z. b."
+            | "z.b."
+            | "d. h."
+            | "d.h."
+            | "u. a."
+            | "u.a."
+            | "u. s. w."
+            | "usw."
+            | "bzw."
+            | "dr."
+            | "prof."
+            | "nr."
+            | "ca."
+            | "v. a."
+            | "o. ä."
+            | "s. o."
+            | "s. u."
+            | "i. d. r."
+            | "m. e."
+    )
 }
 
 /// Tokenizes a sentence into clickable words and multi-word phrases.
@@ -251,5 +285,34 @@ mod tests {
             .map(|t| t.lookup.as_str())
             .collect();
         assert_eq!(words, vec!["She", "decided", "to", "the", "deal"]);
+    }
+
+    #[test]
+    fn classifies_german_words_abbreviations_and_sentences() {
+        // Single German words & long compound nouns stay dictionary lookups
+        assert!(!is_sentence_query("Straße"));
+        assert!(!is_sentence_query("Geschwindigkeitsbegrenzung"));
+        assert!(!is_sentence_query("Danke!"));
+        // Common German abbreviations stay dictionary lookups
+        assert!(!is_sentence_query("z. B."));
+        assert!(!is_sentence_query("d. h."));
+        assert!(!is_sentence_query("u. a."));
+        assert!(!is_sentence_query("bzw."));
+        assert!(!is_sentence_query("Dr. Müller"));
+        assert!(!is_sentence_query("Nr. 5"));
+        // German sentences, clauses & typographic quotes classify as sentences
+        assert!(is_sentence_query("Wie geht es dir?"));
+        assert!(is_sentence_query("Ich habe das Buch nicht gelesen."));
+        assert!(is_sentence_query("„Größe, Übung und Straße in München.“"));
+        assert!(is_sentence_query("«Das ist ein guter Plan!»"));
+        assert!(is_sentence_query("Heute regnet es, aber morgen"));
+
+        let tokens = tokenize_sentence("Größe, Übung und Straße in München.", |_| false);
+        let words: Vec<&str> = tokens
+            .iter()
+            .filter(|t| t.kind == TokenKind::Word)
+            .map(|t| t.lookup.as_str())
+            .collect();
+        assert_eq!(words, vec!["Größe", "Übung", "und", "Straße", "in", "München"]);
     }
 }

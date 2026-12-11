@@ -479,12 +479,7 @@ fn extract_generic_html_groups(raw: &str) -> Vec<PosGroup> {
 
     for line in normalized.split('\n') {
         let text = strip_tags_and_collapse(line);
-        if text.len() < 2 || is_grammar_note_only(&text) || is_longman_headword_line(&text) {
-            if let Some(pos) = extract_pos_from_headword_line(&text) {
-                if current_pos.is_none() {
-                    current_pos = Some(pos);
-                }
-            }
+        if text.is_empty() {
             continue;
         }
         if let Some(pos) = detect_pos_header(&text) {
@@ -495,6 +490,14 @@ fn extract_generic_html_groups(raw: &str) -> Vec<PosGroup> {
                 });
             }
             current_pos = Some(pos);
+            continue;
+        }
+        if text.len() < 2 || is_grammar_note_only(&text) || is_longman_headword_line(&text) {
+            if let Some(pos) = extract_pos_from_headword_line(&text) {
+                if current_pos.is_none() {
+                    current_pos = Some(pos);
+                }
+            }
             continue;
         }
         if !current_senses.is_empty() && looks_like_example(&text) {
@@ -571,6 +574,24 @@ fn detect_pos_header(text: &str) -> Option<String> {
     if lower.chars().count() > 28 {
         return None;
     }
+    // Exact-match-only short gender/article markers (avoid matching normal German clauses like "der Mann...")
+    for (exact_pat, label) in [
+        ("m", "Subst. (m)"),
+        ("f", "Subst. (f)"),
+        ("n", "Subst. (n)"),
+        ("m.", "Subst. (m)"),
+        ("f.", "Subst. (f)"),
+        ("nt.", "Subst. (n)"),
+        ("der", "der (m)"),
+        ("die", "die (f)"),
+        ("das", "das (n)"),
+        ("pl.", "Pl."),
+        ("plural", "Pl."),
+    ] {
+        if lower == exact_pat {
+            return Some(label.to_owned());
+        }
+    }
     for (pat, label) in [
         ("noun", "noun"),
         ("verb", "verb"),
@@ -583,9 +604,30 @@ fn detect_pos_header(text: &str) -> Option<String> {
         ("v.", "verb"),
         ("vt.", "verb"),
         ("vi.", "verb"),
+        ("vr.", "verb"),
         ("adj.", "adjective"),
         ("adv.", "adverb"),
         ("prep.", "preposition"),
+        // German dictionary POS headers & abbreviations
+        ("substantiv", "Subst."),
+        ("subst.", "Subst."),
+        ("nomen", "Subst."),
+        ("maskulinum", "Subst. (m)"),
+        ("femininum", "Subst. (f)"),
+        ("neutrum", "Subst. (n)"),
+        ("adjektiv", "Adj."),
+        ("präposition", "Präp."),
+        ("präp.", "Präp."),
+        ("konjunktion", "Konj."),
+        ("konj.", "Konj."),
+        ("pronomen", "Pron."),
+        ("pron.", "Pron."),
+        ("artikel", "Art."),
+        ("art.", "Art."),
+        ("interjektion", "Interj."),
+        ("interj.", "Interj."),
+        ("partikel", "Part."),
+        ("numerale", "Num."),
         // Russian dictionary POS headers & abbreviations
         ("существительное", "сущ."),
         ("сущ.", "сущ."),
@@ -974,6 +1016,31 @@ mod tests {
         assert_eq!(
             split_en_zh("你好 — привет; здравствуйте"),
             ("你好".to_owned(), Some("привет; здравствуйте".to_owned()))
+        );
+    }
+
+    #[test]
+    fn extracts_german_pos_gender_umlaut_and_bilingual_entries() {
+        let html = r#"<div><span class="ipa">[ˈʃtʁaːsə]</span></div><div>f</div><div>befestigter Verkehrsweg — 街道，马路</div><div>Die Straße in München ist sehr lang.</div><div>Substantiv</div><div>Größe — 大小，尺寸</div>"#;
+        let s = extract(html);
+        assert_eq!(s.status, StructuredStatus::Structured);
+        assert_eq!(s.phonetics[0].ipa, "[ˈʃtʁaːsə]");
+        assert_eq!(s.groups.len(), 2);
+        assert_eq!(s.groups[0].pos.as_deref(), Some("Subst. (f)"));
+        assert_eq!(s.groups[0].senses[0].definition_en, "befestigter Verkehrsweg");
+        assert_eq!(
+            s.groups[0].senses[0].definition_zh.as_deref(),
+            Some("街道，马路")
+        );
+        assert_eq!(
+            s.groups[0].senses[0].examples[0].en,
+            "Die Straße in München ist sehr lang."
+        );
+        assert_eq!(s.groups[1].pos.as_deref(), Some("Subst."));
+        assert_eq!(s.groups[1].senses[0].definition_en, "Größe");
+        assert_eq!(
+            s.groups[1].senses[0].definition_zh.as_deref(),
+            Some("大小，尺寸")
         );
     }
 }

@@ -1351,6 +1351,20 @@ fn is_abbreviation(token: &str) -> bool {
             | "oct."
             | "nov."
             | "dec."
+            | "z.b."
+            | "d.h."
+            | "bzw."
+            | "u.a."
+            | "ca."
+            | "nr."
+            | "usw."
+            | "v.a."
+            | "o.ä."
+            | "s.o."
+            | "s.u."
+            | "z."
+            | "d."
+            | "u."
             | "г."
             | "гг."
             | "т.д."
@@ -1425,7 +1439,10 @@ pub fn split_sentences(text: &str) -> Vec<String> {
             // Consume optional closing quote/paren
             let mut end_i = i + 1;
             while end_i < chars.len()
-                && matches!(chars[end_i].1, '"' | '\'' | ')' | ']' | '”' | '’' | '»')
+                && matches!(
+                    chars[end_i].1,
+                    '"' | '\'' | ')' | ']' | '“' | '”' | '‘' | '’' | '«' | '»'
+                )
             {
                 end_i += 1;
             }
@@ -2254,6 +2271,27 @@ fn main() { println!("keep untouched"); }
         let settings = TranslationSettings::default();
         let sig_zh = engine_signature_for_target(&settings, None, Some("zh"));
         let sig_ru = engine_signature_for_target(&settings, None, Some("ru"));
+        let sig_de = engine_signature_for_target(&settings, None, Some("de"));
         assert_ne!(sig_zh, sig_ru);
+        assert_ne!(sig_zh, sig_de);
+        assert_ne!(sig_ru, sig_de);
+    }
+
+    #[test]
+    fn supports_german_abbreviations_quotes_and_hyphen_rejoin() {
+        assert!(is_translatable_prose("Größe, Übung und Straße in München."));
+        assert_eq!(join_pdf_lines("Geschwindigkeits-", "begrenzung"), "Geschwindigkeitsbegrenzung");
+
+        let sents = split_sentences(
+            "Dr. Müller sagte z.B. ca. 10 Jahre bzw. Prof. Weber u.a. d.h. bald. „Das ist gut.“ Danach gingen wir weiter.",
+        );
+        assert_eq!(
+            sents,
+            vec![
+                "Dr. Müller sagte z.B. ca. 10 Jahre bzw. Prof. Weber u.a. d.h. bald.",
+                "„Das ist gut.“",
+                "Danach gingen wir weiter.",
+            ]
+        );
     }
 }
