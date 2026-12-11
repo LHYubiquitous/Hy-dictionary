@@ -118,7 +118,7 @@ jobs:
           if-no-files-found: error
 
       - name: Build & sign Android arm64-v8a Release APK (when keystore secret is configured)
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        id: android_release
         working-directory: app
         env:
           RUSTUP_TOOLCHAIN: '1.97.1'
@@ -127,6 +127,11 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "ANDROID_KEYSTORE_BASE64 not set; skipping signed release APK build."
+            echo "built=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/hy-release.keystore
           npx tauri android build --apk --target aarch64
           UNSIGNED_APK=$(find src-tauri/gen/android/app/build/outputs/apk -path '*/release/*.apk' -type f 2>/dev/null | head -n 1)
@@ -145,9 +150,10 @@ jobs:
             /tmp/hy-aligned.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify ../dist-android-release/Hy-dictionary-arm64-release.apk
           rm -f /tmp/hy-release.keystore /tmp/hy-aligned.apk
+          echo "built=true" >> "$GITHUB_OUTPUT"
 
       - name: Upload signed Android Release APK
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        if: steps.android_release.outputs.built == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: hy-dictionary-android-arm64-release-apk
