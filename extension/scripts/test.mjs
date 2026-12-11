@@ -1192,4 +1192,78 @@ test("EX-01..03: all_frames manifest, multi-frame broadcast, live bilingual styl
   );
   assert.equal(dlRes.status, "translated");
   assert.equal(dlRes.translation, "Привет, мир!");
+
+  // 4. German <-> Chinese / English detection, guardrails, paragraph filter & standalone providers
+  assert.equal(detectScriptLang("Größe, Übung und Straße in München."), "de");
+  assert.equal(detectScriptLang("Ich habe das Buch nicht gelesen."), "de");
+  assert.equal(detectScriptLang("Geschwindigkeitsbegrenzung"), "de");
+  assert.equal(detectScriptLang("naïve"), "en");
+  assert.equal(detectScriptLang("über"), "en");
+  assert.equal(detectScriptLang("We visited München and Berlin last summer."), "en");
+
+  assert.deepEqual(resolveTranslationDirection("Ich habe das Buch nicht gelesen.", "auto"), {
+    source: "de",
+    target: "zh",
+  });
+  assert.deepEqual(resolveTranslationDirection("今天天气很好", "de"), {
+    source: "zh",
+    target: "de",
+  });
+  assert.deepEqual(resolveTranslationDirection("Ich habe das Buch nicht gelesen.", "en"), {
+    source: "de",
+    target: "en",
+  });
+  assert.deepEqual(resolveTranslationDirection("Hello world!", "de"), {
+    source: "en",
+    target: "de",
+  });
+
+  assert.equal(shared.isTranslatableParagraph("Ich habe das Buch nicht gelesen.", "auto"), true);
+  assert.equal(shared.isTranslatableParagraph("Ich habe das Buch nicht gelesen.", "zh"), true);
+  assert.equal(shared.isTranslatableParagraph("Ich habe das Buch nicht gelesen.", "en"), true);
+  assert.equal(shared.isTranslatableParagraph("Ich habe das Buch nicht gelesen.", "de"), false);
+  assert.equal(shared.isTranslatableParagraph("今天天气很好，适合散步。", "de"), true);
+  assert.equal(shared.isTranslatableParagraph("Pure English paragraph.", "de"), true);
+
+  const mmDeUrls = [];
+  const mmDeZh = await translateStandalone("Ich habe das Buch nicht gelesen.", DEFAULT_SETTINGS, {
+    targetLang: "auto",
+    fetchImpl: async (url) => {
+      mmDeUrls.push(url);
+      return jsonResponse({ responseData: { translatedText: "我没有读过这本书。" } });
+    },
+  });
+  assert.equal(mmDeZh.status, "translated");
+  assert.equal(mmDeZh.translation, "我没有读过这本书。");
+  assert.ok(mmDeUrls[0].includes("langpair=de%7Czh-CN"));
+
+  const mmZhDe = await translateStandalone("你好，世界！", DEFAULT_SETTINGS, {
+    targetLang: "de",
+    fetchImpl: async (url) => {
+      mmDeUrls.push(url);
+      return jsonResponse({ responseData: { translatedText: "Hallo, Welt!" } });
+    },
+  });
+  assert.equal(mmZhDe.status, "translated");
+  assert.ok(mmDeUrls[1].includes("langpair=zh-CN%7Cde"));
+
+  const dlDeRes = await translateStandalone(
+    "你好，世界！",
+    {
+      ...DEFAULT_SETTINGS,
+      standaloneDefaultService: "provider:deepl",
+      standaloneProviders: [
+        { id: "deepl", type: "deepl", name: "DeepL", enabled: true, apiKey: "k:fx" },
+      ],
+    },
+    {
+      targetLang: "de",
+      fetchImpl: async (_url, init) => {
+        assert.ok(String(init.body).includes("target_lang=DE"));
+        return jsonResponse({ translations: [{ text: "Hallo, Welt!" }] });
+      },
+    }
+  );
+  assert.equal(dlDeRes.status, "translated");
+  assert.equal(dlDeRes.translation, "Hallo, Welt!");
 });

@@ -395,6 +395,7 @@
       { id: "zh", label: "中文" },
       { id: "en", label: "EN" },
       { id: "ru", label: "RU 俄语" },
+      { id: "de", label: "DE 德语" },
     ]) {
       const b = el(
         document,

@@ -155,7 +155,7 @@ export function createBackgroundController({
         if (["bilingual", "translated"].includes(patch.immersiveDisplayMode)) {
           next.immersiveDisplayMode = patch.immersiveDisplayMode;
         }
-        if (["auto", "zh", "en", "ru"].includes(patch.immersiveTargetLang)) {
+        if (["auto", "zh", "en", "ru", "de"].includes(patch.immersiveTargetLang)) {
           next.immersiveTargetLang = patch.immersiveTargetLang;
         }
         if (patch.immersiveStyle && typeof patch.immersiveStyle === "object") {
