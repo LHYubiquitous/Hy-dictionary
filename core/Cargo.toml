@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 mdictlib = { version = "=0.2.8", features = ["lzo"] }
 miniz_oxide = "0.9"
 serde = { version = "1.0", features = ["derive"] }

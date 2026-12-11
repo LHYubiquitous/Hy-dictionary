@@ -277,6 +277,110 @@ where
     })
 }
 
+pub const DOWNLOAD_CANCELLED_ERR: &str = "Download cancelled";
+
+async fn await_or_cancel<T, F>(
+    fut: F,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<T, String>
+where
+    F: std::future::Future<Output = T>,
+{
+    let Some(flag) = cancel else {
+        return Ok(fut.await);
+    };
+    let mut fut = Box::pin(fut);
+    loop {
+        if flag.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(DOWNLOAD_CANCELLED_ERR.to_owned());
+        }
+        match tokio::time::timeout(Duration::from_millis(100), fut.as_mut()).await {
+            Ok(val) => return Ok(val),
+            Err(_) => continue,
+        }
+    }
+}
+
+/// Streams an HTTP(S) GET response directly to `dest` on disk while invoking `on_progress`
+/// with `(downloaded_bytes, total_bytes)` and computing a streaming SHA-256 hex digest.
+/// When `cancel` is set to `true`, aborts promptly (<= 100 ms) and returns `DOWNLOAD_CANCELLED_ERR`.
+pub fn download_to_file_with_progress<F>(
+    url: &str,
+    dest: &std::path::Path,
+    timeout_secs: u64,
+    max_bytes: u64,
+    no_proxy: bool,
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    mut on_progress: F,
+) -> Result<(u64, String), String>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    use std::io::{BufWriter, Write};
+    use std::sync::atomic::Ordering;
+
+    if cancel.as_deref().is_some_and(|f| f.load(Ordering::Relaxed)) {
+        return Err(DOWNLOAD_CANCELLED_ERR.to_owned());
+    }
+
+    let c = client(no_proxy)?;
+    let url = url.to_owned();
+    let dest = dest.to_path_buf();
+    let timeout = Duration::from_secs(timeout_secs.max(5));
+
+    runtime()?.block_on(async move {
+        let mut resp = await_or_cancel(
+            c.get(&url).timeout(timeout).send(),
+            cancel.as_deref(),
+        )
+        .await?
+        .map_err(|e| format!("Download request failed: {e}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(format!("Download failed with HTTP {}", status.as_u16()));
+        }
+        let total = resp.content_length();
+        if let Some(len) = total {
+            if len > max_bytes {
+                return Err(format!("Pack exceeds maximum allowed size ({max_bytes} bytes)"));
+            }
+        }
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create dir: {e}"))?;
+        }
+        let file = std::fs::File::create(&dest)
+            .map_err(|e| format!("Failed to create staging file: {e}"))?;
+        let mut writer = BufWriter::with_capacity(128 * 1024, file);
+        let mut hasher = crate::dict_packs::Sha256::new();
+        let mut downloaded = 0u64;
+
+        on_progress(0, total);
+        while let Some(chunk) = await_or_cancel(resp.chunk(), cancel.as_deref())
+            .await?
+            .map_err(|e| format!("Download stream interrupted: {e}"))?
+        {
+            if cancel.as_deref().is_some_and(|f| f.load(Ordering::Relaxed)) {
+                return Err(DOWNLOAD_CANCELLED_ERR.to_owned());
+            }
+            downloaded = downloaded
+                .checked_add(chunk.len() as u64)
+                .ok_or_else(|| "Download size overflow".to_owned())?;
+            if downloaded > max_bytes {
+                return Err(format!("Pack exceeds maximum allowed size ({max_bytes} bytes)"));
+            }
+            writer
+                .write_all(&chunk)
+                .map_err(|e| format!("Failed writing staging file: {e}"))?;
+            hasher.update(&chunk);
+            on_progress(downloaded, total);
+        }
+        writer
+            .flush()
+            .map_err(|e| format!("Failed flushing staging file: {e}"))?;
+        Ok((downloaded, hasher.finalize_hex()))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
