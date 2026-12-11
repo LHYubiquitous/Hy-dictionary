@@ -1352,6 +1352,15 @@ impl bridge::BridgeBackend for DesktopBridgeBackend {
     }
 
     fn translate(&self, query: &str, force_sentence: bool) -> serde_json::Value {
+        self.translate_with_target(query, force_sentence, None)
+    }
+
+    fn translate_with_target(
+        &self,
+        query: &str,
+        force_sentence: bool,
+        target_lang: Option<&str>,
+    ) -> serde_json::Value {
         let is_sent = if force_sentence {
             true
         } else {
@@ -1365,6 +1374,9 @@ impl bridge::BridgeBackend for DesktopBridgeBackend {
             })
             .unwrap_or_default();
         }
+        let clean_target = target_lang
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let snapshot = {
             let Ok(inner) = self.inner.lock() else {
                 return serde_json::json!({ "error": "state poisoned" });
@@ -1374,7 +1386,7 @@ impl bridge::BridgeBackend for DesktopBridgeBackend {
                 &inner.translation,
                 &inner.translation.active_online_profile_id,
                 query,
-                None,
+                clean_target,
             );
             let cached = inner.tr_cache.get(&cache_key).cloned();
             let pid = if inner.translation.online_ai_profile_id.trim().is_empty() {
@@ -1402,11 +1414,12 @@ impl bridge::BridgeBackend for DesktopBridgeBackend {
         let translation = if let Some(hit) = cached {
             hit
         } else {
-            let res = translate::translate_sentence_with_ai(
+            let res = translate::translate_sentence_with_ai_target(
                 query,
                 &translation_settings,
                 &app_data_dir,
                 ai_profile.as_ref(),
+                clean_target,
             );
             if res.status == "translated" {
                 if let Ok(mut inner) = self.inner.lock() {

@@ -210,6 +210,16 @@ impl Dictionary {
             return Ok(exact);
         }
 
+        // Unicode lowercase fallback (ensures Cyrillic `Привет` matches `привет`
+        // even if underlying MDX index only folds ASCII case).
+        let lowered = normalized.to_lowercase();
+        if lowered != normalized {
+            let exact_lower = self.lookup_exact(&lowered, MatchKind::Exact)?;
+            if !exact_lower.is_empty() {
+                return Ok(exact_lower);
+            }
+        }
+
         let is_phrase = normalized.contains(' ');
         let inflections = if is_phrase {
             language::phrase_inflection_candidates(&normalized)

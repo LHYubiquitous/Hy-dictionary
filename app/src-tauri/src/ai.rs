@@ -473,6 +473,30 @@ pub fn parse_markdown_sections(raw: &str, fallback_task: &str) -> Result<AiMulti
     Ok(AiMultiOutput { sections })
 }
 
+pub fn build_supplement_system_prompt(query: &str, active_tasks: &[String]) -> String {
+    let task_specs: Vec<String> = active_tasks
+        .iter()
+        .map(|t| {
+            let (_, title, desc) = task_meta(t);
+            format!("- ## {title}: {desc}")
+        })
+        .collect();
+    let has_cyrillic = query
+        .chars()
+        .any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
+    let lang_guidance = if has_cyrillic {
+        "Concise multilingual (Russian + Simplified Chinese) dictionary assistant. No greetings or filler.\n\
+         For Russian words/phrases, include stress mark (́), part of speech, noun gender or verb aspect (сов./несов.), \
+         key declension/conjugation forms (if helpful), and accurate Simplified Chinese explanations.\n"
+    } else {
+        "Concise bilingual (Chinese + English) dictionary assistant. No greetings or filler.\n"
+    };
+    format!(
+        "{lang_guidance}Output ONLY clean Markdown sections using `## Title`, a 1-line summary, and 2-4 short `- ` bullets:\n{}",
+        task_specs.join("\n")
+    )
+}
+
 pub fn run_supplement(
     tasks: &[String],
     query: &str,
@@ -533,20 +557,8 @@ where
         );
     }
 
-    let task_specs: Vec<String> = active_tasks
-        .iter()
-        .map(|t| {
-            let (_, title, desc) = task_meta(t);
-            format!("- ## {title}: {desc}")
-        })
-        .collect();
-
     // Concise streaming Markdown prompt (much lower TTFT and fewer wasted tokens than strict JSON).
-    let system_prompt = format!(
-        "Concise bilingual (Chinese + English) dictionary assistant. No greetings or filler.\n\
-         Output ONLY clean Markdown sections using `## Title`, a 1-line bilingual summary, and 2-4 short `- ` bullets:\n{}",
-        task_specs.join("\n")
-    );
+    let system_prompt = build_supplement_system_prompt(query, &active_tasks);
     let user_prompt = match context.map(str::trim).filter(|c| !c.is_empty()) {
         Some(ctx) => format!("Target: {}\nContext: {}", query.trim(), ctx),
         None => format!("Target: {}", query.trim()),
@@ -746,5 +758,14 @@ mod tests {
         let res = run_supplement(&["term".into(), "etymology".into()], "quasar", None, &cfg.profiles[0]);
         assert_eq!(res.status, "not_configured");
         assert_eq!(res.tasks.len(), 2);
+    }
+
+    #[test]
+    fn enriches_prompt_with_russian_morphology_for_cyrillic_queries() {
+        let ru_prompt = build_supplement_system_prompt("книгу", &["term".into()]);
+        assert!(ru_prompt.contains("Russian + Simplified Chinese"));
+        assert!(ru_prompt.contains("сов./несов."));
+        let en_prompt = build_supplement_system_prompt("quasar", &["term".into()]);
+        assert!(en_prompt.contains("Chinese + English"));
     }
 }

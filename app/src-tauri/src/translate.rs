@@ -145,6 +145,13 @@ pub fn default_online_profiles() -> Vec<OnlineTranslationProfile> {
             ai_profile_id: String::new(),
         },
         OnlineTranslationProfile {
+            id: "google-free".to_owned(),
+            name: "Google Translate (Free)".to_owned(),
+            kind: "google-free".to_owned(),
+            endpoint: String::new(),
+            ai_profile_id: String::new(),
+        },
+        OnlineTranslationProfile {
             id: "deepl".to_owned(),
             name: "DeepL API".to_owned(),
             kind: "deepl".to_owned(),
@@ -523,6 +530,175 @@ pub fn libretranslate_lang_pair(detected: DetectedLang, target_code: &str) -> (&
     (src, tgt)
 }
 
+pub fn google_translate_lang_pair(
+    detected: DetectedLang,
+    target_code: &str,
+) -> (&'static str, &'static str) {
+    let tgt = mymemory_lang_code(target_code);
+    let src = match detected {
+        DetectedLang::Zh => "zh-CN",
+        DetectedLang::En => "en",
+        DetectedLang::Ru => "ru",
+        DetectedLang::Other => "auto",
+    };
+    if src == tgt {
+        ("auto", tgt)
+    } else {
+        (src, tgt)
+    }
+}
+
+/// Splits text into UTF-8-safe chunks each containing at most `max_chars` characters,
+/// preferring newline boundaries, then sentence punctuation, then whitespace.
+pub fn split_text_chunks(text: &str, max_chars: usize) -> Vec<String> {
+    let limit = max_chars.max(32);
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed.chars().count() <= limit {
+        return vec![trimmed.to_owned()];
+    }
+
+    let mut chunks: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut current_chars = 0usize;
+
+    let flush = |chunks: &mut Vec<String>, current: &mut String, current_chars: &mut usize| {
+        if !current.trim().is_empty() {
+            chunks.push(std::mem::take(current));
+        } else {
+            current.clear();
+        }
+        *current_chars = 0;
+    };
+
+    for raw_line in trimmed.replace("\r\n", "\n").split('\n') {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let line_len = line.chars().count();
+        if line_len <= limit {
+            let extra = if current.is_empty() { 0 } else { 1 };
+            if current_chars + extra + line_len > limit && !current.is_empty() {
+                flush(&mut chunks, &mut current, &mut current_chars);
+            }
+            if !current.is_empty() {
+                current.push('\n');
+                current_chars += 1;
+            }
+            current.push_str(line);
+            current_chars += line_len;
+        } else {
+            flush(&mut chunks, &mut current, &mut current_chars);
+            // Break long single line at sentence / word / char boundaries
+            let mut rest = line;
+            while !rest.is_empty() {
+                if rest.chars().count() <= limit {
+                    chunks.push(rest.trim().to_owned());
+                    break;
+                }
+                let mut split_byte = None;
+                let mut punct_byte = None;
+                let mut space_byte = None;
+                let mut count = 0usize;
+                for (b_idx, ch) in rest.char_indices() {
+                    if count >= limit {
+                        split_byte = Some(b_idx);
+                        break;
+                    }
+                    count += 1;
+                    let after = b_idx + ch.len_utf8();
+                    if matches!(ch, '.' | '!' | '?' | '。' | '！' | '？' | ';' | '；') {
+                        punct_byte = Some(after);
+                    } else if ch.is_whitespace() {
+                        space_byte = Some(b_idx);
+                    }
+                }
+                let cut = punct_byte
+                    .filter(|&b| b > rest.len() / 4)
+                    .or(space_byte)
+                    .or(split_byte)
+                    .unwrap_or(rest.len());
+                let (head, tail) = rest.split_at(cut);
+                if !head.trim().is_empty() {
+                    chunks.push(head.trim().to_owned());
+                }
+                rest = tail.trim_start();
+            }
+        }
+    }
+    flush(&mut chunks, &mut current, &mut current_chars);
+    chunks
+}
+
+/// Validates a MyMemory JSON response, catching HTTP-200 error payloads
+/// (e.g. `responseStatus: "403"` / 500-char limit / `quotaFinished: true`).
+pub fn parse_mymemory_response(body: &[u8]) -> Result<String, String> {
+    let json: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|_| "Unexpected response from MyMemory translation service.".to_owned())?;
+    if json.get("quotaFinished").and_then(|v| v.as_bool()) == Some(true) {
+        return Err(
+            "MyMemory daily free quota reached. Switch to Google Translate (Free), AI Profile, or offline Argos."
+                .to_owned(),
+        );
+    }
+    if let Some(status_val) = json.get("responseStatus") {
+        let code_opt = status_val
+            .as_i64()
+            .or_else(|| status_val.as_str().and_then(|s| s.trim().parse::<i64>().ok()));
+        if let Some(code) = code_opt {
+            if code != 200 {
+                let detail = json
+                    .get("responseDetails")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        json.get("responseData")
+                            .and_then(|d| d.get("translatedText"))
+                            .and_then(|v| v.as_str())
+                    })
+                    .unwrap_or("MyMemory rejected the request");
+                return Err(format!("MyMemory error ({code}): {}", detail.trim()));
+            }
+        }
+    }
+    let tr = json
+        .get("responseData")
+        .and_then(|d| d.get("translatedText"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Unexpected response from MyMemory translation service.".to_owned())?;
+    let upper = tr.to_ascii_uppercase();
+    if upper.starts_with("QUERY LENGTH LIMIT EXCEEDED") || upper.starts_with("MYMEMORY WARNING:") {
+        return Err(format!("MyMemory error: {tr}"));
+    }
+    Ok(tr.to_owned())
+}
+
+/// Parses a Google Translate `gtx` JSON array response `[[[tr, src, ...], ...], ...]`.
+pub fn parse_google_gtx_response(body: &[u8]) -> Result<String, String> {
+    let json: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|_| "Unexpected response from Google Translate (Free).".to_owned())?;
+    let outer = json
+        .get(0)
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "Google Translate (Free) returned an unexpected payload.".to_owned())?;
+    let mut out = String::new();
+    for item in outer {
+        if let Some(part) = item.get(0).and_then(|v| v.as_str()) {
+            out.push_str(part);
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        return Err("Google Translate (Free) returned empty translation.".to_owned());
+    }
+    Ok(trimmed.to_owned())
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct ArgosInstalledPacks {
     pub en_zh: bool,
@@ -747,6 +923,7 @@ pub fn translate_sentence_with_profiles(
     };
 
     match resolved.kind.as_str() {
+        "google-free" => call_google_free(trimmed, &pair, &label, Some(resolved.id)),
         "deepl" => call_deepl(trimmed, &pair, &resolved.id, &label),
         "ai-profile" => {
             let target_ai_id = if resolved.ai_profile_id.trim().is_empty() {
@@ -2081,67 +2258,178 @@ fn call_mymemory(
     provider_id: Option<String>,
 ) -> TranslationResult {
     let langpair = percent_encode_utf8(&mymemory_langpair(pair.detected, &pair.target_code));
-    let url = format!(
-        "https://api.mymemory.translated.net/get?q={}&langpair={langpair}",
-        percent_encode_utf8(text)
-    );
-    let output = crate::http::get_bytes(&url, &[], 8, false);
+    // MyMemory enforces a strict 500-char ceiling per request; chunk safely at <= 420 chars.
+    let chunks = split_text_chunks(text, 420);
+    let mut translated_chunks = Vec::with_capacity(chunks.len());
 
-    match output {
-        Ok(res) if res.is_success() => {
-            if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&res.body) {
-                if let Some(tr) = json
-                    .get("responseData")
-                    .and_then(|d| d.get("translatedText"))
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
+    for chunk in &chunks {
+        let url = format!(
+            "https://api.mymemory.translated.net/get?q={}&langpair={langpair}",
+            percent_encode_utf8(chunk)
+        );
+        let output = crate::http::get_bytes(&url, &[], 10, false);
+        match output {
+            Ok(res) if res.is_success() => match parse_mymemory_response(&res.body) {
+                Ok(tr) => translated_chunks.push(tr),
+                Err(msg) => {
                     return TranslationResult {
                         source: text.to_owned(),
-                        translation: tr.to_owned(),
+                        translation: String::new(),
                         segments: Vec::new(),
                         source_lang: pair.source_code.to_owned(),
                         target_lang: pair.target_code.clone(),
-                        status: "translated",
+                        status: "provider_error",
                         provider: provider_label.to_owned(),
                         provider_id,
                         provenance: "translation",
                         network: "online",
-                        message: None,
+                        message: Some(msg),
                     };
                 }
+            },
+            Ok(res) => {
+                return TranslationResult {
+                    source: text.to_owned(),
+                    translation: String::new(),
+                    segments: Vec::new(),
+                    source_lang: pair.source_code.to_owned(),
+                    target_lang: pair.target_code.clone(),
+                    status: "provider_error",
+                    provider: provider_label.to_owned(),
+                    provider_id,
+                    provenance: "translation",
+                    network: "online",
+                    message: Some(format!("MyMemory HTTP error ({}).", res.status)),
+                };
             }
-            TranslationResult {
-                source: text.to_owned(),
-                translation: String::new(),
-                segments: Vec::new(),
-                source_lang: pair.source_code.to_owned(),
-                target_lang: pair.target_code.clone(),
-                status: "provider_error",
-                provider: provider_label.to_owned(),
-                provider_id,
-                provenance: "translation",
-                network: "online",
-                message: Some("Unexpected response from MyMemory translation service.".to_owned()),
+            Err(_) => {
+                return TranslationResult {
+                    source: text.to_owned(),
+                    translation: String::new(),
+                    segments: Vec::new(),
+                    source_lang: pair.source_code.to_owned(),
+                    target_lang: pair.target_code.clone(),
+                    status: "network_error",
+                    provider: provider_label.to_owned(),
+                    provider_id,
+                    provenance: "translation",
+                    network: "offline",
+                    message: Some(
+                        "Online translation failed (offline or unreachable). Local dictionaries still work."
+                            .to_owned(),
+                    ),
+                };
             }
         }
-        _ => TranslationResult {
-            source: text.to_owned(),
-            translation: String::new(),
-            segments: Vec::new(),
-            source_lang: pair.source_code.to_owned(),
-            target_lang: pair.target_code.clone(),
-            status: "network_error",
-            provider: provider_label.to_owned(),
-            provider_id,
-            provenance: "translation",
-            network: "offline",
-            message: Some(
-                "Online translation failed (offline or unreachable). Local dictionaries still work."
-                    .to_owned(),
-            ),
-        },
+    }
+
+    let combined = translated_chunks.join("\n");
+    let segments = build_line_segments(text, &combined);
+    TranslationResult {
+        source: text.to_owned(),
+        translation: combined,
+        segments,
+        source_lang: pair.source_code.to_owned(),
+        target_lang: pair.target_code.clone(),
+        status: "translated",
+        provider: provider_label.to_owned(),
+        provider_id,
+        provenance: "translation",
+        network: "online",
+        message: None,
+    }
+}
+
+fn call_google_free(
+    text: &str,
+    pair: &ResolvedLangPair,
+    provider_label: &str,
+    provider_id: Option<String>,
+) -> TranslationResult {
+    let (sl, tl) = google_translate_lang_pair(pair.detected, &pair.target_code);
+    let chunks = split_text_chunks(text, 1600);
+    let mut translated_chunks = Vec::with_capacity(chunks.len());
+
+    for chunk in &chunks {
+        let url = format!(
+            "https://translate.googleapis.com/translate_a/single?client=gtx&sl={sl}&tl={tl}&dt=t&q={}",
+            percent_encode_utf8(chunk)
+        );
+        match crate::http::get_bytes(&url, &[], 10, false) {
+            Ok(res) if res.is_success() => match parse_google_gtx_response(&res.body) {
+                Ok(tr) => translated_chunks.push(tr),
+                Err(msg) => {
+                    return TranslationResult {
+                        source: text.to_owned(),
+                        translation: String::new(),
+                        segments: Vec::new(),
+                        source_lang: pair.source_code.to_owned(),
+                        target_lang: pair.target_code.clone(),
+                        status: "provider_error",
+                        provider: provider_label.to_owned(),
+                        provider_id,
+                        provenance: "translation",
+                        network: "online",
+                        message: Some(msg),
+                    };
+                }
+            },
+            Ok(res) => {
+                let msg = if res.status == 429 {
+                    "Google Translate (Free) rate-limited (HTTP 429). Retry shortly or switch provider."
+                        .to_owned()
+                } else {
+                    format!("Google Translate (Free) HTTP error ({}).", res.status)
+                };
+                return TranslationResult {
+                    source: text.to_owned(),
+                    translation: String::new(),
+                    segments: Vec::new(),
+                    source_lang: pair.source_code.to_owned(),
+                    target_lang: pair.target_code.clone(),
+                    status: "provider_error",
+                    provider: provider_label.to_owned(),
+                    provider_id,
+                    provenance: "translation",
+                    network: "online",
+                    message: Some(msg),
+                };
+            }
+            Err(_) => {
+                return TranslationResult {
+                    source: text.to_owned(),
+                    translation: String::new(),
+                    segments: Vec::new(),
+                    source_lang: pair.source_code.to_owned(),
+                    target_lang: pair.target_code.clone(),
+                    status: "network_error",
+                    provider: provider_label.to_owned(),
+                    provider_id,
+                    provenance: "translation",
+                    network: "offline",
+                    message: Some(
+                        "Google Translate (Free) failed (offline or unreachable). Local dictionaries still work."
+                            .to_owned(),
+                    ),
+                };
+            }
+        }
+    }
+
+    let combined = translated_chunks.join("\n");
+    let segments = build_line_segments(text, &combined);
+    TranslationResult {
+        source: text.to_owned(),
+        translation: combined,
+        segments,
+        source_lang: pair.source_code.to_owned(),
+        target_lang: pair.target_code.clone(),
+        status: "translated",
+        provider: provider_label.to_owned(),
+        provider_id,
+        provenance: "translation",
+        network: "online",
+        message: None,
     }
 }
 
@@ -2483,5 +2771,36 @@ mod tests {
             argos_pivot_steps(only_en_zh, "en", "zh"),
             Some(vec![("en", "zh")])
         );
+    }
+
+    #[test]
+    fn chunks_long_russian_text_and_validates_mymemory_and_google_gtx_responses() {
+        let long_ru = "Привет, как дела? Я изучаю русский язык каждый день. ".repeat(15);
+        assert!(long_ru.chars().count() > 500);
+        let chunks = split_text_chunks(&long_ru, 420);
+        assert!(chunks.len() >= 2);
+        for c in &chunks {
+            assert!(c.chars().count() <= 420);
+            assert!(!c.is_empty());
+        }
+
+        // MyMemory HTTP-200 JSON error must be rejected, never returned as translation
+        let err_403 = br#"{"responseData":{"translatedText":"QUERY LENGTH LIMIT EXCEEDED. MAX ALLOWED QUERY : 500 CHARS"},"responseStatus":"403","responseDetails":"QUERY LENGTH LIMIT EXCEEDED."}"#;
+        assert!(parse_mymemory_response(err_403).is_err());
+
+        let quota_err = br#"{"responseData":{"translatedText":"MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS"},"quotaFinished":true,"responseStatus":200}"#;
+        assert!(parse_mymemory_response(quota_err).is_err());
+
+        let ok_mm = r#"{"responseData":{"translatedText":"你好，世界！"},"quotaFinished":false,"responseStatus":200}"#.as_bytes();
+        assert_eq!(parse_mymemory_response(ok_mm).unwrap(), "你好，世界！");
+
+        // Google Translate Free (gtx) mapping & multi-segment parsing
+        assert_eq!(google_translate_lang_pair(DetectedLang::Ru, "zh"), ("ru", "zh-CN"));
+        assert_eq!(google_translate_lang_pair(DetectedLang::Zh, "ru"), ("zh-CN", "ru"));
+        assert_eq!(google_translate_lang_pair(DetectedLang::Ru, "en"), ("ru", "en"));
+        assert_eq!(google_translate_lang_pair(DetectedLang::Ru, "ru"), ("auto", "ru"));
+
+        let gtx_body = br#"[[["\u4f60\u597d\uff0c","\u041f\u0440\u0438\u0432\u0435\u0442, ",null,null,1],["\u4e16\u754c\uff01","\u043c\u0438\u0440!",null,null,1]],null,"ru"]"#;
+        assert_eq!(parse_google_gtx_response(gtx_body).unwrap(), "你好，世界！");
     }
 }

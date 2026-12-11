@@ -74,6 +74,14 @@ pub trait BridgeBackend: Send + Sync + 'static {
     fn source_count(&self) -> usize;
     fn search(&self, query: &str) -> serde_json::Value;
     fn translate(&self, query: &str, force_sentence: bool) -> serde_json::Value;
+    fn translate_with_target(
+        &self,
+        query: &str,
+        force_sentence: bool,
+        _target_lang: Option<&str>,
+    ) -> serde_json::Value {
+        self.translate(query, force_sentence)
+    }
     fn ai_supplement(
         &self,
         tasks: Vec<String>,
@@ -569,6 +577,8 @@ struct TranslatePayload {
     query: String,
     #[serde(default)]
     force_sentence: Option<bool>,
+    #[serde(default)]
+    target_lang: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -763,7 +773,7 @@ fn handle_connection(
                 return;
             }
             let force = payload.force_sentence.unwrap_or(true);
-            let res = backend.translate(q, force);
+            let res = backend.translate_with_target(q, force, payload.target_lang.as_deref());
             let _ = write_json_response(&mut stream, 200, "OK", cors_origin, &res);
         }
         ("POST", "/v1/ai") => {

@@ -1037,7 +1037,7 @@ function hidePopover() {
 popClose.addEventListener('click', hidePopover);
 
 function expandSelectionToWholeEnglishWords(range) {
-  const wordRe = /[A-Za-z0-9\u0400-\u04FF'-]/;
+  const wordRe = /[A-Za-z0-9\u0400-\u04FF\u0301'-]/;
   const expandLeft = (node, offset) => {
     if (node.nodeType !== Node.TEXT_NODE) return offset;
     const text = node.textContent || '';
@@ -1690,10 +1690,10 @@ function buildStructuredView(s) {
 let trLayout = localStorage.getItem('hy_tr_layout') || 'bilingual';
 
 function appendClickableText(container, text) {
-  const parts = String(text || '').split(/([A-Za-z\u0400-\u04FF][A-Za-z0-9\u0400-\u04FF'-]*)/g);
+  const parts = String(text || '').split(/([A-Za-z\u0400-\u04FF][A-Za-z0-9\u0400-\u04FF\u0301'-]*)/g);
   for (const part of parts) {
     if (!part) continue;
-    if (/^[A-Za-z\u0400-\u04FF][A-Za-z0-9\u0400-\u04FF'-]*$/.test(part)) {
+    if (/^[A-Za-z\u0400-\u04FF][A-Za-z0-9\u0400-\u04FF\u0301'-]*$/.test(part)) {
       const span = document.createElement('span');
       span.setAttribute('role', 'button');
       span.tabIndex = 0;
@@ -2237,6 +2237,7 @@ document.querySelectorAll('#modules-bar input[type="checkbox"]').forEach((cb) =>
 // Multi-provider Online Translation Manager (mirrors AI Providers card pattern)
 const TR_PRESETS = {
   mymemory: { name: 'MyMemory (Free)', kind: 'mymemory', endpoint: '' },
+  'google-free': { name: 'Google Translate (Free)', kind: 'google-free', endpoint: '' },
   deepl: { name: 'DeepL API', kind: 'deepl', endpoint: '' },
   'ai-profile': { name: 'AI Profile (Reuse)', kind: 'ai-profile', endpoint: '' },
   custom: { name: 'Custom HTTP', kind: 'custom', endpoint: '' },
@@ -2244,6 +2245,7 @@ const TR_PRESETS = {
 
 const TR_KIND_LABELS = {
   mymemory: 'MyMemory',
+  'google-free': 'Google Free',
   deepl: 'DeepL',
   'ai-profile': 'AI Profile',
   custom: 'Custom HTTP',
@@ -2425,6 +2427,7 @@ function renderTrProfileCards(expandAndFocusId = null) {
     const kindSel = document.createElement('select');
     for (const [k, label] of [
       ['mymemory', 'MyMemory (Free)'],
+      ['google-free', 'Google Translate (Free · Unofficial)'],
       ['deepl', 'DeepL API (Free / Pro)'],
       ['ai-profile', 'AI Profile (Reuse)'],
       ['custom', 'Custom HTTP'],

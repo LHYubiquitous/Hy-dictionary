@@ -180,7 +180,12 @@ fn extract_phonetics(raw: &str) -> Vec<PhoneticItem> {
         for tag in ["phon", "ipa", "pron"] {
             collect_tag_texts(raw, tag, 2, &mut raw_phons);
         }
-        collect_class_texts(raw, &["phon", "ipa", "pron", "YB"], 2, &mut raw_phons);
+        collect_class_texts(
+            raw,
+            &["phon", "ipa", "pron", "YB", "trans", "transcription", "transcript"],
+            2,
+            &mut raw_phons,
+        );
         dedup_preserve(&mut raw_phons);
         for ipa in raw_phons.into_iter().take(2) {
             out.push(PhoneticItem {
@@ -426,8 +431,11 @@ fn is_grammar_note_only(text: &str) -> bool {
 
 fn is_mostly_cjk(text: &str) -> bool {
     let cjk = text.chars().filter(|&c| is_cjk(c)).count();
-    let latin = text.chars().filter(|c| c.is_ascii_alphabetic()).count();
-    cjk > 0 && cjk >= latin
+    let non_cjk_alpha = text
+        .chars()
+        .filter(|&c| c.is_alphabetic() && !is_cjk(c))
+        .count();
+    cjk > 0 && cjk >= non_cjk_alpha
 }
 
 /// Generic HTML block/line extractor for dictionaries without semantic CSS
@@ -537,8 +545,8 @@ fn extract_pos_from_headword_line(text: &str) -> Option<String> {
 }
 
 fn detect_pos_header(text: &str) -> Option<String> {
-    let lower = text.trim().to_ascii_lowercase();
-    if lower.len() > 28 {
+    let lower = text.trim().to_lowercase();
+    if lower.chars().count() > 28 {
         return None;
     }
     for (pat, label) in [
@@ -556,6 +564,37 @@ fn detect_pos_header(text: &str) -> Option<String> {
         ("adj.", "adjective"),
         ("adv.", "adverb"),
         ("prep.", "preposition"),
+        // Russian dictionary POS headers & abbreviations
+        ("существительное", "сущ."),
+        ("сущ.", "сущ."),
+        ("м.", "сущ. (м.)"),
+        ("ж.", "сущ. (ж.)"),
+        ("ср.", "сущ. (ср.)"),
+        ("мн.", "мн."),
+        ("глагол", "гл."),
+        ("гл.", "гл."),
+        ("сов.", "гл. (сов.)"),
+        ("несов.", "гл. (несов.)"),
+        ("прилагательное", "прил."),
+        ("прил.", "прил."),
+        ("наречие", "нареч."),
+        ("нареч.", "нареч."),
+        ("предлог", "предл."),
+        ("предл.", "предл."),
+        ("союз", "союз"),
+        ("местоимение", "мест."),
+        ("мест.", "мест."),
+        ("междометие", "межд."),
+        ("межд.", "межд."),
+        ("частица", "част."),
+        ("част.", "част."),
+        ("числительное", "числ."),
+        ("числ.", "числ."),
+        // Chinese POS tags
+        ("名词", "名词"),
+        ("动词", "动词"),
+        ("形容词", "形容词"),
+        ("副词", "副词"),
     ] {
         if lower == pat || lower.starts_with(&format!("{pat} ")) {
             return Some(label.to_owned());
@@ -571,18 +610,47 @@ fn looks_like_example(text: &str) -> bool {
         || t.starts_with("Example:")
         || (t.ends_with('.') || t.ends_with('?') || t.ends_with('!'))
             && t.split_whitespace().count() >= 5
-            && t.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+            && t.chars().next().is_some_and(|c| c.is_uppercase())
 }
 
-/// Splits a bilingual line into `(english, Some(chinese))` when it contains
-/// both Latin and CJK text, without inventing content.
+/// Splits a bilingual line into `(primary, Some(secondary))` when it contains
+/// both non-CJK (Latin/Cyrillic) and CJK text, supporting both foreign->ZH and ZH->foreign.
 fn split_en_zh(text: &str) -> (String, Option<String>) {
-    let first_cjk = text.char_indices().find(|&(_, c)| is_cjk(c)).map(|(i, _)| i);
+    let trimmed = text.trim();
+    let first_cjk = trimmed
+        .char_indices()
+        .find(|&(_, c)| is_cjk(c))
+        .map(|(i, _)| i);
     let Some(idx) = first_cjk else {
-        return (text.trim().to_owned(), None);
+        return (trimmed.to_owned(), None);
     };
-    let en = text[..idx].trim().trim_end_matches(&[';', ':', '-', '—', '·'][..]).trim();
-    let zh = text[idx..].trim();
+    if idx == 0 {
+        // CJK starts the line (e.g. ZH -> RU entry: "你好 — привет; здравствуйте").
+        let first_foreign = trimmed
+            .char_indices()
+            .find(|&(_, c)| c.is_alphabetic() && !is_cjk(c))
+            .map(|(i, _)| i);
+        if let Some(f_idx) = first_foreign {
+            let foreign_part = trimmed[f_idx..].trim();
+            let foreign_alpha = foreign_part
+                .chars()
+                .filter(|&c| c.is_alphabetic() && !is_cjk(c))
+                .count();
+            let zh_part = trimmed[..f_idx]
+                .trim()
+                .trim_end_matches(&[';', ':', '-', '—', '·', '：', '；'][..])
+                .trim();
+            if foreign_alpha >= 2 && !zh_part.is_empty() {
+                return (zh_part.to_owned(), Some(foreign_part.to_owned()));
+            }
+        }
+        return (trimmed.to_owned(), None);
+    }
+    let en = trimmed[..idx]
+        .trim()
+        .trim_end_matches(&[';', ':', '-', '—', '·'][..])
+        .trim();
+    let zh = trimmed[idx..].trim();
     if en.is_empty() {
         (zh.to_owned(), None)
     } else if zh.is_empty() {
@@ -861,5 +929,29 @@ mod tests {
     fn falls_back_to_raw_only_when_no_senses() {
         let xref = "<h-g><phon>went</phon><xr-gs>past tense of go</xr-gs></h-g>";
         assert_eq!(extract(xref).status, StructuredStatus::RawOnly);
+    }
+
+    #[test]
+    fn extracts_russian_chinese_pos_examples_and_bilingual_lines() {
+        let html = r#"<div><span class="trans">[ˈknʲiɡə]</span></div><div>сущ.</div><div>печатное издание — 书；书籍</div><div>Я читаю интересную книгу каждый вечер.</div>"#;
+        let s = extract(html);
+        assert_eq!(s.status, StructuredStatus::Structured);
+        assert_eq!(s.phonetics[0].ipa, "[ˈknʲiɡə]");
+        assert_eq!(s.groups.len(), 1);
+        assert_eq!(s.groups[0].pos.as_deref(), Some("сущ."));
+        assert_eq!(s.groups[0].senses[0].definition_en, "печатное издание");
+        assert_eq!(
+            s.groups[0].senses[0].definition_zh.as_deref(),
+            Some("书；书籍")
+        );
+        assert_eq!(
+            s.groups[0].senses[0].examples[0].en,
+            "Я читаю интересную книгу каждый вечер."
+        );
+        assert!(!is_mostly_cjk("книга 书"));
+        assert_eq!(
+            split_en_zh("你好 — привет; здравствуйте"),
+            ("你好".to_owned(), Some("привет; здравствуйте".to_owned()))
+        );
     }
 }
