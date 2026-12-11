@@ -73,7 +73,12 @@ jobs:
           ### Installation
 
           - **Windows (x64)**: Run `Hy-dictionary_0.1.1_x64-setup.exe` (per-user installer, no admin required) or `Hy-dictionary_0.1.1_x64_en-US.msi`.
-          - **macOS (Apple Silicon / M1–M4)**: Open `Hy-dictionary_0.1.1_aarch64.dmg` and drag `Hy-dictionary.app` to `Applications`. (Unnotarized preview: if Gatekeeper warns, run `xattr -cr /Applications/Hy-dictionary.app` or allow in System Settings → Privacy & Security.)
+          - **macOS (Apple Silicon / M1–M4)**:
+            - **Recommended (one-line installer, avoids browser Gatekeeper quarantine & verifies SHA-256)**:
+              ```bash
+              curl -fsSL https://raw.githubusercontent.com/LHYubiquitous/Hy-dictionary/main/scripts/install-macos.sh | sh
+              ```
+            - **Manual `.dmg` install**: Open `Hy-dictionary_0.1.1_aarch64.dmg` and drag `Hy-dictionary.app` to `Applications`. Because this preview is ad-hoc signed (not Apple-notarized), macOS Sequoia Gatekeeper will report `"Hy-dictionary" is damaged` for browser-downloaded DMGs; run `xattr -cr /Applications/Hy-dictionary.app` in Terminal once, then reopen.
           - **Linux (x64)**: Install `.deb` (`sudo apt install ./Hy-dictionary_0.1.1_amd64.deb`), `.rpm`, or make `.AppImage` executable (`chmod +x *.AppImage`).
           - **Browser Extension (Chrome / Edge / Brave)**: Download and unzip `hy-dictionary-chromium-v0.1.1.zip`, open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, and click **Load unpacked** pointing to the extracted folder.
 

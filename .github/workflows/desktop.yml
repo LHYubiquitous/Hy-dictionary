@@ -46,6 +46,12 @@ jobs:
       - name: Verify frontend syntax and DOM ID bindings
         run: node app/scripts/check_ui.mjs
 
+      - name: Verify macOS signing and installer scripts syntax
+        if: runner.os == 'macOS'
+        run: |
+          bash -n app/scripts/verify_macos_bundle.sh
+          sh -n scripts/install-macos.sh
+
   build:
     name: Build bundle (${{ matrix.platform }})
     needs: test
@@ -102,12 +108,65 @@ jobs:
         working-directory: app
         run: npm ci
 
+      - name: Configure macOS code signing mode
+        if: runner.os == 'macOS'
+        env:
+          SECRET_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          SECRET_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          SECRET_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          SECRET_APPLE_ID: ${{ secrets.APPLE_ID }}
+          SECRET_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          SECRET_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          SECRET_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          SECRET_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          SECRET_APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
+        run: |
+          if [ -n "$SECRET_APPLE_SIGNING_IDENTITY" ] && [ -n "$SECRET_APPLE_CERTIFICATE" ]; then
+            echo "macOS signing mode: Developer ID"
+            printf 'APPLE_SIGNING_IDENTITY=%s\n' "$SECRET_APPLE_SIGNING_IDENTITY" >> "$GITHUB_ENV"
+            printf 'APPLE_CERTIFICATE=%s\n' "$(printf '%s' "$SECRET_APPLE_CERTIFICATE" | tr -d '\r\n')" >> "$GITHUB_ENV"
+            if [ -n "$SECRET_APPLE_CERTIFICATE_PASSWORD" ]; then
+              printf 'APPLE_CERTIFICATE_PASSWORD=%s\n' "$SECRET_APPLE_CERTIFICATE_PASSWORD" >> "$GITHUB_ENV"
+            fi
+            if [ -n "$SECRET_APPLE_ID" ] && [ -n "$SECRET_APPLE_PASSWORD" ] && [ -n "$SECRET_APPLE_TEAM_ID" ]; then
+              printf 'APPLE_ID=%s\n' "$SECRET_APPLE_ID" >> "$GITHUB_ENV"
+              printf 'APPLE_PASSWORD=%s\n' "$SECRET_APPLE_PASSWORD" >> "$GITHUB_ENV"
+              printf 'APPLE_TEAM_ID=%s\n' "$SECRET_APPLE_TEAM_ID" >> "$GITHUB_ENV"
+              echo "HY_MACOS_REQUIRE_NOTARIZED=1" >> "$GITHUB_ENV"
+            elif [ -n "$SECRET_APPLE_API_KEY" ] && [ -n "$SECRET_APPLE_API_ISSUER" ] && [ -n "$SECRET_APPLE_API_KEY_PATH" ]; then
+              printf 'APPLE_API_KEY=%s\n' "$SECRET_APPLE_API_KEY" >> "$GITHUB_ENV"
+              printf 'APPLE_API_ISSUER=%s\n' "$SECRET_APPLE_API_ISSUER" >> "$GITHUB_ENV"
+              printf 'APPLE_API_KEY_PATH=%s\n' "$SECRET_APPLE_API_KEY_PATH" >> "$GITHUB_ENV"
+              echo "HY_MACOS_REQUIRE_NOTARIZED=1" >> "$GITHUB_ENV"
+            else
+              echo "HY_MACOS_REQUIRE_NOTARIZED=0" >> "$GITHUB_ENV"
+            fi
+          else
+            echo "macOS signing mode: ad-hoc bundle signing (-)"
+            echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
+            echo "HY_MACOS_REQUIRE_NOTARIZED=0" >> "$GITHUB_ENV"
+          fi
+
       - name: Build Tauri release bundle
         working-directory: app
         env:
           RUSTUP_TOOLCHAIN: '1.97.1'
           APPIMAGE_EXTRACT_AND_RUN: '1'
         run: npx tauri build
+
+      - name: Verify macOS DMG and app bundle signature
+        if: runner.os == 'macOS'
+        run: |
+          DMG_PATH="$(find app/src-tauri/target/release/bundle/dmg -maxdepth 1 -name '*.dmg' | head -n 1)"
+          if [ -z "$DMG_PATH" ]; then
+            echo "Error: no macOS DMG found." >&2
+            exit 1
+          fi
+          if [ "${HY_MACOS_REQUIRE_NOTARIZED:-0}" = "1" ]; then
+            bash app/scripts/verify_macos_bundle.sh --dmg "$DMG_PATH" --require-notarized
+          else
+            bash app/scripts/verify_macos_bundle.sh --dmg "$DMG_PATH"
+          fi
 
       - name: Upload bundle artifacts
         uses: actions/upload-artifact@v4

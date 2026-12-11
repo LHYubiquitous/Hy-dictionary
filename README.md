@@ -12,7 +12,13 @@ It was created to meet a focused language-learning need: a clean, fast desktop d
 - **Structured primary UI with complete original fallback**: imports user-owned `.mdx`/`.mdd`/`.css` dictionaries with millisecond persistent indexing, POS-grouped bilingual cards (`Structured`), sandboxed original styling (`Rendered`), and unmodified source (`Raw`).
 - **Offline-first & manual-only AI**: local dictionaries and local translation (Argos / Ollama) run first; online translation starts disabled; streaming **Ask AI** executes only on explicit user action (continuing in the background across tabs), with credentials stored in native OS secret storage.
 
-Download prebuilt installers from **[GitHub Releases (v0.1.0)](https://github.com/LHYubiquitous/Hy-dictionary/releases/tag/v0.1.0)** (Windows `.exe`/`.msi`, macOS `.dmg`, Linux `.deb`/`.rpm`/`.AppImage`), or see [README.zh-CN.md](README.zh-CN.md) for a step-by-step Chinese setup guide.
+Download prebuilt installers from **[GitHub Releases](https://github.com/LHYubiquitous/Hy-dictionary/releases)** (Windows `.exe`/`.msi`, macOS `.dmg`, Linux `.deb`/`.rpm`/`.AppImage`), or see [README.zh-CN.md](README.zh-CN.md) for a step-by-step Chinese setup guide.
+
+- **macOS (Apple Silicon M1–M4, recommended one-line install — verifies SHA-256 and avoids browser Gatekeeper quarantine):**
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/LHYubiquitous/Hy-dictionary/main/scripts/install-macos.sh | sh
+  ```
+  If you download the `.dmg` via a browser instead, drag `Hy-dictionary.app` to `Applications` and run `xattr -cr /Applications/Hy-dictionary.app` once (unnotarized preview builds trigger macOS Sequoia's `"is damaged"` Gatekeeper prompt when quarantined by a browser).
 
 Project docs: [PRD.md](PRD.md) · [STATUS.md](STATUS.md) · [DECISIONS.md](DECISIONS.md) · [ROADMAP.md](ROADMAP.md) · [Browser Extension Plan](docs/PLAN_BROWSER_EXTENSION.md) · [Mobile Plan](docs/PLAN_MOBILE.md).
 

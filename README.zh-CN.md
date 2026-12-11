@@ -38,11 +38,18 @@ English: [README.md](README.md) | **简体中文**
 3. 需系统已具备 WebView2 Runtime（Windows 10/11 默认自带，缺失时安装器会自动引导安装）。
 
 ### macOS（Apple Silicon · M1–M4）
-1. 下载 **`Hy-dictionary_0.1.0_aarch64.dmg`**，双击挂载后将 `Hy-dictionary.app` 拖入 `Applications`。
-2. 当前版本为自签名（未经过 Apple 公证）。首次打开如被 Gatekeeper 拦截，在「系统设置 → 隐私与安全性」点击 **「仍要打开」**，或在终端执行一次：
-   ```bash
-   xattr -cr /Applications/Hy-dictionary.app
-   ```
+
+- **方式 1（推荐，一行命令自动安装，自动校验 SHA-256 且不触发浏览器「已损坏」拦截）**：
+  打开「终端」（`⌘ + 空格` 搜 `终端`）粘贴回车：
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/LHYubiquitous/Hy-dictionary/main/scripts/install-macos.sh | sh
+  ```
+- **方式 2（手动下载 `.dmg` 安装）**：
+  1. 下载 **`Hy-dictionary_*_aarch64.dmg`**，双击挂载后将 `Hy-dictionary.app` 拖入 `Applications`（应用程序）。
+  2. 当前版本为 ad-hoc 自签名（未经过 Apple 公证）。在 Apple Silicon + macOS Sequoia（15.x）上，通过浏览器下载的应用会因 `com.apple.quarantine` 隔离属性弹出「已损坏，无法打开」；在终端执行一次清除隔离属性命令后重新打开即可：
+     ```bash
+     xattr -cr /Applications/Hy-dictionary.app
+     ```
 
 ### Linux（x64）
 按发行版任选一种格式：
@@ -171,12 +178,18 @@ English: [README.md](README.md) | **简体中文**
 ## 五、常见问题排查（FAQ）
 
 <details>
-<summary><strong>1. macOS 打开提示「无法验证开发者」或「已损坏」？</strong></summary>
+<summary><strong>1. macOS 打开提示「已损坏，无法打开，你应该将它移到废纸篓」？</strong></summary>
 
-预览版尚未经过 Apple 公证，执行一次清除隔离属性命令即可：
-```bash
-xattr -cr /Applications/Hy-dictionary.app
-```
+安装包并未损坏。当前预览版采用 ad-hoc 自签名（尚未接入 Apple 公证），通过 Chrome/Safari 下载后会带上系统隔离标记 `com.apple.quarantine`，macOS Sequoia 会直接将其拦截并显示「已损坏」。
+
+- 推荐使用一行脚本安装（自动校验 SHA-256 且无隔离标记）：
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/LHYubiquitous/Hy-dictionary/main/scripts/install-macos.sh | sh
+  ```
+- 或手动将 `Hy-dictionary.app` 拖入「应用程序」后，在终端执行一次：
+  ```bash
+  xattr -cr /Applications/Hy-dictionary.app
+  ```
 </details>
 
 <details>
