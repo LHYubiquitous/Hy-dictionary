@@ -2315,6 +2315,7 @@ let activePackDomain = 'All';
 const packProgressMap = new Map();
 const packBusySet = new Set();
 const packCancellingSet = new Set();
+const packErrorMap = new Map();
 
 function formatPackSize(bytes) {
   if (!bytes || bytes <= 0) return '—';
@@ -2422,6 +2423,7 @@ function renderDictPacks(list) {
       unBtn.textContent = isBusy ? 'Removing…' : 'Uninstall';
       unBtn.disabled = isBusy;
       unBtn.addEventListener('click', async () => {
+        packErrorMap.delete(p.id);
         packBusySet.add(p.id);
         renderDictPacks();
         try {
@@ -2430,7 +2432,9 @@ function renderDictPacks(list) {
           renderDictPacks(res.packs);
           if (packsStatusHint) packsStatusHint.textContent = `Uninstalled ${p.name}.`;
         } catch (e) {
-          if (packsStatusHint) packsStatusHint.textContent = `Uninstall failed: ${e}`;
+          const errMsg = `Uninstall failed: ${e}`;
+          packErrorMap.set(p.id, errMsg);
+          if (packsStatusHint) packsStatusHint.textContent = errMsg;
         } finally {
           packBusySet.delete(p.id);
           renderDictPacks();
@@ -2467,6 +2471,7 @@ function renderDictPacks(list) {
       } else {
         btn.textContent = p.bundled_available ? 'Install' : 'Download & Install';
         btn.addEventListener('click', async () => {
+          packErrorMap.delete(p.id);
           packBusySet.add(p.id);
           packCancellingSet.delete(p.id);
           packProgressMap.set(p.id, { phase: 'downloading', percent: 5, message: 'Starting…' });
@@ -2482,8 +2487,10 @@ function renderDictPacks(list) {
             const msg = String(e || '');
             if (msg.toLowerCase().includes('cancelled')) {
               if (packsStatusHint) packsStatusHint.textContent = `Cancelled ${p.name}.`;
-            } else if (packsStatusHint) {
-              packsStatusHint.textContent = `Install failed: ${msg}`;
+            } else {
+              const errMsg = `Install failed: ${msg}`;
+              packErrorMap.set(p.id, errMsg);
+              if (packsStatusHint) packsStatusHint.textContent = errMsg;
             }
           } finally {
             packBusySet.delete(p.id);
@@ -2515,6 +2522,14 @@ function renderDictPacks(list) {
       card.append(pWrap);
     }
 
+    const packErr = !isBusy ? packErrorMap.get(p.id) : null;
+    if (packErr) {
+      const errEl = document.createElement('div');
+      errEl.className = 'pack-card-error';
+      errEl.textContent = packErr;
+      card.append(errEl);
+    }
+
     packsListEl.append(card);
   }
 }
@@ -2531,6 +2546,7 @@ if (packsRefreshBtn) {
   packsRefreshBtn.addEventListener('click', async () => {
     packsRefreshBtn.disabled = true;
     packsRefreshBtn.textContent = 'Refreshing…';
+    packErrorMap.clear();
     try {
       const updated = await invoke('refresh_dict_packs_manifest');
       renderDictPacks(updated);

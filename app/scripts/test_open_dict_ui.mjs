@@ -356,6 +356,10 @@ assert.ok(
   byId.get("packs-status-hint").textContent.includes("SHA-256 verification failed"),
   "should surface SHA-256 error"
 );
+assert.ok(
+  byId.get("packs-list").allText().includes("SHA-256 verification failed"),
+  "should render SHA-256 error inline on the pack card"
+);
 const csInstallRetryBtn = byId.get("packs-list").findAll((el) => el.tagName === "BUTTON")[0];
 assert.equal(csInstallRetryBtn.disabled, false, "button must not remain stuck disabled after failure");
 
@@ -364,6 +368,10 @@ await csInstallRetryBtn.click();
 assert.equal(byId.get("sources-count").textContent, "2", "sources badge increments to 2");
 const csCardText = byId.get("packs-list").allText();
 assert.ok(csCardText.includes("Installed") && csCardText.includes("Uninstall"));
+assert.ok(
+  !csCardText.includes("SHA-256 verification failed"),
+  "inline card error must clear once install succeeds"
+);
 
 // 5. Test Uninstall flips card back to Install and removes from sources
 const csUninstallBtn = byId.get("packs-list").findAll((el) => el.tagName === "BUTTON" && el.textContent === "Uninstall")[0];

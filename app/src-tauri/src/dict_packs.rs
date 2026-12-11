@@ -682,6 +682,53 @@ pub fn ensure_starter_dictionary(
 ) -> Option<u32> {
     let manifest = embedded_manifest();
     let mut changed_id: Option<u32> = None;
+    let packs_root = app_data_dir.join("dictionaries").join("packs");
+
+    // 0a. Clean up any leftover `.staging-*` directories from interrupted runs.
+    if let Ok(entries) = std::fs::read_dir(&packs_root) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(".staging-"))
+            {
+                let _ = std::fs::remove_dir_all(&p);
+            }
+        }
+    }
+
+    // 0b. Self-heal catalog entries whose `pack_id` was stripped by an older build while
+    // keeping `dictionaries/packs/<pack_id>/<filename>` paths.
+    let legacy_candidates: Vec<(u32, PathBuf)> = catalog
+        .sources()
+        .iter()
+        .filter(|s| s.pack_id.is_none())
+        .map(|s| (s.id, s.mdx.clone()))
+        .collect();
+    for (src_id, mdx_path) in legacy_candidates {
+        let Ok(rel) = mdx_path.strip_prefix(&packs_root) else {
+            continue;
+        };
+        let Some(std::path::Component::Normal(dir_os)) = rel.components().next() else {
+            continue;
+        };
+        let Some(dir_name) = dir_os.to_str() else {
+            continue;
+        };
+        let Some(spec) = manifest.packs.iter().find(|p| p.id == dir_name) else {
+            continue;
+        };
+        if catalog.repair_pack_metadata(
+            src_id,
+            spec.id.clone(),
+            Some(spec.license.clone()),
+            Some(spec.attribution_url.clone()),
+            spec.id == STARTER_PACK_ID,
+        ) {
+            changed_id = Some(src_id);
+        }
+    }
 
     // 1. Upgrade any already-installed bundled pack whose on-disk SHA-256 differs from the new bundle.
     let installed_bundled: Vec<(u32, String, PathBuf)> = catalog
@@ -1064,6 +1111,106 @@ mod tests {
             );
         }
 
+        drop(dict);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ensure_starter_dictionary_repairs_legacy_pack_ids_and_restores_missing_files() {
+        let root = std::env::temp_dir().join(format!("hy-repair-packs-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let packs_root = root.join("dictionaries").join("packs");
+        let stale_staging = packs_root.join(".staging-old-123");
+        std::fs::create_dir_all(&stale_staging).unwrap();
+        std::fs::write(stale_staging.join("partial.gz"), b"partial").unwrap();
+
+        let starter_path = packs_root
+            .join(STARTER_PACK_ID)
+            .join("starter-en-zh.hydict.tsv.gz");
+        let cs_path = packs_root.join("cs-terms").join("cs-terms.hydict.tsv.gz");
+
+        let mut catalog = Catalog::default();
+        let starter_id = catalog
+            .add(hy_core::catalog::Source {
+                id: 0,
+                name: "Hy-Core Open English-Chinese · MIT".into(),
+                alias: None,
+                mdx: starter_path.clone(),
+                mdd: None,
+                entry_count: 1,
+                resource_count: None,
+                controls: hy_core::catalog::SourceControls {
+                    retrieve_enabled: true,
+                    display_enabled: true,
+                    priority: 42,
+                    top_n: None,
+                },
+                format: hy_core::catalog::SourceFormat::HyDict,
+                pack_id: None,
+                license: None,
+                attribution_url: None,
+                is_builtin: false,
+            })
+            .unwrap();
+        let cs_id = catalog
+            .add(hy_core::catalog::Source {
+                id: 0,
+                name: "Computer Science Core Glossary · MIT".into(),
+                alias: None,
+                mdx: cs_path.clone(),
+                mdd: None,
+                entry_count: 1,
+                resource_count: None,
+                controls: hy_core::catalog::SourceControls {
+                    retrieve_enabled: true,
+                    display_enabled: true,
+                    priority: 43,
+                    top_n: None,
+                },
+                format: hy_core::catalog::SourceFormat::HyDict,
+                pack_id: None,
+                license: None,
+                attribution_url: None,
+                is_builtin: false,
+            })
+            .unwrap();
+        catalog.update_controls(
+            starter_id,
+            hy_core::catalog::SourceControls {
+                retrieve_enabled: true,
+                display_enabled: true,
+                priority: 42,
+                top_n: None,
+            },
+        );
+        catalog.update_controls(
+            cs_id,
+            hy_core::catalog::SourceControls {
+                retrieve_enabled: true,
+                display_enabled: true,
+                priority: 43,
+                top_n: None,
+            },
+        );
+
+        let changed = ensure_starter_dictionary(&root, None, &mut catalog);
+        assert!(changed.is_some());
+        assert!(!stale_staging.exists(), "stale staging dir should be removed");
+        assert!(starter_path.is_file(), "missing starter pack should be restored");
+        assert!(cs_path.is_file(), "missing cs-terms pack should be restored");
+
+        let repaired_starter = catalog.find_by_pack_id(STARTER_PACK_ID).unwrap();
+        assert_eq!(repaired_starter.id, starter_id);
+        assert!(repaired_starter.is_builtin);
+        assert_eq!(repaired_starter.controls.priority, 42);
+
+        let repaired_cs = catalog.find_by_pack_id("cs-terms").unwrap();
+        assert_eq!(repaired_cs.id, cs_id);
+        assert!(!repaired_cs.is_builtin);
+        assert_eq!(repaired_cs.controls.priority, 43);
+
+        let dict = Dictionary::open(&cs_path).expect("restored cs-terms opens cleanly");
+        assert!(!dict.lookup("algorithm").unwrap().is_empty());
         drop(dict);
         let _ = std::fs::remove_dir_all(&root);
     }

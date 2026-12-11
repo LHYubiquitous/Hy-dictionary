@@ -500,6 +500,32 @@ async fn install_dict_pack(
     let mut inner = lock(&state)?;
     let id = match inner.catalog.add(source.clone()) {
         Ok(id) => id,
+        Err(hy_core::catalog::ImportError::AlreadyImported) => {
+            let existing_id = inner.catalog.find_id_by_path(&source.mdx).or_else(|| {
+                source
+                    .pack_id
+                    .as_deref()
+                    .and_then(|pid| inner.catalog.find_by_pack_id(pid).map(|s| s.id))
+            });
+            if let Some(eid) = existing_id {
+                if let Some(pid) = source.pack_id.clone() {
+                    inner.catalog.repair_pack_metadata(
+                        eid,
+                        pid,
+                        source.license.clone(),
+                        source.attribution_url.clone(),
+                        source.is_builtin,
+                    );
+                }
+                inner.catalog.update_entry_count(eid, source.entry_count);
+                eid
+            } else {
+                if let Some(ref pid) = source.pack_id {
+                    dict_packs::uninstall_pack_files(&inner.app_data_dir, pid);
+                }
+                return Err(describe(&hy_core::catalog::ImportError::AlreadyImported));
+            }
+        }
         Err(e) => {
             if let Some(ref pid) = source.pack_id {
                 dict_packs::uninstall_pack_files(&inner.app_data_dir, pid);
