@@ -267,7 +267,8 @@ jobs:
           BIN_NAME=$(defaults read "$(pwd)/dist-ios-ipa/Payload/$APP_NAME/Info.plist" CFBundleExecutable)
           file "dist-ios-ipa/Payload/$APP_NAME/$BIN_NAME"
           lipo -info "dist-ios-ipa/Payload/$APP_NAME/$BIN_NAME"
-          (cd dist-ios-ipa && zip -qry Hy-dictionary-0.1.0-ios-arm64-unsigned.ipa Payload)
+          APP_VER=$(node -p "require('./app/src-tauri/tauri.conf.json').version")
+          (cd dist-ios-ipa && zip -qry "Hy-dictionary-${APP_VER}-ios-arm64-unsigned.ipa" Payload)
           rm -rf dist-ios-ipa/Payload
           ls -lh dist-ios-ipa
 

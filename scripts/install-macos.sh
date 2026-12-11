@@ -9,7 +9,7 @@ set -eu
 #   curl -fsSL https://raw.githubusercontent.com/LHYubiquitous/Hy-dictionary/main/scripts/install-macos.sh | sh
 #
 # Optional environment variables:
-#   HY_VERSION=v0.1.1         Pin a specific release tag (default: latest release)
+#   HY_VERSION=v0.2.0         Pin a specific release tag (default: latest release)
 #   HY_INSTALL_DIR=<dir>      Override install directory (default: /Applications, fallback: ~/Applications)
 #   HY_REPO=owner/repo        Override GitHub repository (default: LHYubiquitous/Hy-dictionary)
 #   HY_DMG_PATH=<file.dmg>    Install from a local DMG file (for offline install / testing)

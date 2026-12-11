@@ -332,6 +332,18 @@ Updated: 2026-12-01 (Australia/Sydney). Phase 0 in progress. No Desktop MVP exis
     - Updated `install_dict_pack` so `ImportError::AlreadyImported` reconciles/repairs the existing catalog entry and refreshes in-memory indexes instead of deleting `dictionaries/packs/<id>/`.
     - Added `packErrorMap` and `.pack-card-error` in `app.js`/`style.css` so non-cancelled install/uninstall errors render inline on the clicked pack card and clear on retry/success/refresh.
   - **Verification (macOS Apple Silicon only; Windows/Linux/iOS/Android `NOT_RUN`):** `hy-core` **47/47 passed** (37 unit + 2 `dsl_smoke` + 5 `open_dict_regression` + 3 `p1_regression`); `app_lib` **62/62 passed** (including `ensure_starter_dictionary_repairs_legacy_pack_ids_and_restores_missing_files`); `check_ui.mjs` (188 DOM IDs) + `test_open_dict_ui.mjs` (8/8 scenarios incl. inline error check) + `test_photo_doc_drop.mjs` (9/9) + `test_mobile_overlays.mjs` + `node --check app/ui/popup.js` passed; signed macOS `Hy-dictionary.app` rebuilt and verified via `verify_macos_bundle.sh --app`.
+- **v0.2.0 Release preparation & README update (macOS Apple Silicon local verification passed; Windows/Linux/Mobile CI pending push, 2026-12-11):**
+  - Bumped versions to `0.2.0` across `app/src-tauri/tauri.conf.json`, `app/src-tauri/Cargo.toml`, `app/src-tauri/Cargo.lock`, `core/Cargo.toml`, `core/Cargo.lock`, `app/ui/index.html`, `extension/manifest.json`, and `scripts/install-macos.sh`.
+  - Updated `.github/workflows/mobile.yml` to derive the unsigned iOS IPA filename dynamically from `app/src-tauri/tauri.conf.json` (`0.2.0`), and extended `.github/workflows/release.yml` to accept `mobile_run_id` and publish Android APK + iOS unsigned IPA alongside 3-OS Desktop installers and the Chromium MV3 ZIP with `SHA256SUMS.txt` and `v0.2.0` release notes.
+  - Updated `README.md` and `README.zh-CN.md` to cover `v0.2.0` features (Open Dictionary Pack Center & 45k MIT starter, multi-format `hy-core`, EN/ZH/RU/DE support, Photo Translate OCR/VLM, Document/PDF bilingual reader, Copy Popup/Tray/Global Shortcuts, Browser Extension enhancements, iOS/Android mobile apps, and WeChat Mini Program) and installation instructions.
+  - **Verification (macOS local Apple Silicon only; Windows/Linux/iOS/Android runtime `NOT_RUN` pending CI):**
+    - `cargo test --locked --offline --manifest-path core/Cargo.toml`: **47/47 passed** (37 unit + 2 `dsl_smoke` + 5 `open_dict_regression` + 3 `p1_regression`).
+    - `cargo test --locked --offline --manifest-path app/src-tauri/Cargo.toml --lib`: **62/62 passed**.
+    - `node app/scripts/check_ui.mjs` (188 DOM IDs), `node app/scripts/test_mobile_overlays.mjs`, `node app/scripts/test_open_dict_ui.mjs` (8/8), `node app/scripts/test_photo_doc_drop.mjs` (9/9), and `node --check app/ui/popup.js` passed.
+    - `node --test extension/scripts/test.mjs` (**21/21 passed**), `node extension/scripts/build.mjs` + `unzip -t extension/dist/hy-dictionary-chromium-v0.2.0.zip` (17 files, 84,257 bytes) passed.
+    - `node miniprogram/scripts/verify_package.mjs` and `node --test miniprogram/tests/*.test.mjs` (**28/28 passed**) passed.
+    - `ruby -ryaml` parsed `release.yml` & `mobile.yml` cleanly; `sh -n scripts/install-macos.sh` passed.
+    - `APPLE_SIGNING_IDENTITY="-" npx tauri build --bundles app,dmg -- --locked --offline` produced `Hy-dictionary.app` (25.61 MiB) and `Hy-dictionary_0.2.0_aarch64.dmg` (11.76 MiB); `bash app/scripts/verify_macos_bundle.sh --dmg` passed (`hdiutil verify` CRC32 VALID, `codesign --verify --deep --strict` valid on disk, `Identifier=dev.hy.dictionary`).
 
 ## Next exact tasks
 
