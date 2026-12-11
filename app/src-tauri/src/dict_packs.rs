@@ -516,7 +516,7 @@ where
         let dl_res = crate::http::download_to_file_with_progress(
             url,
             &staged_file,
-            300,
+            900,
             MAX_PACK_DOWNLOAD_BYTES,
             no_proxy,
             cancel.clone(),
@@ -1004,6 +1004,67 @@ mod tests {
         server_stop.store(true, Ordering::Relaxed);
         trigger_thread.join().unwrap();
         server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn german_packs_in_embedded_manifest_and_bundled_de_zh_core_lookup() {
+        let root = std::env::temp_dir().join(format!("hy-de-packs-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let manifest = embedded_manifest();
+        let de_core = manifest
+            .packs
+            .iter()
+            .find(|p| p.id == "de-zh-core")
+            .expect("embedded manifest must include de-zh-core");
+        assert_eq!(de_core.license, "MIT");
+        assert_eq!(
+            de_core.bundled_resource.as_deref(),
+            Some("packs/de-zh-core.hydict.tsv.gz")
+        );
+        assert!(is_valid_sha256_hex(&de_core.sha256));
+
+        let handedict = manifest
+            .packs
+            .iter()
+            .find(|p| p.id == "handedict-zh-de")
+            .expect("embedded manifest must include handedict-zh-de");
+        assert_eq!(handedict.format, "cedict");
+        assert_eq!(handedict.license, "CC BY-SA 3.0");
+        assert_eq!(
+            handedict.sha256,
+            "7444cbbb7000472a1bd1785dfd05aee74e915ccd34bad8c06f895f8bc35be3e3"
+        );
+
+        let catalog = Catalog::default();
+        let statuses = list_pack_statuses(&root, None, &catalog);
+        let de_core_status = statuses.iter().find(|s| s.id == "de-zh-core").unwrap();
+        assert!(de_core_status.bundled_available);
+        assert!(de_core_status.installable);
+        let handedict_status = statuses.iter().find(|s| s.id == "handedict-zh-de").unwrap();
+        assert!(handedict_status.installable);
+
+        let src = install_pack_to_storage(&root, None, de_core, |_| {})
+            .expect("bundled de-zh-core must install offline");
+        assert_eq!(src.pack_id.as_deref(), Some("de-zh-core"));
+        let dict = Dictionary::open(&src.mdx).unwrap();
+        for query in ["Straße", "Strasse", "Haus", "Algorithmus"] {
+            let hits = dict.lookup(query).unwrap();
+            assert!(!hits.is_empty(), "de-zh-core missing `{query}`");
+            let st = structured::extract(&hits[0].raw);
+            assert_eq!(st.status, StructuredStatus::Structured, "`{query}` not structured");
+            assert!(
+                st.groups
+                    .iter()
+                    .flat_map(|g| g.senses.iter())
+                    .any(|s| s.definition_zh.is_some()),
+                "de-zh-core `{query}` missing Chinese translation"
+            );
+        }
+
+        drop(dict);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

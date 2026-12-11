@@ -151,6 +151,13 @@ impl GlossaryDictionary {
                 index.entry(tkey).or_default().push(i);
             }
         }
+        if metadata
+            .name
+            .as_deref()
+            .is_some_and(|n| n.contains("HanDeDict"))
+        {
+            index_handedict_german_glosses(&entries, &mut index);
+        }
         if index.is_empty() {
             return Err("glossary contains no searchable headwords".to_owned());
         }
@@ -178,8 +185,18 @@ impl DictionarySource for GlossaryDictionary {
 
     fn lookup_exact(&self, headword: &str, match_kind: MatchKind) -> Result<Vec<Hit>, LookupError> {
         let key = normalize_key(headword);
-        let Some(indices) = self.index.get(&key) else {
-            return Ok(Vec::new());
+        let fallback_hits;
+        let indices = match self.index.get(&key) {
+            Some(indices) => indices,
+            None => {
+                fallback_hits = german_sharp_s_fallback(&key)
+                    .into_iter()
+                    .find_map(|alt| self.index.get(&alt));
+                match fallback_hits {
+                    Some(indices) => indices,
+                    None => return Ok(Vec::new()),
+                }
+            }
         };
         // Prefer exact-case matches first, then case variants (preserving file order within each).
         let mut exact_case = Vec::new();
@@ -549,11 +566,30 @@ fn parse_csv_rows(text: &str) -> Result<Vec<Vec<String>>, String> {
 }
 
 fn parse_cedict(text: &str) -> Result<(GlossaryMetadata, Vec<GlossaryEntry>), String> {
-    let metadata = GlossaryMetadata {
-        name: Some("CC-CEDICT Chinese-English · CC BY-SA 4.0".to_owned()),
-        license: Some("CC BY-SA 4.0".to_owned()),
-        attribution_url: Some("https://www.mdbg.net/chinese/dictionary?page=cc-cedict".to_owned()),
-        domain: Some("General".to_owned()),
+    let is_handedict = text
+        .lines()
+        .take(25)
+        .any(|line| line.trim_start().starts_with('#') && line.to_ascii_lowercase().contains("handedict"));
+    let (metadata, source_tag) = if is_handedict {
+        (
+            GlossaryMetadata {
+                name: Some("HanDeDict Chinese ↔ German · CC BY-SA 3.0".to_owned()),
+                license: Some("CC BY-SA 3.0".to_owned()),
+                attribution_url: Some("https://handedict.zydeo.net/".to_owned()),
+                domain: Some("German-Chinese".to_owned()),
+            },
+            "HanDeDict",
+        )
+    } else {
+        (
+            GlossaryMetadata {
+                name: Some("CC-CEDICT Chinese-English · CC BY-SA 4.0".to_owned()),
+                license: Some("CC BY-SA 4.0".to_owned()),
+                attribution_url: Some("https://www.mdbg.net/chinese/dictionary?page=cc-cedict".to_owned()),
+                domain: Some("General".to_owned()),
+            },
+            "CC-CEDICT",
+        )
     };
     let mut entries = Vec::new();
     for line in text.lines() {
@@ -561,7 +597,7 @@ fn parse_cedict(text: &str) -> Result<(GlossaryMetadata, Vec<GlossaryEntry>), St
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        // Standard CC-CEDICT format: `Traditional Simplified [pin1 yin1] /gloss1/gloss2/`
+        // Standard CC-CEDICT / HanDeDict format: `Traditional Simplified [pin1 yin1] /gloss1/gloss2/`
         let Some(lb) = trimmed.find('[') else {
             continue;
         };
@@ -584,9 +620,9 @@ fn parse_cedict(text: &str) -> Result<(GlossaryMetadata, Vec<GlossaryEntry>), St
             continue;
         }
         let domain_or_note = if trad != simp {
-            Some(format!("Traditional: {trad} · CC-CEDICT"))
+            Some(format!("Traditional: {trad} · {source_tag}"))
         } else {
-            Some("CC-CEDICT".to_owned())
+            Some(source_tag.to_owned())
         };
         entries.push(GlossaryEntry {
             headword: simp.to_owned(),
@@ -599,9 +635,136 @@ fn parse_cedict(text: &str) -> Result<(GlossaryMetadata, Vec<GlossaryEntry>), St
         });
     }
     if entries.is_empty() {
-        return Err("CC-CEDICT file contains no valid entries".to_owned());
+        return Err(format!("{source_tag} file contains no valid entries"));
     }
     Ok((metadata, entries))
+}
+
+fn strip_parentheticals(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut paren_depth: usize = 0;
+    let mut bracket_depth: usize = 0;
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        match ch {
+            '(' => paren_depth += 1,
+            ')' if paren_depth > 0 => paren_depth -= 1,
+            '[' => bracket_depth += 1,
+            ']' if bracket_depth > 0 => bracket_depth -= 1,
+            _ if paren_depth == 0 && bracket_depth == 0 => {
+                if ch.is_whitespace() {
+                    if !prev_space {
+                        out.push(' ');
+                        prev_space = true;
+                    }
+                } else {
+                    out.push(ch);
+                    prev_space = false;
+                }
+            }
+            _ => {}
+        }
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+fn index_handedict_german_glosses(
+    entries: &[GlossaryEntry],
+    index: &mut HashMap<String, Vec<usize>>,
+) {
+    type DeGlossScore = (bool, bool, usize, usize, usize, bool, usize, usize);
+    const MAX_DE_GLOSS_HITS: usize = 6;
+    let mut de_candidates: HashMap<String, Vec<(DeGlossScore, usize)>> = HashMap::new();
+
+    for (entry_idx, entry) in entries.iter().enumerate() {
+        let Some(def) = entry.definition.as_deref() else {
+            continue;
+        };
+        let zh_char_count = entry.headword.chars().count();
+        let entry_gloss_count = def.lines().count();
+        for (gloss_idx, gloss_line) in def.lines().enumerate() {
+            let gloss_core = gloss_line
+                .split_once("; Bsp.:")
+                .map(|(head, _)| head)
+                .or_else(|| gloss_line.split_once("Bsp.:").map(|(head, _)| head))
+                .unwrap_or(gloss_line);
+            let has_bsp = gloss_core.len() < gloss_line.len();
+            let is_specialized = gloss_core.contains("(Flussname)")
+                || gloss_core.contains("(Eig")
+                || gloss_core.contains("(Fam")
+                || gloss_core.contains("(Ortsname)")
+                || gloss_core.contains("Radikal Nr.");
+            let cleaned = strip_parentheticals(gloss_core);
+            if cleaned.is_empty() {
+                continue;
+            }
+            let subs: Vec<&str> = cleaned
+                .split([',', ';'])
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.chars().any(char::is_alphanumeric))
+                .collect();
+            let is_multi_sub = subs.len() > 1;
+            for (sub_idx, sub) in subs.into_iter().enumerate() {
+                let key = normalize_key(sub);
+                if key.is_empty() || key.chars().count() > 80 || index.contains_key(&key) {
+                    continue;
+                }
+                let score: DeGlossScore = (
+                    is_specialized,
+                    is_multi_sub,
+                    sub_idx.min(10),
+                    gloss_idx.min(10),
+                    zh_char_count,
+                    !has_bsp,
+                    usize::MAX - entry_gloss_count.min(20),
+                    entry_idx,
+                );
+                de_candidates.entry(key).or_default().push((score, entry_idx));
+            }
+        }
+    }
+
+    for (key, mut candidates) in de_candidates {
+        candidates.sort_unstable_by_key(|item| item.0);
+        let mut top = Vec::with_capacity(MAX_DE_GLOSS_HITS);
+        for (_, entry_idx) in candidates {
+            if !top.contains(&entry_idx) {
+                top.push(entry_idx);
+                if top.len() == MAX_DE_GLOSS_HITS {
+                    break;
+                }
+            }
+        }
+        if !top.is_empty() {
+            index.insert(key, top);
+        }
+    }
+}
+
+fn german_sharp_s_fallback(key: &str) -> Vec<String> {
+    let mut candidates = Vec::new();
+    if key.contains('ß') {
+        candidates.push(key.replace('ß', "ss"));
+    }
+    if key.contains("ss") {
+        let all_ss = key.replace("ss", "ß");
+        if all_ss != key {
+            candidates.push(all_ss);
+        }
+        if let Some(pos) = key.rfind("ss") {
+            let mut last_ss = String::with_capacity(key.len());
+            last_ss.push_str(&key[..pos]);
+            last_ss.push('ß');
+            last_ss.push_str(&key[pos + 2..]);
+            if !candidates.contains(&last_ss) {
+                candidates.push(last_ss);
+            }
+        }
+    }
+    candidates
 }
 
 fn parse_json_glossary(text: &str) -> Result<(GlossaryMetadata, Vec<GlossaryEntry>), String> {
@@ -1258,6 +1421,64 @@ mod tests {
         let bad_gz = d.join("corrupt.hydict.tsv.gz");
         std::fs::write(&bad_gz, b"not a gzip stream").unwrap();
         assert!(GlossaryDictionary::open(&bad_gz).is_err());
+
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn handedict_metadata_bidirectional_ranking_and_sharp_s_fallback() {
+        let d = std::env::temp_dir().join(format!(
+            "hy_dict_handedict_unit_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("handedict_sample.u8");
+        let sample = "\
+# HanDeDict @ https://handedict.zydeo.net/
+# License: CC BY-SA 3.0
+溍 溍 [jin4] /Wasser (S), (Flussname)/
+水電煤 水电煤 [shui3 dian4 mei2] /Wasser, Strom und Kohle (u.E.)/
+水 水 [shui3] /Wasser (S); Bsp.: 喝水 喝水 -- Wasser trinken/Fluss (S)/
+街 街 [jie1] /Straße (S)/Gasse (S)/
+";
+        std::fs::write(&p, sample).unwrap();
+
+        let dict = GlossaryDictionary::open(&p).expect("open handedict sample");
+        assert_eq!(
+            dict.metadata().name.as_deref(),
+            Some("HanDeDict Chinese ↔ German · CC BY-SA 3.0")
+        );
+        assert_eq!(dict.metadata().license.as_deref(), Some("CC BY-SA 3.0"));
+        assert_eq!(dict.metadata().domain.as_deref(), Some("German-Chinese"));
+
+        // Chinese lookup (Simplified & Traditional)
+        let zh_hits = dict.lookup_exact("水", MatchKind::Exact).unwrap();
+        assert_eq!(zh_hits.len(), 1);
+        assert_eq!(zh_hits[0].headword, "水");
+
+        let trad_hits = dict.lookup_exact("水電煤", MatchKind::Exact).unwrap();
+        assert_eq!(trad_hits.len(), 1);
+        assert_eq!(trad_hits[0].headword, "水电煤");
+
+        // German gloss lookup ranks "水" before "水电煤" and specialized river name "溍"
+        let wasser_hits = dict.lookup_exact("Wasser", MatchKind::Exact).unwrap();
+        assert_eq!(wasser_hits.len(), 3);
+        assert_eq!(wasser_hits[0].headword, "水");
+        assert_eq!(wasser_hits[1].headword, "水电煤");
+        assert_eq!(wasser_hits[2].headword, "溍");
+
+        // German ß <-> ss fallback
+        let strasse_hits = dict.lookup_exact("Strasse", MatchKind::Exact).unwrap();
+        assert_eq!(strasse_hits.len(), 1);
+        assert_eq!(strasse_hits[0].headword, "街");
+
+        let strasse_sz_hits = dict.lookup_exact("Straße", MatchKind::Exact).unwrap();
+        assert_eq!(strasse_sz_hits.len(), 1);
+        assert_eq!(strasse_sz_hits[0].headword, "街");
 
         let _ = std::fs::remove_dir_all(&d);
     }
