@@ -289,3 +289,91 @@ fn rejects_malformed_inputs_and_persists_catalog_atomically() {
 
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn handedict_cedict_format_supports_bidirectional_ranked_lookup() {
+    let d = tmpdir("handedict_syn");
+    let u8_path = d.join("handedict_reg.u8");
+    let sample = "\
+# HanDeDict @ https://handedict.zydeo.net/
+# License: CC BY-SA 3.0
+水電煤 水电煤 [shui3 dian4 mei2] /Wasser, Strom und Kohle (u.E.)/
+水 水 [shui3] /Wasser (S)/Fluss (S)/
+街 街 [jie1] /Straße (S)/Gasse (S)/
+房子 房子 [fang2 zi5] /Haus (S)/Gebäude (S)/
+書 书 [shu1] /Buch (S)/Schreiben (S)/
+練習 练习 [lian4 xi2] /Übung (S)/üben (V)/
+限速 限速 [xian4 su4] /Geschwindigkeitsbegrenzung (S)/
+";
+    std::fs::write(&u8_path, sample).unwrap();
+
+    let src = catalog::inspect(&u8_path).unwrap();
+    assert_eq!(src.format, SourceFormat::HyDict);
+    assert_eq!(src.license.as_deref(), Some("CC BY-SA 3.0"));
+    assert_eq!(src.entry_count, 7);
+
+    let dict = Dictionary::open(&u8_path).unwrap();
+    assert_eq!(dict.lookup("水").unwrap()[0].headword, "水");
+    assert_eq!(dict.lookup("書").unwrap()[0].headword, "书");
+
+    let wasser = dict.lookup("Wasser").unwrap();
+    assert_eq!(wasser[0].headword, "水");
+    let st = structured::extract(&wasser[0].raw);
+    assert_eq!(st.status, StructuredStatus::Structured);
+
+    assert_eq!(dict.lookup("Strasse").unwrap()[0].headword, "街");
+    assert_eq!(dict.lookup("Straße").unwrap()[0].headword, "街");
+    assert_eq!(dict.lookup("Haus").unwrap()[0].headword, "房子");
+    assert_eq!(dict.lookup("Buch").unwrap()[0].headword, "书");
+    assert_eq!(dict.lookup("Übung").unwrap()[0].headword, "练习");
+    assert_eq!(
+        dict.lookup("Geschwindigkeitsbegrenzung").unwrap()[0].headword,
+        "限速"
+    );
+
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn real_handedict_smoke_when_env_set() {
+    let Some(path) = std::env::var_os("HY_TEST_REAL_HANDEDICT") else {
+        return;
+    };
+    let started = std::time::Instant::now();
+    let dict = Dictionary::open(std::path::Path::new(&path)).expect("open real handedict.u8");
+    let elapsed_ms = started.elapsed().as_millis();
+    eprintln!(
+        "real_handedict_smoke: loaded {} entries in {} ms",
+        dict.entry_count(),
+        elapsed_ms
+    );
+    assert!(
+        dict.entry_count() >= 150_000,
+        "expected >= 150,000 entries, got {}",
+        dict.entry_count()
+    );
+    for query in [
+        "水",
+        "Wasser",
+        "Straße",
+        "Strasse",
+        "Haus",
+        "Buch",
+        "Übung",
+        "Geschwindigkeitsbegrenzung",
+    ] {
+        let hits = dict.lookup(query).unwrap();
+        assert!(!hits.is_empty(), "expected hits for `{query}` in real HanDeDict");
+        if query == "Wasser" {
+            eprintln!("Wasser top hit: {} ({:?})", hits[0].headword, hits[0].raw);
+            assert_eq!(
+                hits[0].headword, "水",
+                "expected 水 as top hit for Wasser, got {}",
+                hits[0].headword
+            );
+        }
+        if matches!(query, "Straße" | "Übung" | "Buch") {
+            eprintln!("{} top hit: {}", query, hits[0].headword);
+        }
+    }
+}

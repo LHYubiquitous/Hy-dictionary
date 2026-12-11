@@ -178,6 +178,23 @@ let mockPacks = [
     bundled_available: false,
     installable: false,
   },
+  {
+    id: "de-zh-core",
+    name: "German-Chinese Core Vocabulary · MIT",
+    description: "Bundled DE-ZH core pack",
+    domain: "German-Chinese",
+    format: "hydict",
+    entry_count: 197,
+    size_bytes: 8610,
+    license: "MIT",
+    attribution_url: "https://github.com/LHYubiquitous/Hy-dictionary",
+    download_url: "https://example.org/de-zh-core.hydict.tsv.gz",
+    sha256: "a".repeat(64),
+    installed: false,
+    source_id: null,
+    bundled_available: true,
+    installable: true,
+  },
 ];
 
 let failNextInstall = false;
@@ -315,10 +332,15 @@ await api.loadDictPacks();
 const filterChips = byId.get("packs-domain-filters").findAll((el) => el.tagName === "BUTTON");
 assert.deepEqual(
   filterChips.map((b) => b.textContent),
-  ["All", "General", "Computer Science"],
+  ["All", "General", "Computer Science", "German-Chinese"],
   "domain chips should reflect manifest domains"
 );
-assert.equal(byId.get("packs-list").children.length, 3, "All tab shows 3 packs");
+assert.equal(byId.get("packs-list").children.length, 4, "All tab shows 4 packs");
+
+// Filter by German-Chinese
+await filterChips[3].click();
+assert.equal(byId.get("packs-list").children.length, 1, "German-Chinese tab shows only 1 pack");
+assert.ok(byId.get("packs-list").allText().includes("German-Chinese Core Vocabulary"));
 
 // Filter by Computer Science
 await filterChips[2].click();
@@ -334,6 +356,10 @@ assert.ok(
   byId.get("packs-status-hint").textContent.includes("SHA-256 verification failed"),
   "should surface SHA-256 error"
 );
+assert.ok(
+  byId.get("packs-list").allText().includes("SHA-256 verification failed"),
+  "should render SHA-256 error inline on the pack card"
+);
 const csInstallRetryBtn = byId.get("packs-list").findAll((el) => el.tagName === "BUTTON")[0];
 assert.equal(csInstallRetryBtn.disabled, false, "button must not remain stuck disabled after failure");
 
@@ -342,6 +368,10 @@ await csInstallRetryBtn.click();
 assert.equal(byId.get("sources-count").textContent, "2", "sources badge increments to 2");
 const csCardText = byId.get("packs-list").allText();
 assert.ok(csCardText.includes("Installed") && csCardText.includes("Uninstall"));
+assert.ok(
+  !csCardText.includes("SHA-256 verification failed"),
+  "inline card error must clear once install succeeds"
+);
 
 // 5. Test Uninstall flips card back to Install and removes from sources
 const csUninstallBtn = byId.get("packs-list").findAll((el) => el.tagName === "BUTTON" && el.textContent === "Uninstall")[0];

@@ -1,21 +1,25 @@
-name: Publish Release (Windows, Linux, macOS)
+name: Publish Release (Desktop, Browser Extension & Mobile)
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v0.1.1)'
+        description: 'Release tag name (e.g. v0.2.0)'
         required: true
-        default: 'v0.1.1'
+        default: 'v0.2.0'
       title:
         description: 'Release title'
         required: true
-        default: 'Hy-dictionary v0.1.1 (Desktop + Browser Extension)'
+        default: 'Hy-dictionary v0.2.0 (Desktop + Browser Extension + Mobile)'
       source_run_id:
         description: 'Completed Desktop CI run ID whose 3-OS artifacts will be published'
         required: true
       extension_run_id:
         description: 'Optional completed Browser Extension CI run ID whose Chromium & Safari packages will be published'
+        required: false
+        default: ''
+      mobile_run_id:
+        description: 'Optional completed Mobile CI run ID whose Android APK and iOS unsigned IPA will be published'
         required: false
         default: ''
       prerelease:
@@ -34,16 +38,29 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Download 3-OS desktop & extension artifacts from CI runs
+      - name: Download Desktop, Browser Extension & Mobile artifacts from CI runs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p release-raw release-ext release-assets
+          TAG="${{ inputs.tag }}"
+          VERSION="${TAG#v}"
+          mkdir -p release-raw release-ext release-mobile release-assets
           gh run download "${{ inputs.source_run_id }}" --dir release-raw
           find release-raw -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.dmg' \) -exec cp -v {} release-assets/ \;
           if [ -n "${{ inputs.extension_run_id }}" ]; then
             gh run download "${{ inputs.extension_run_id }}" --dir release-ext
             find release-ext -type f \( -name 'hy-dictionary-chromium-*.zip' -o -name 'hy-dictionary-safari-*.zip' -o -name 'hy-dictionary-safari-*.dmg' -o -name 'hy-dictionary-safari-*.ipa' \) -exec cp -v {} release-assets/ \;
+          fi
+          if [ -n "${{ inputs.mobile_run_id }}" ]; then
+            gh run download "${{ inputs.mobile_run_id }}" --dir release-mobile
+            find release-mobile -type f -name '*.ipa' -exec cp -v {} release-assets/ \;
+            RELEASE_APK="$(find release-mobile/hy-dictionary-android-arm64-release-apk -type f -name '*.apk' 2>/dev/null | head -n 1 || true)"
+            DEBUG_APK="$(find release-mobile/hy-dictionary-android-arm64-debug-apk -type f -name '*.apk' 2>/dev/null | head -n 1 || true)"
+            if [ -n "$RELEASE_APK" ]; then
+              cp -v "$RELEASE_APK" "release-assets/Hy-dictionary-${VERSION}-android-arm64-release.apk"
+            elif [ -n "$DEBUG_APK" ]; then
+              cp -v "$DEBUG_APK" "release-assets/Hy-dictionary-${VERSION}-android-arm64-debug.apk"
+            fi
           fi
           ls -lh release-assets
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
@@ -56,36 +73,49 @@ jobs:
           TAG="${{ inputs.tag }}"
           TITLE="${{ inputs.title }}"
           cat > release-notes.md <<'EOF'
-          ## Hy-dictionary v0.1.1 (Desktop + Browser Extension)
+          ## Hy-dictionary v0.2.0 (Desktop + Browser Extension + Mobile)
 
-          ### What's New in v0.1.1
+          ### What's New in v0.2.0
 
-          - **Hybrid Browser Extension (Chrome / Edge / Brave / Safari MV3)**:
-            - **Desktop Loopback Bridge (`127.0.0.1`)**: Opt-in local bridge with 64-hex Bearer token & strict extension-only `Origin` guard. When the desktop app is open, webpage lookups, full-page/paragraph translations, and manual `Ask AI` reuse your local `.mdx`/`.mdd` dictionaries, offline Argos/Ollama engines, and OS-stored API keys.
-            - **Classic Immersive Bilingual Page Translation**: Vertically draggable **`Aa`** floating ball (click = toggle full-page bilingual translation; double-click / right-click = compact mini-settings with shortcut cheat-sheet, `Shrink` to edge, and double-confirm hide), smart DOM walker supporting modern `<div>` SPA sites while skipping code/math/nav, and instant per-tab cache.
-            - **Multi-Select Triggers & Custom Shortcuts**: Freely combine `Icon`, `Shortcut`, and `Instant`; click-to-record shortcuts with OS-native symbols (`⌥D` / `⌥T` / `⌥S` on macOS, `Alt+D` / `Alt+T` / `Alt+S` on Windows/Linux); single-sentence/single-paragraph translation (`⌥S` / `Alt+S`, inline under paragraph or popover).
-            - **Standalone Mode**: Online translation enabled by default (`MyMemory (Free)`) with reorderable providers (`MyMemory`, `DeepL API`, `Custom HTTP`); opt-in multi-model **Standalone AI** with **`Fetch`** (`/models` + Ollama `/api/tags`) and unified default service picker. All Options fields auto-save cleanly.
-            - **Popup & Side Panel**: Compact Popup with `悬浮球显示 / 悬浮球隐藏`, `侧栏` Side Panel workspace (narrow-width stacked layout, bilingual segments, history chips, manual AI), and selection popover defaulting to the 1st dictionary (configurable in Options).
-          - **Desktop App Improvements**:
-            - **Bidirectional Offline Argos (EN ↔ ZH)**: Auto-detects direction and installs both `en_zh` and `zh_en` models (`Add ZH → EN` incremental upgrade for existing users).
-            - **Settings → Browser Extension**: Enable/disable loopback bridge, configure port, Show/Copy/Regenerate pairing token.
+          - **Open Dictionary Pack Center & Multi-Format Core (`hy-core`)**:
+            - **Out-of-the-Box 45k MIT Starter**: Bundled `Hy-Core Open English-Chinese` dictionary auto-registers on first launch so lookups work immediately offline without manual setup.
+            - **1-Click Open Dictionary Pack Center (`Settings → Dictionaries → Open Packs`)**: Install bundled MIT domain packs (Computer Science, Math & Statistics, AI/ML, Medicine, Finance, Law, Russian-Chinese Core, German-Chinese Core) or download community open packs (ECDICT Full 770k, CC-CEDICT 125k, HanDeDict 161k) with SHA-256 verification, per-pack stream cancellation, and automatic metadata self-healing.
+            - **Multi-Format Backend**: Supports `.mdx`/`.mdd`, `.hydict.tsv.gz`, StarDict (`.ifo`/`.idx`/`.dict.dz`), ABBYY Lingvo `.dsl`/`.dsl.dz`, ECDICT `.csv`, and CC-CEDICT/HanDeDict formats.
+          - **Full-Stack Multilingual Support (EN / ZH / RU / DE)**:
+            - Lemmatization, sentence boundary rules, and structured POS/gender extraction across English, Chinese, Russian, and German.
+            - Offline Argos translation routing (`EN ↔ ZH`, `RU ↔ EN`, `DE ↔ EN` with real-time download progress bar and broken-package pruning), plus Google Free / MyMemory / DeepL / Ollama / AI Profile engines.
+          - **Photo Translate & Document / PDF Bilingual Reader**:
+            - **Photo Translate**: Native offline OCR (Apple Vision `en-US`/`zh-Hans`/`ru-RU`/`de-DE` on macOS & iOS; WinRT OCR on Windows) with bounding-box overlays and VLM translation, auto-translating on upload/capture.
+            - **Document & PDF Bilingual Reader**: Layout-preserving Markdown / TXT / HTML bilingual reader and synchronized split-view text-PDF reader with Tauri native drag-and-drop and click/touch word lookup.
+          - **Desktop Productivity**:
+            - **External Copy Popup, System Tray & Dual Global Shortcuts**: Opt-in tray residency, quick lookup popup window on external copy, and configurable global shortcuts.
+          - **Mobile Apps (iOS & Android · Tauri 2 Mobile)**:
+            - Pure-Rust HTTP/SSE networking, iOS Keychain & Android Keystore secret storage, SAF / document-picker import, Share Sheet export, camera capture, system-wide text selection lookup, and touch-first responsive UI.
+          - **Browser Extension Enhancements (Chrome / Edge / Brave / Safari MV3)**:
+            - Full-page bilingual translation adaptation for EdStem, inline custom wrappers, tables, Shadow DOM, and same-origin iframes; `Aa` floating ball auto-shrink toggle; Side Panel photo translation (`/v1/vision` desktop bridge + Standalone VLM fallback); and RU/DE support.
+          - **WeChat Mini Program (`miniprogram/`)**:
+            - Added CloudBase (no-domain) Mini Program source supporting EN/RU/ZH search, history, and photo translation (`miniprogram/README.md`).
+          - **macOS Signing & Reliability**:
+            - Enforced bundle signing in CI (`verify_macos_bundle.sh`), quarantine-free one-line macOS installer (`scripts/install-macos.sh`), and improved HTTP/MyMemory timeout & error reporting.
 
           ### Installation
 
-          - **Windows (x64)**: Run `Hy-dictionary_0.1.1_x64-setup.exe` (per-user installer, no admin required) or `Hy-dictionary_0.1.1_x64_en-US.msi`.
+          - **Windows (x64)**: Run `Hy-dictionary_0.2.0_x64-setup.exe` (per-user installer, no admin required) or `Hy-dictionary_0.2.0_x64_en-US.msi`.
           - **macOS (Apple Silicon / M1–M4)**:
             - **Recommended (one-line installer, avoids browser Gatekeeper quarantine & verifies SHA-256)**:
               ```bash
               curl -fsSL https://raw.githubusercontent.com/LHYubiquitous/Hy-dictionary/main/scripts/install-macos.sh | sh
               ```
-            - **Manual `.dmg` install**: Open `Hy-dictionary_0.1.1_aarch64.dmg` and drag `Hy-dictionary.app` to `Applications`. Because this preview is ad-hoc signed (not Apple-notarized), macOS Sequoia Gatekeeper will report `"Hy-dictionary" is damaged` for browser-downloaded DMGs; run `xattr -cr /Applications/Hy-dictionary.app` in Terminal once, then reopen.
-          - **Linux (x64)**: Install `.deb` (`sudo apt install ./Hy-dictionary_0.1.1_amd64.deb`), `.rpm`, or make `.AppImage` executable (`chmod +x *.AppImage`).
-          - **Browser Extension (Chrome / Edge / Brave)**: Download and unzip `hy-dictionary-chromium-v0.1.1.zip`, open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, and click **Load unpacked** pointing to the extracted folder.
+            - **Manual `.dmg` install**: Open `Hy-dictionary_0.2.0_aarch64.dmg` and drag `Hy-dictionary.app` to `Applications`. Because this preview is ad-hoc signed (not Apple-notarized), macOS Sequoia Gatekeeper will report `"Hy-dictionary" is damaged` for browser-downloaded DMGs; run `xattr -cr /Applications/Hy-dictionary.app` in Terminal once, then reopen.
+          - **Linux (x64)**: Install `.deb` (`sudo apt install ./Hy-dictionary_0.2.0_amd64.deb`), `.rpm`, or make `.AppImage` executable (`chmod +x *.AppImage`).
+          - **Browser Extension (Chrome / Edge / Brave)**: Download and unzip `hy-dictionary-chromium-v0.2.0.zip`, open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, and click **Load unpacked** pointing to the extracted folder.
           - **Browser Extension (Safari on macOS & iOS)**:
             - **macOS**: Download `hy-dictionary-safari-macos-v*.dmg` (or `.zip`), drag **Hy-dictionary for Safari.app** to `Applications`, run `xattr -cr "/Applications/Hy-dictionary for Safari.app"`, launch the app once, enable **Safari → Settings → Advanced → Show features for web developers** + **Develop → Allow Unsigned Extensions** (for ad-hoc signed previews), then enable **Hy-dictionary** in **Safari → Settings → Extensions** and allow website access.
             - **iOS / iPadOS**: Sideload `hy-dictionary-safari-ios-v*-unsigned.ipa` using SideStore or AltServer, then enable **Hy-dictionary** in **Settings → Apps → Safari → Extensions**.
+          - **Android (arm64-v8a)**: Download `Hy-dictionary-0.2.0-android-arm64-debug.apk` (or `-release.apk` when signed) and install on Android.
+          - **iOS (arm64, unsigned)**: Download `Hy-dictionary-0.2.0-ios-arm64-unsigned.ipa` and sideload with **SideStore** or **Sideloadly**.
 
-          No copyrighted dictionaries are bundled. Open **⚙ Settings → Dictionaries → + Import .mdx…** to add your own local `.mdx`/`.mdd` files.
+          No copyrighted dictionaries are bundled. A 45k MIT English-Chinese starter dictionary is built in, and you can import your own `.mdx`/`.mdd`/`.dsl`/StarDict files via **⚙ Settings → Dictionaries → + Import…**.
           EOF
 
           FLAGS=""
@@ -96,9 +126,13 @@ jobs:
             gh release upload "$TAG" release-assets/* --clobber
             gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md
           else
+            TARGET_ARGS=""
+            if ! git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+              TARGET_ARGS="--target $GITHUB_SHA"
+            fi
             gh release create "$TAG" release-assets/* \
               --title "$TITLE" \
               --notes-file release-notes.md \
-              --target "$GITHUB_SHA" \
+              $TARGET_ARGS \
               $FLAGS
           fi

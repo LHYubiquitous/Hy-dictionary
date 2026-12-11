@@ -77,11 +77,63 @@ fn build_tls_config() -> rustls::ClientConfig {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let _ = rustls::crypto::ring::default_provider().install_default();
     let root_store = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    rustls::ClientConfig::builder_with_provider(provider)
+    let mut cfg = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .expect("rustls default protocol versions")
         .with_root_certificates(root_store)
-        .with_no_client_auth()
+        .with_no_client_auth();
+    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    cfg
+}
+
+fn strip_url_queries(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(scheme_idx) = rest.find("http://").or_else(|| rest.find("https://")) {
+        out.push_str(&rest[..scheme_idx]);
+        let after_scheme = &rest[scheme_idx..];
+        let url_end = after_scheme
+            .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '"' | '\'' | ','))
+            .unwrap_or(after_scheme.len());
+        let url_part = &after_scheme[..url_end];
+        if let Some(q_idx) = url_part.find('?') {
+            out.push_str(&url_part[..q_idx]);
+        } else {
+            out.push_str(url_part);
+        }
+        rest = &after_scheme[url_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Returns a concise, URL-query-free root cause string for a `reqwest::Error`.
+pub fn describe_reqwest_error(e: &reqwest::Error) -> String {
+    if e.is_timeout() {
+        return "request timed out".to_owned();
+    }
+    let mut deepest: Option<String> = None;
+    let mut src: Option<&dyn std::error::Error> = std::error::Error::source(e);
+    while let Some(inner) = src {
+        let msg = inner.to_string();
+        if !msg.trim().is_empty() {
+            deepest = Some(msg);
+        }
+        src = inner.source();
+    }
+    let raw = deepest.unwrap_or_else(|| {
+        if e.is_connect() {
+            "connection error".to_owned()
+        } else {
+            e.to_string()
+        }
+    });
+    let cleaned = strip_url_queries(raw.trim());
+    if cleaned.is_empty() {
+        "connection error".to_owned()
+    } else {
+        cleaned
+    }
 }
 
 fn build_client(no_proxy: bool) -> Result<reqwest::Client, String> {
@@ -137,12 +189,12 @@ pub fn get_bytes(
             .timeout(timeout)
             .send()
             .await
-            .map_err(|e| format!("HTTP GET error: {e}"))?;
+            .map_err(|e| format!("HTTP GET error: {}", describe_reqwest_error(&e)))?;
         let status = resp.status().as_u16();
         let body = resp
             .bytes()
             .await
-            .map_err(|e| format!("HTTP response read error: {e}"))?
+            .map_err(|e| format!("HTTP response read error: {}", describe_reqwest_error(&e)))?
             .to_vec();
         Ok(HttpResponse { status, body })
     })
@@ -172,12 +224,12 @@ pub fn post_json(
             .body(payload)
             .send()
             .await
-            .map_err(|e| format!("HTTP POST error: {e}"))?;
+            .map_err(|e| format!("HTTP POST error: {}", describe_reqwest_error(&e)))?;
         let status = resp.status().as_u16();
         let bytes = resp
             .bytes()
             .await
-            .map_err(|e| format!("HTTP response read error: {e}"))?
+            .map_err(|e| format!("HTTP response read error: {}", describe_reqwest_error(&e)))?
             .to_vec();
         Ok(HttpResponse {
             status,
@@ -476,5 +528,26 @@ mod tests {
         assert_eq!(sse_lines[1], "data: [DONE]");
 
         server.join().unwrap();
+    }
+
+    #[test]
+    fn strip_url_queries_removes_sensitive_query_strings_and_timeout_errors_are_concise() {
+        let cleaned = strip_url_queries(
+            "error sending request for url (https://api.mymemory.translated.net/get?q=secret&langpair=en|zh)",
+        );
+        assert_eq!(
+            cleaned,
+            "error sending request for url (https://api.mymemory.translated.net/get)"
+        );
+        assert!(!cleaned.contains("secret"));
+
+        // Exercise describe_reqwest_error on an actual unreachable local port (connection refused).
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let url = format!("http://{addr}/translate?key=supersecret");
+        let err = get_bytes(&url, &[], 3, true).unwrap_err();
+        assert!(err.starts_with("HTTP GET error: "), "got: {err}");
+        assert!(!err.contains("supersecret"), "error leaked query: {err}");
     }
 }

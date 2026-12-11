@@ -12,7 +12,7 @@ let currentQuery = '';
 let reqSeq = 0;
 let pinned = false;
 let popTargetLang = localStorage.getItem('hy_popup_target_lang') || 'auto';
-if (langSel && ['auto', 'zh', 'en', 'ru'].includes(popTargetLang)) {
+if (langSel && ['auto', 'zh', 'en', 'ru', 'de'].includes(popTargetLang)) {
   langSel.value = popTargetLang;
 }
 langSel?.addEventListener('change', () => {

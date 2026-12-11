@@ -120,6 +120,7 @@
         <option value="zh">→ 简体中文</option>
         <option value="en">→ English</option>
         <option value="ru">→ Русский (俄语)</option>
+        <option value="de">→ Deutsch (德语)</option>
       </select>
     </div>
   </div>
@@ -187,6 +188,7 @@
         <option value="zh">→ 中文</option>
         <option value="en">→ EN</option>
         <option value="ru">→ RU 俄语</option>
+        <option value="de">→ DE 德语</option>
       </select>
       <div id="doc-mode-toggle" class="tr-seg-toggle" role="tablist">
         <button type="button" class="tr-seg-btn active" data-doc-mode="bilingual">Bilingual</button>
@@ -293,7 +295,7 @@
         <img src="assets/logo-128.png" alt="App icon" width="28" height="28" class="brand-logo">
         <div class="settings-brand-text">
           <div class="settings-brand-name">Hy-dictionary</div>
-          <div class="settings-brand-ver">v0.1.1</div>
+          <div class="settings-brand-ver">v0.2.0</div>
         </div>
       </div>
       <div class="settings-nav-title">Settings</div>
@@ -513,32 +515,32 @@
             <div class="setting-row">
               <div class="setting-label">
                 <div>Default target language 默认目标语言</div>
-                <div class="settings-hint">Auto translates RU/EN → 中文, and 中文 → your preferred foreign language below.</div>
+                <div class="settings-hint">Auto translates DE/RU/EN → 中文, and 中文 → your preferred foreign language below.</div>
               </div>
               <select id="tr-default-target" aria-label="Default target language">
                 <option value="auto">Auto (Smart)</option>
                 <option value="zh">→ 简体中文 (ZH)</option>
                 <option value="en">→ English (EN)</option>
                 <option value="ru">→ Русский (RU 俄语)</option>
+                <option value="de">→ Deutsch (DE 德语)</option>
                 <option value="ja">→ 日本語 (JA)</option>
                 <option value="ko">→ 한국어 (KO)</option>
                 <option value="fr">→ Français (FR)</option>
-                <option value="de">→ Deutsch (DE)</option>
                 <option value="es">→ Español (ES)</option>
               </select>
             </div>
             <div class="setting-row">
               <div class="setting-label">
                 <div>Chinese input target 中文输入译为</div>
-                <div id="tr-lang-msg" class="settings-hint">Used when input is Chinese and Target is Auto (switch to RU for ZH ↔ RU mode).</div>
+                <div id="tr-lang-msg" class="settings-hint">Used when input is Chinese and Target is Auto (switch to RU or DE for ZH ↔ RU / DE mode).</div>
               </div>
               <select id="tr-foreign-target" aria-label="Preferred foreign language for Chinese input">
                 <option value="en">English (ZH ↔ EN)</option>
                 <option value="ru">Русский 俄语 (ZH ↔ RU)</option>
+                <option value="de">Deutsch 德语 (ZH ↔ DE)</option>
                 <option value="ja">日本語 (JA)</option>
                 <option value="ko">한국어 (KO)</option>
                 <option value="fr">Français (FR)</option>
-                <option value="de">Deutsch (DE)</option>
                 <option value="es">Español (ES)</option>
               </select>
             </div>
@@ -583,6 +585,19 @@
                 <button id="offline-ru-pkg-remove" type="button" class="hidden">Remove</button>
               </div>
             </div>
+            <div id="offline-de-pkg-row" class="setting-row">
+              <div class="setting-label">
+                <div>German Pack (DE ↔ EN) <span id="offline-de-pkg-pill" class="status-pill" style="margin-left:6px;">Checking…</span></div>
+                <div id="offline-de-pkg-detail" class="settings-hint">Optional (~287 MB DE ↔ EN; pivots DE ↔ ZH offline when EN ↔ ZH is installed)</div>
+                <div id="offline-de-pkg-progress-wrap" class="offline-progress-wrap hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                  <div id="offline-de-pkg-progress-bar" class="offline-progress-bar"></div>
+                </div>
+              </div>
+              <div class="history-limit-ctrl">
+                <button id="offline-de-pkg-install" type="button" class="btn-primary hidden">Install DE ↔ EN</button>
+                <button id="offline-de-pkg-remove" type="button" class="hidden">Remove</button>
+              </div>
+            </div>
             <div id="tr-offline-endpoint-row" class="setting-row hidden">
               <div class="setting-label">
                 <div>Local Endpoint URL</div>
@@ -593,7 +608,7 @@
             <div id="tr-offline-model-row" class="setting-row hidden">
               <div class="setting-label">
                 <div>Local Model ID</div>
-                <div class="settings-hint">Supports EN / ZH / RU (e.g. qwen2.5:7b, gemma3:4b).</div>
+                <div class="settings-hint">Supports EN / ZH / RU / DE (e.g. qwen2.5:7b, gemma3:4b).</div>
               </div>
               <input id="tr-offline-model" class="tr-url-input" type="text" placeholder="qwen2.5:7b">
             </div>

@@ -500,6 +500,32 @@ async fn install_dict_pack(
     let mut inner = lock(&state)?;
     let id = match inner.catalog.add(source.clone()) {
         Ok(id) => id,
+        Err(hy_core::catalog::ImportError::AlreadyImported) => {
+            let existing_id = inner.catalog.find_id_by_path(&source.mdx).or_else(|| {
+                source
+                    .pack_id
+                    .as_deref()
+                    .and_then(|pid| inner.catalog.find_by_pack_id(pid).map(|s| s.id))
+            });
+            if let Some(eid) = existing_id {
+                if let Some(pid) = source.pack_id.clone() {
+                    inner.catalog.repair_pack_metadata(
+                        eid,
+                        pid,
+                        source.license.clone(),
+                        source.attribution_url.clone(),
+                        source.is_builtin,
+                    );
+                }
+                inner.catalog.update_entry_count(eid, source.entry_count);
+                eid
+            } else {
+                if let Some(ref pid) = source.pack_id {
+                    dict_packs::uninstall_pack_files(&inner.app_data_dir, pid);
+                }
+                return Err(describe(&hy_core::catalog::ImportError::AlreadyImported));
+            }
+        }
         Err(e) => {
             if let Some(ref pid) = source.pack_id {
                 dict_packs::uninstall_pack_files(&inner.app_data_dir, pid);
@@ -2093,6 +2119,18 @@ async fn translate_photo(
     Ok(res)
 }
 
+/// Reads a local image file dropped into Photo Translate over Tauri 2 binary IPC (`ArrayBuffer`).
+#[tauri::command]
+async fn load_local_photo_bytes(path: String) -> Result<tauri::ipc::Response, String> {
+    let file_path = PathBuf::from(path);
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        vision::load_local_photo_bytes(&file_path)
+    })
+    .await
+    .map_err(|e| format!("Load photo task failed: {e}"))??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
 /// Loads and parses a local Markdown / TXT / HTML file into layout-preserving blocks (`PD-02`).
 #[tauri::command]
 async fn load_text_document(
@@ -2698,6 +2736,7 @@ pub fn run() {
             set_bridge_settings,
             regenerate_bridge_token,
             translate_photo,
+            load_local_photo_bytes,
             load_text_document,
             parse_text_document,
             translate_document_block,

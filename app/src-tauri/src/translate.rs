@@ -341,6 +341,7 @@ pub enum DetectedLang {
     Zh,
     En,
     Ru,
+    De,
     Other,
 }
 
@@ -350,6 +351,7 @@ impl DetectedLang {
             DetectedLang::Zh => "zh",
             DetectedLang::En => "en",
             DetectedLang::Ru => "ru",
+            DetectedLang::De => "de",
             DetectedLang::Other => "auto",
         }
     }
@@ -362,8 +364,101 @@ pub struct ResolvedLangPair {
     pub target_code: String,
 }
 
-/// Detects primary script of `text` using Unicode script ratios:
-/// CJK (`\u{4E00}..\u{9FFF}`), Cyrillic (`\u{0400}..\u{04FF}`), and Latin.
+const GERMAN_STRONG_WORDS: &[&str] = &[
+    "der", "das", "und", "ist", "sind", "nicht", "mit", "auf", "für", "von", "zu", "den", "dem",
+    "des", "ein", "eine", "einen", "einem", "einer", "ich", "wir", "sie", "auch", "aber", "oder",
+    "wenn", "dass", "wird", "werden", "haben", "habe", "sein", "kann", "muss", "wurde", "sehr",
+    "noch", "schon", "hier", "heute", "diese", "dieser", "dieses", "durch", "unter", "zwischen",
+    "wie", "weil", "nach", "bei", "aus", "über", "vor", "zum", "zur", "kein", "keine", "keinen",
+    "keinem", "keiner", "mein", "meine", "meinen", "dein", "deine", "gibt", "geht", "machen",
+    "bitte", "danke", "hallo", "guten", "morgen", "abend", "würde", "können", "müssen", "möchte",
+    "immer", "wieder", "etwas", "nichts", "alles", "viele", "mehr", "sondern", "jedoch", "obwohl",
+    "damit", "sodass", "während", "gegen", "ohne", "seit", "bis", "warum", "woher", "wohin",
+    "buch", "straße", "übung", "größe",
+];
+
+const GERMAN_SOFT_WORDS: &[&str] = &[
+    "die", "was", "war", "hat", "bin", "du", "er", "es", "ihr", "als", "um", "im", "am", "ins",
+    "vom", "beim", "mir", "mich", "dir", "dich", "uns", "euch", "ihm", "ihn", "tag", "alle",
+];
+
+const ENGLISH_STOPWORDS: &[&str] = &[
+    "the", "and", "is", "are", "that", "with", "this", "from", "have", "has", "had", "for", "not",
+    "you", "your", "they", "their", "them", "would", "could", "should", "about", "into", "which",
+    "there", "where", "what", "when", "while", "because", "through", "before", "after", "between",
+    "these", "those", "been", "being", "were", "will", "does", "did", "we", "she", "he", "his",
+    "her", "our", "its", "of", "to", "it", "but", "or", "if", "very", "just", "only", "also",
+    "more", "most", "some", "many", "other", "than", "then", "him", "out", "over", "under",
+    "again", "here", "how", "why", "who", "all", "any", "both", "each", "few", "such", "own",
+    "same", "too", "can", "may", "might", "must", "don't", "doesn't", "didn't", "won't", "can't",
+    "isn't", "aren't", "i'm", "it's", "we're", "they're", "hello", "please", "thank", "thanks",
+];
+
+fn is_german_latin(text: &str) -> bool {
+    let mut words: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for ch in text.chars() {
+        if ch.is_alphabetic() || ch == '\'' || ch == '’' {
+            cur.push(if ch == '’' { '\'' } else { ch });
+        } else if !cur.is_empty() {
+            let trimmed = cur.trim_matches('\'');
+            if !trimmed.is_empty() {
+                words.push(trimmed.to_lowercase());
+            }
+            cur.clear();
+        }
+    }
+    if !cur.is_empty() {
+        let trimmed = cur.trim_matches('\'');
+        if !trimmed.is_empty() {
+            words.push(trimmed.to_lowercase());
+        }
+    }
+    if words.is_empty() {
+        return false;
+    }
+
+    // Guardrail: standalone English loanwords with umlauts/accents (e.g. `über`, `naïve`, `café`)
+    if words.len() == 1 && matches!(words[0].as_str(), "über" | "naïve" | "café" | "résumé") {
+        return false;
+    }
+
+    let mut de_score: i32 = 0;
+    let mut en_score: i32 = 0;
+
+    for w in &words {
+        // `ß` is uniquely German (never occurs in standard English loanwords)
+        if w.contains('ß') {
+            de_score += 4;
+        } else if w != "über" && w.chars().any(|c| matches!(c, 'ä' | 'ö' | 'ü')) {
+            de_score += 2;
+        }
+
+        if GERMAN_STRONG_WORDS.contains(&w.as_str()) {
+            de_score += 2;
+        } else if GERMAN_SOFT_WORDS.contains(&w.as_str()) {
+            de_score += 1;
+        }
+
+        if ENGLISH_STOPWORDS.contains(&w.as_str()) {
+            en_score += 2;
+        }
+
+        // Productive German-only noun suffixes (e.g. Geschwindigkeitsbegrenzung, Freiheit, Wissenschaft)
+        let char_len = w.chars().count();
+        if (char_len >= 7 && w.ends_with("ung"))
+            || (char_len >= 6
+                && (w.ends_with("heit") || w.ends_with("keit") || w.ends_with("schaft")))
+        {
+            de_score += 2;
+        }
+    }
+
+    de_score >= 2 && de_score > en_score
+}
+
+/// Detects primary language/script of `text` using Unicode script ratios
+/// (CJK, Cyrillic, Latin) plus a German vs English lexical & diacritic heuristic.
 pub fn detect_language(text: &str) -> DetectedLang {
     let mut cjk = 0usize;
     let mut cyrillic = 0usize;
@@ -395,6 +490,9 @@ pub fn detect_language(text: &str) -> DetectedLang {
         return DetectedLang::Ru;
     }
     if latin > 0 {
+        if is_german_latin(text) {
+            return DetectedLang::De;
+        }
         return DetectedLang::En;
     }
     DetectedLang::Other
@@ -419,7 +517,9 @@ pub fn resolve_lang_pair(
         pref
     } else {
         match detected {
-            DetectedLang::Ru | DetectedLang::En | DetectedLang::Other => "zh".to_owned(),
+            DetectedLang::Ru | DetectedLang::De | DetectedLang::En | DetectedLang::Other => {
+                "zh".to_owned()
+            }
             DetectedLang::Zh => normalize_foreign_target_lang(&settings.foreign_target_lang),
         }
     };
@@ -458,7 +558,7 @@ pub fn lang_display_name(code: &str) -> &'static str {
         "ja" => "Japanese",
         "ko" => "Korean",
         "fr" => "French",
-        "de" => "German",
+        "de" => "German (Deutsch)",
         "es" => "Spanish",
         _ => "Simplified Chinese",
     }
@@ -498,6 +598,7 @@ pub fn mymemory_langpair(detected: DetectedLang, target_code: &str) -> String {
         DetectedLang::Zh => "zh-CN",
         DetectedLang::En => "en",
         DetectedLang::Ru => "ru",
+        DetectedLang::De => "de",
         DetectedLang::Other => "Autodetect",
     };
     if src == tgt {
@@ -512,6 +613,7 @@ pub fn openai_translate_system_prompt(detected: DetectedLang, target_code: &str)
         DetectedLang::Zh => "Simplified Chinese",
         DetectedLang::En => "English",
         DetectedLang::Ru => "Russian (Русский)",
+        DetectedLang::De => "German (Deutsch)",
         DetectedLang::Other => "the detected source language",
     };
     let tgt_name = lang_display_name(target_code);
@@ -539,6 +641,7 @@ pub fn google_translate_lang_pair(
         DetectedLang::Zh => "zh-CN",
         DetectedLang::En => "en",
         DetectedLang::Ru => "ru",
+        DetectedLang::De => "de",
         DetectedLang::Other => "auto",
     };
     if src == tgt {
@@ -705,6 +808,8 @@ pub struct ArgosInstalledPacks {
     pub zh_en: bool,
     pub ru_en: bool,
     pub en_ru: bool,
+    pub de_en: bool,
+    pub en_de: bool,
 }
 
 /// Computes the exact offline Argos hop sequence (1 direct hop or 2-hop pivot through English)
@@ -719,8 +824,14 @@ pub fn argos_pivot_steps(
         ("zh", "en") if packs.zh_en => Some(vec![("zh", "en")]),
         ("ru", "en") if packs.ru_en => Some(vec![("ru", "en")]),
         ("en", "ru") if packs.en_ru => Some(vec![("en", "ru")]),
+        ("de", "en") if packs.de_en => Some(vec![("de", "en")]),
+        ("en", "de") if packs.en_de => Some(vec![("en", "de")]),
         ("ru", "zh") if packs.ru_en && packs.en_zh => Some(vec![("ru", "en"), ("en", "zh")]),
         ("zh", "ru") if packs.zh_en && packs.en_ru => Some(vec![("zh", "en"), ("en", "ru")]),
+        ("de", "zh") if packs.de_en && packs.en_zh => Some(vec![("de", "en"), ("en", "zh")]),
+        ("zh", "de") if packs.zh_en && packs.en_de => Some(vec![("zh", "en"), ("en", "de")]),
+        ("de", "ru") if packs.de_en && packs.en_ru => Some(vec![("de", "en"), ("en", "ru")]),
+        ("ru", "de") if packs.ru_en && packs.en_de => Some(vec![("ru", "en"), ("en", "de")]),
         _ => None,
     }
 }
@@ -886,6 +997,8 @@ pub fn translate_sentence_with_profiles(
         #[cfg(desktop)]
         let msg = if pair.source_code == "ru" || pair.target_code == "ru" {
             "Offline Russian pack unavailable; install the Russian offline pack (RU ↔ EN) or enable online fallback in Settings → Translation.".to_owned()
+        } else if pair.source_code == "de" || pair.target_code == "de" {
+            "Offline German pack unavailable; install the German offline pack (DE ↔ EN) or enable online fallback in Settings → Translation.".to_owned()
         } else {
             "Offline engine unavailable; install offline model or enable online fallback in Settings → Translation.".to_owned()
         };
@@ -1026,6 +1139,32 @@ pub struct OfflineModelStatus {
     /// `"installed"` | `"partial"` | `"not_installed"` | `"unsupported_mobile"`
     pub ru_state: &'static str,
     pub ru_detail: String,
+    pub de_en_installed: bool,
+    pub en_de_installed: bool,
+    /// `"installed"` | `"partial"` | `"not_installed"` | `"unsupported_mobile"`
+    pub de_state: &'static str,
+    pub de_detail: String,
+}
+
+#[cfg_attr(mobile, allow(dead_code))]
+fn is_valid_argos_pkg_dir(path: &Path) -> bool {
+    path.is_dir() && path.join("metadata.json").is_file()
+}
+
+/// Removes broken/empty package subdirectories missing `metadata.json` so a single aborted
+/// install never crashes `argostranslate.package.get_installed_packages()` for healthy packs.
+#[cfg_attr(mobile, allow(dead_code))]
+fn prune_broken_argos_pkg_dirs(root: &Path) {
+    let pkg_dir = root.join("argos-packages");
+    let Ok(rd) = std::fs::read_dir(&pkg_dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if path.is_dir() && !path.join("metadata.json").is_file() {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
 }
 
 #[cfg_attr(mobile, allow(dead_code))]
@@ -1037,6 +1176,9 @@ pub fn installed_argos_packs(root: &Path) -> ArgosInstalledPacks {
     let mut packs = ArgosInstalledPacks::default();
     if let Ok(rd) = std::fs::read_dir(&pkg_dir) {
         for entry in rd.flatten() {
+            if !is_valid_argos_pkg_dir(&entry.path()) {
+                continue;
+            }
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
             if name.contains("en_zh") {
                 packs.en_zh = true;
@@ -1049,6 +1191,12 @@ pub fn installed_argos_packs(root: &Path) -> ArgosInstalledPacks {
             }
             if name.contains("en_ru") {
                 packs.en_ru = true;
+            }
+            if name.contains("de_en") {
+                packs.de_en = true;
+            }
+            if name.contains("en_de") {
+                packs.en_de = true;
             }
         }
     }
@@ -1093,11 +1241,43 @@ fn ru_pack_status(packs: ArgosInstalledPacks) -> (&'static str, String) {
 }
 
 #[cfg(desktop)]
+fn de_pack_status(packs: ArgosInstalledPacks) -> (&'static str, String) {
+    if packs.de_en && packs.en_de {
+        if packs.en_zh && packs.zh_en {
+            (
+                "installed",
+                "Installed (DE ↔ EN; offline DE ↔ ZH pivot ready)".to_owned(),
+            )
+        } else {
+            (
+                "installed",
+                "Installed (DE ↔ EN; install EN ↔ ZH to also enable offline DE ↔ ZH pivot)"
+                    .to_owned(),
+            )
+        }
+    } else if packs.de_en || packs.en_de {
+        let missing = if packs.de_en {
+            "EN → DE (~144 MB)"
+        } else {
+            "DE → EN (~144 MB)"
+        };
+        ("partial", format!("Partial German pack; missing {missing}"))
+    } else {
+        (
+            "not_installed",
+            "Optional (~287 MB DE ↔ EN; pivots DE ↔ ZH offline when EN ↔ ZH is installed)"
+                .to_owned(),
+        )
+    }
+}
+
+#[cfg(desktop)]
 pub fn offline_model_status(app_data_dir: &Path) -> OfflineModelStatus {
     let app_py = venv_python(&app_data_dir.join("argos-venv"));
     if app_py.is_file() {
         let packs = installed_argos_packs(app_data_dir);
         let (ru_state, ru_detail) = ru_pack_status(packs);
+        let (de_state, de_detail) = de_pack_status(packs);
         if packs.en_zh && packs.zh_en {
             return OfflineModelStatus {
                 state: "installed_appdata",
@@ -1109,6 +1289,10 @@ pub fn offline_model_status(app_data_dir: &Path) -> OfflineModelStatus {
                 en_ru_installed: packs.en_ru,
                 ru_state,
                 ru_detail,
+                de_en_installed: packs.de_en,
+                en_de_installed: packs.en_de,
+                de_state,
+                de_detail,
             };
         }
         if packs.en_zh || packs.zh_en {
@@ -1127,13 +1311,17 @@ pub fn offline_model_status(app_data_dir: &Path) -> OfflineModelStatus {
                 en_ru_installed: packs.en_ru,
                 ru_state,
                 ru_detail,
+                de_en_installed: packs.de_en,
+                en_de_installed: packs.en_de,
+                de_state,
+                de_detail,
             };
         }
-        if packs.ru_en || packs.en_ru {
+        if packs.ru_en || packs.en_ru || packs.de_en || packs.en_de {
             return OfflineModelStatus {
                 state: "not_installed",
                 path: Some(app_data_dir.display().to_string()),
-                detail: "EN ↔ ZH not installed (~138 MB); Russian pack present in App Data"
+                detail: "EN ↔ ZH not installed (~138 MB); optional language pack present in App Data"
                     .to_owned(),
                 en_zh_installed: packs.en_zh,
                 zh_en_installed: packs.zh_en,
@@ -1141,20 +1329,27 @@ pub fn offline_model_status(app_data_dir: &Path) -> OfflineModelStatus {
                 en_ru_installed: packs.en_ru,
                 ru_state,
                 ru_detail,
+                de_en_installed: packs.de_en,
+                en_de_installed: packs.en_de,
+                de_state,
+                de_detail,
             };
         }
     }
     if let Some((_, root)) = find_local_argos(app_data_dir) {
         let packs = installed_argos_packs(&root);
         let (ru_state, ru_detail) = ru_pack_status(packs);
+        let (de_state, de_detail) = de_pack_status(packs);
         let label = if packs.en_zh && packs.zh_en {
             "EN ↔ ZH"
         } else if packs.en_zh {
             "EN → ZH"
         } else if packs.zh_en {
             "ZH → EN"
-        } else {
+        } else if packs.ru_en || packs.en_ru {
             "RU ↔ EN"
+        } else {
+            "DE ↔ EN"
         };
         return OfflineModelStatus {
             state: "installed_dev",
@@ -1168,6 +1363,10 @@ pub fn offline_model_status(app_data_dir: &Path) -> OfflineModelStatus {
             en_ru_installed: packs.en_ru,
             ru_state,
             ru_detail,
+            de_en_installed: packs.de_en,
+            en_de_installed: packs.en_de,
+            de_state,
+            de_detail,
         };
     }
     OfflineModelStatus {
@@ -1180,6 +1379,11 @@ pub fn offline_model_status(app_data_dir: &Path) -> OfflineModelStatus {
         en_ru_installed: false,
         ru_state: "not_installed",
         ru_detail: "Optional (~117 MB RU ↔ EN; pivots RU ↔ ZH offline when EN ↔ ZH is installed)"
+            .to_owned(),
+        de_en_installed: false,
+        en_de_installed: false,
+        de_state: "not_installed",
+        de_detail: "Optional (~287 MB DE ↔ EN; pivots DE ↔ ZH offline when EN ↔ ZH is installed)"
             .to_owned(),
     }
 }
@@ -1196,6 +1400,10 @@ pub fn offline_model_status(_app_data_dir: &Path) -> OfflineModelStatus {
         en_ru_installed: false,
         ru_state: "unsupported_mobile",
         ru_detail: "Desktop-only offline pack.".to_owned(),
+        de_en_installed: false,
+        en_de_installed: false,
+        de_state: "unsupported_mobile",
+        de_detail: "Desktop-only offline pack.".to_owned(),
     }
 }
 
@@ -1531,7 +1739,7 @@ if "minisbd" not in sys.modules:
     _ms = types.ModuleType("minisbd")
     _msm = types.ModuleType("minisbd.models")
     _msm.cache_dir = ""
-    _msm.list_models = lambda: ["en", "zh", "zh-hans", "ru"]
+    _msm.list_models = lambda: ["en", "zh", "zh-hans", "ru", "de"]
     class _SBDetect:
         def __init__(self, *a, **kw):
             pass
@@ -1650,7 +1858,15 @@ where
     let pack_norm = pack.trim().to_ascii_lowercase();
     let want_en_zh = matches!(pack_norm.as_str(), "" | "en-zh" | "en_zh" | "default" | "all");
     let want_ru = matches!(pack_norm.as_str(), "ru" | "ru-en" | "ru_en" | "ru-zh" | "all");
-    let pack_id = if want_ru && !want_en_zh { "ru" } else { "en-zh" }.to_owned();
+    let want_de = matches!(pack_norm.as_str(), "de" | "de-en" | "de_en" | "de-zh" | "all");
+    let pack_id = if want_de && !want_en_zh && !want_ru {
+        "de"
+    } else if want_ru && !want_en_zh && !want_de {
+        "ru"
+    } else {
+        "en-zh"
+    }
+    .to_owned();
 
     let mut emit = |stage: &str, percent: Option<u8>, message: String| {
         on_progress(OfflineModelProgress {
@@ -1663,6 +1879,7 @@ where
 
     std::fs::create_dir_all(app_data_dir)
         .map_err(|e| format!("Failed to create app data dir: {e}"))?;
+    prune_broken_argos_pkg_dirs(app_data_dir);
     let target_venv = app_data_dir.join("argos-venv");
     let target_pkgs = app_data_dir.join("argos-packages");
 
@@ -1674,6 +1891,7 @@ where
                 crate::platform::copy_dir_recursive(&dev_root.join("argos-packages"), &target_pkgs)
                     .map_err(|e| format!("Failed to copy argos-packages into App Data: {e}"))?;
             }
+            prune_broken_argos_pkg_dirs(app_data_dir);
             if !venv_python(&target_venv).is_file() {
                 emit("runtime", Some(25), "Copying lightweight Python runtime into App Data…".into());
                 crate::platform::copy_dir_recursive(&dev_root.join("argos-venv"), &target_venv)
@@ -1682,7 +1900,8 @@ where
             let packs = installed_argos_packs(app_data_dir);
             let en_zh_done = !want_en_zh || (packs.en_zh && packs.zh_en);
             let ru_done = !want_ru || (packs.ru_en && packs.en_ru);
-            if en_zh_done && ru_done {
+            let de_done = !want_de || (packs.de_en && packs.en_de);
+            if en_zh_done && ru_done && de_done {
                 emit("done", Some(100), "Offline models ready in App Data ✓".into());
                 return Ok(offline_model_status(app_data_dir));
             }
@@ -1818,6 +2037,26 @@ where
             to_code: "ru",
         });
     }
+    if want_de {
+        models.push(ArgosModelSpec {
+            label: "DE → EN",
+            filename: "translate-de_en-1_3.argosmodel",
+            size_hint: "~144 MB",
+            already_installed: packs.de_en,
+            smoke_text: "Hallo",
+            from_code: "de",
+            to_code: "en",
+        });
+        models.push(ArgosModelSpec {
+            label: "EN → DE",
+            filename: "translate-en_de-1_3.argosmodel",
+            size_hint: "~144 MB",
+            already_installed: packs.en_de,
+            smoke_text: "hello",
+            from_code: "en",
+            to_code: "de",
+        });
+    }
 
     let total_models = models.len().max(1);
     let span = 98u32.saturating_sub(u32::from(model_base_pct));
@@ -1942,6 +2181,7 @@ where
             .map_err(|e| format!("Install model failed: {e}"))?;
         let _ = std::fs::remove_file(&model_file);
         if !inst_out.status.success() {
+            prune_broken_argos_pkg_dirs(app_data_dir);
             let err = String::from_utf8_lossy(&inst_out.stderr).trim().to_owned();
             return Err(format!(
                 "Failed to verify Argos {} model: {}",
@@ -1956,10 +2196,12 @@ where
         );
     }
 
-    if want_ru && !want_en_zh {
+    if want_de && !want_en_zh && !want_ru {
+        emit("done", Some(100), "German offline pack (DE ↔ EN) installed & verified ✓".into());
+    } else if want_ru && !want_en_zh && !want_de {
         emit("done", Some(100), "Russian offline pack (RU ↔ EN) installed & verified ✓".into());
-    } else if want_ru && want_en_zh {
-        emit("done", Some(100), "Offline EN ↔ ZH and RU ↔ EN models installed & verified ✓".into());
+    } else if (want_ru || want_de) && want_en_zh {
+        emit("done", Some(100), "Offline multilingual models installed & verified ✓".into());
     } else {
         emit("done", Some(100), "Bidirectional EN ↔ ZH offline models installed & verified ✓".into());
     }
@@ -1984,6 +2226,23 @@ pub fn remove_offline_model_pack(
             for entry in rd.flatten() {
                 let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
                 if name.contains("ru_en") || name.contains("en_ru") {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        let _ = std::fs::remove_dir_all(&path);
+                    } else {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+            }
+        }
+        return Ok(offline_model_status(app_data_dir));
+    }
+    if matches!(pack_norm.as_str(), "de" | "de-en" | "de_en" | "de-zh") {
+        let pkg_dir = app_data_dir.join("argos-packages");
+        if let Ok(rd) = std::fs::read_dir(&pkg_dir) {
+            for entry in rd.flatten() {
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if name.contains("de_en") || name.contains("en_de") {
                     let path = entry.path();
                     if path.is_dir() {
                         let _ = std::fs::remove_dir_all(&path);
@@ -2054,6 +2313,7 @@ fn run_local_argos(
     text: &str,
     pair: &ResolvedLangPair,
 ) -> Result<TranslationResult, ()> {
+    prune_broken_argos_pkg_dirs(root);
     let packs = installed_argos_packs(root);
     let steps = argos_pivot_steps(packs, pair.source_code, &pair.target_code).ok_or(())?;
     let steps_spec = steps
@@ -2075,6 +2335,8 @@ ABBREVS = {
     "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "vs.", "etc.",
     "e.g.", "i.e.", "fig.", "no.", "inc.", "ltd.", "st.", "u.s.", "u.k.",
     "jan.", "feb.", "mar.", "apr.", "aug.", "sep.", "sept.", "oct.", "nov.", "dec.",
+    "z.b.", "d.h.", "bzw.", "u.a.", "ca.", "nr.", "usw.", "v.a.", "o.ä.", "s.o.", "s.u.",
+    "z.", "d.", "u.",
     "г.", "гг.", "т.д.", "т.п.", "т.е.", "др.", "ул.", "стр.", "руб.", "см.", "н.э."
 }
 
@@ -2083,7 +2345,7 @@ def split_sentences(line):
         parts = re.split(r'(?<=[。！？!?]["\'”’)\]]*)', line.strip())
         sents = [p.strip() for p in parts if p.strip()]
         return sents if sents else [line.strip()]
-    # Offline, zero-latency abbreviation-aware sentence splitter (EN / RU / Latin / Cyrillic).
+    # Offline, zero-latency abbreviation-aware sentence splitter (EN / DE / RU / Latin / Cyrillic).
     tokens = re.split(r'(\s+)', line.strip())
     sents = []
     buf = []
@@ -2094,13 +2356,13 @@ def split_sentences(line):
         stripped = tok.strip()
         if not stripped:
             continue
-        low = stripped.rstrip('"\'”’»)]').lower()
+        low = stripped.rstrip('"\'“”‘’«»)]').lower()
         if low in ABBREVS:
             continue
         # Ignore single-letter initials (e.g. "J. K.", "А. С.") and decimals/filenames ("v1.2", "Node.js")
-        if re.match(r'^[a-zа-яё]\.$', low):
+        if re.match(r'^[a-zäöüа-яё]\.$', low):
             continue
-        if re.search(r'[.!?。！？]["\'”’»)\]]*$', stripped) and not re.search(r'\d\.\d', stripped):
+        if re.search(r'[.!?。！？]["\'“”‘’«»)\]]*$', stripped) and not re.search(r'\d\.\d', stripped):
             sent = "".join(buf).strip()
             if sent:
                 sents.append(sent)
@@ -2480,6 +2742,23 @@ fn call_openai_translate(
     }
 }
 
+fn get_bytes_with_retry(url: &str, timeout_secs: u64) -> Result<crate::http::HttpResponse, String> {
+    let mut attempt = 0u8;
+    loop {
+        match crate::http::get_bytes(url, &[], timeout_secs, false) {
+            Ok(res) => return Ok(res),
+            Err(err) => {
+                if attempt == 0 {
+                    attempt += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    continue;
+                }
+                return Err(err);
+            }
+        }
+    }
+}
+
 fn call_mymemory(
     text: &str,
     pair: &ResolvedLangPair,
@@ -2496,7 +2775,7 @@ fn call_mymemory(
             "https://api.mymemory.translated.net/get?q={}&langpair={langpair}",
             percent_encode_utf8(chunk)
         );
-        let output = crate::http::get_bytes(&url, &[], 10, false);
+        let output = get_bytes_with_retry(&url, 25);
         match output {
             Ok(res) if res.is_success() => match parse_mymemory_response(&res.body) {
                 Ok(tr) => translated_chunks.push(tr),
@@ -2531,7 +2810,7 @@ fn call_mymemory(
                     message: Some(format!("MyMemory HTTP error ({}).", res.status)),
                 };
             }
-            Err(_) => {
+            Err(err) => {
                 return TranslationResult {
                     source: text.to_owned(),
                     translation: String::new(),
@@ -2543,10 +2822,9 @@ fn call_mymemory(
                     provider_id,
                     provenance: "translation",
                     network: "offline",
-                    message: Some(
-                        "Online translation failed (offline or unreachable). Local dictionaries still work."
-                            .to_owned(),
-                    ),
+                    message: Some(format!(
+                        "Online translation failed ({err}). Local dictionaries still work."
+                    )),
                 };
             }
         }
@@ -2584,7 +2862,7 @@ fn call_google_free(
             "https://translate.googleapis.com/translate_a/single?client=gtx&sl={sl}&tl={tl}&dt=t&q={}",
             percent_encode_utf8(chunk)
         );
-        match crate::http::get_bytes(&url, &[], 10, false) {
+        match get_bytes_with_retry(&url, 25) {
             Ok(res) if res.is_success() => match parse_google_gtx_response(&res.body) {
                 Ok(tr) => translated_chunks.push(tr),
                 Err(msg) => {
@@ -2624,7 +2902,7 @@ fn call_google_free(
                     message: Some(msg),
                 };
             }
-            Err(_) => {
+            Err(err) => {
                 return TranslationResult {
                     source: text.to_owned(),
                     translation: String::new(),
@@ -2636,10 +2914,9 @@ fn call_google_free(
                     provider_id,
                     provenance: "translation",
                     network: "offline",
-                    message: Some(
-                        "Google Translate (Free) failed (offline or unreachable). Local dictionaries still work."
-                            .to_owned(),
-                    ),
+                    message: Some(format!(
+                        "Google Translate (Free) failed ({err}). Local dictionaries still work."
+                    )),
                 };
             }
         }
@@ -2687,7 +2964,7 @@ fn call_libretranslate_endpoint(
     }
     let no_proxy = crate::http::is_local_or_lan_endpoint(endpoint);
     let payload_bytes = payload.to_string().into_bytes();
-    let output = crate::http::post_json(endpoint, &hdrs, &payload_bytes, 12, no_proxy);
+    let output = crate::http::post_json(endpoint, &hdrs, &payload_bytes, 25, no_proxy);
 
     match output {
         Ok(res) if res.is_success() => {
@@ -2728,7 +3005,20 @@ fn call_libretranslate_endpoint(
                 message: Some("Unexpected response format from translation endpoint.".to_owned()),
             }
         }
-        _ => TranslationResult {
+        Ok(res) => TranslationResult {
+            source: text.to_owned(),
+            translation: String::new(),
+            segments: Vec::new(),
+            source_lang: pair.source_code.to_owned(),
+            target_lang: pair.target_code.clone(),
+            status: "provider_error",
+            provider: provider_label.to_owned(),
+            provider_id,
+            provenance: "translation",
+            network: "online",
+            message: Some(format!("Translation endpoint HTTP error ({}).", res.status)),
+        },
+        Err(err) => TranslationResult {
             source: text.to_owned(),
             translation: String::new(),
             segments: Vec::new(),
@@ -2739,10 +3029,9 @@ fn call_libretranslate_endpoint(
             provider_id,
             provenance: "translation",
             network: "offline",
-            message: Some(
-                "Translation request failed (offline or endpoint unreachable). Local dictionaries still work."
-                    .to_owned(),
-            ),
+            message: Some(format!(
+                "Translation request failed ({err}). Local dictionaries still work."
+            )),
         },
     }
 }
@@ -2851,14 +3140,19 @@ mod tests {
         std::fs::create_dir_all(py.parent().unwrap()).unwrap();
         std::fs::write(&py, b"stub").unwrap();
         let pkgs = dir.join("argos-packages");
-        std::fs::create_dir_all(pkgs.join("translate-en_zh-1_9")).unwrap();
+        let mk_pkg = |name: &str| {
+            let p = pkgs.join(name);
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::write(p.join("metadata.json"), b"{}").unwrap();
+        };
+        mk_pkg("translate-en_zh-1_9");
 
         assert_eq!(installed_argos_directions(&dir), (true, false));
         let partial = offline_model_status(&dir);
         assert_eq!(partial.state, "installed_partial");
         assert!(partial.detail.contains("ZH → EN"));
 
-        std::fs::create_dir_all(pkgs.join("translate-zh_en-1_9")).unwrap();
+        mk_pkg("translate-zh_en-1_9");
         assert_eq!(installed_argos_directions(&dir), (true, true));
         let full = offline_model_status(&dir);
         assert_eq!(full.state, "installed_appdata");
@@ -2869,13 +3163,13 @@ mod tests {
 
         // Independent RU pack status & selective removal
         assert_eq!(full.ru_state, "not_installed");
-        std::fs::create_dir_all(pkgs.join("translate-ru_en-1_9")).unwrap();
+        mk_pkg("translate-ru_en-1_9");
         let ru_partial = offline_model_status(&dir);
         assert_eq!(ru_partial.state, "installed_appdata");
         assert_eq!(ru_partial.ru_state, "partial");
         assert!(ru_partial.ru_en_installed && !ru_partial.en_ru_installed);
 
-        std::fs::create_dir_all(pkgs.join("translate-en_ru-1_9")).unwrap();
+        mk_pkg("translate-en_ru-1_9");
         let ru_full = offline_model_status(&dir);
         assert_eq!(ru_full.state, "installed_appdata");
         assert_eq!(ru_full.ru_state, "installed");
@@ -2886,6 +3180,61 @@ mod tests {
         assert_eq!(after_ru_rm.state, "installed_appdata");
         assert_eq!(after_ru_rm.ru_state, "not_installed");
         assert!(after_ru_rm.en_zh_installed && after_ru_rm.zh_en_installed);
+
+        // Independent DE pack status & selective removal
+        assert_eq!(after_ru_rm.de_state, "not_installed");
+        mk_pkg("translate-de_en-1_3");
+        let de_partial = offline_model_status(&dir);
+        assert_eq!(de_partial.state, "installed_appdata");
+        assert_eq!(de_partial.de_state, "partial");
+        assert!(de_partial.de_en_installed && !de_partial.en_de_installed);
+
+        mk_pkg("translate-en_de-1_3");
+        let de_full = offline_model_status(&dir);
+        assert_eq!(de_full.state, "installed_appdata");
+        assert_eq!(de_full.de_state, "installed");
+        assert!(de_full.de_en_installed && de_full.en_de_installed);
+        assert!(de_full.de_detail.contains("DE ↔ ZH pivot ready"));
+
+        let after_de_rm = remove_offline_model_pack(&dir, Some("de")).unwrap();
+        assert_eq!(after_de_rm.state, "installed_appdata");
+        assert_eq!(after_de_rm.de_state, "not_installed");
+        assert!(after_de_rm.en_zh_installed && after_de_rm.zh_en_installed);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ignores_and_prunes_incomplete_argos_package_dirs() {
+        let dir = std::env::temp_dir().join(format!("hy-argos-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let py = venv_python(&dir.join("argos-venv"));
+        std::fs::create_dir_all(py.parent().unwrap()).unwrap();
+        std::fs::write(&py, b"stub").unwrap();
+
+        let pkgs = dir.join("argos-packages");
+        for valid in ["translate-en_zh-1_9", "translate-zh_en-1_9"] {
+            let p = pkgs.join(valid);
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::write(p.join("metadata.json"), b"{}").unwrap();
+        }
+        for broken in ["translate-ru_en-1_9", "translate-en_ru-1_9"] {
+            std::fs::create_dir_all(pkgs.join(broken)).unwrap();
+        }
+
+        let packs = installed_argos_packs(&dir);
+        assert!(packs.en_zh && packs.zh_en);
+        assert!(!packs.ru_en && !packs.en_ru);
+
+        let status = offline_model_status(&dir);
+        assert_eq!(status.state, "installed_appdata");
+        assert_eq!(status.ru_state, "not_installed");
+
+        prune_broken_argos_pkg_dirs(&dir);
+        assert!(pkgs.join("translate-en_zh-1_9").is_dir());
+        assert!(pkgs.join("translate-zh_en-1_9").is_dir());
+        assert!(!pkgs.join("translate-ru_en-1_9").exists());
+        assert!(!pkgs.join("translate-en_ru-1_9").exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2976,6 +3325,8 @@ mod tests {
             zh_en: true,
             ru_en: true,
             en_ru: true,
+            de_en: true,
+            en_de: true,
         };
         assert_eq!(
             argos_pivot_steps(full, "ru", "zh"),
@@ -2987,19 +3338,115 @@ mod tests {
         );
         assert_eq!(argos_pivot_steps(full, "ru", "en"), Some(vec![("ru", "en")]));
         assert_eq!(argos_pivot_steps(full, "en", "ru"), Some(vec![("en", "ru")]));
+        assert_eq!(argos_pivot_steps(full, "de", "en"), Some(vec![("de", "en")]));
+        assert_eq!(argos_pivot_steps(full, "en", "de"), Some(vec![("en", "de")]));
+        assert_eq!(
+            argos_pivot_steps(full, "de", "zh"),
+            Some(vec![("de", "en"), ("en", "zh")])
+        );
+        assert_eq!(
+            argos_pivot_steps(full, "zh", "de"),
+            Some(vec![("zh", "en"), ("en", "de")])
+        );
+        assert_eq!(
+            argos_pivot_steps(full, "de", "ru"),
+            Some(vec![("de", "en"), ("en", "ru")])
+        );
+        assert_eq!(
+            argos_pivot_steps(full, "ru", "de"),
+            Some(vec![("ru", "en"), ("en", "de")])
+        );
 
         let only_en_zh = ArgosInstalledPacks {
             en_zh: true,
             zh_en: true,
             ru_en: false,
             en_ru: false,
+            de_en: false,
+            en_de: false,
         };
         assert_eq!(argos_pivot_steps(only_en_zh, "ru", "zh"), None);
         assert_eq!(argos_pivot_steps(only_en_zh, "zh", "ru"), None);
+        assert_eq!(argos_pivot_steps(only_en_zh, "de", "zh"), None);
+        assert_eq!(argos_pivot_steps(only_en_zh, "zh", "de"), None);
         assert_eq!(
             argos_pivot_steps(only_en_zh, "en", "zh"),
             Some(vec![("en", "zh")])
         );
+    }
+
+    #[test]
+    fn detects_german_vs_english_and_routes_de_providers() {
+        // German with umlauts / ß
+        assert_eq!(detect_language("Größe, Übung und Straße in München."), DetectedLang::De);
+        assert_eq!(detect_language("Straße"), DetectedLang::De);
+        assert_eq!(detect_language("Übung"), DetectedLang::De);
+        // ASCII-only German sentences without umlauts
+        assert_eq!(detect_language("Ich habe das Buch nicht gelesen."), DetectedLang::De);
+        assert_eq!(detect_language("Wie geht es dir?"), DetectedLang::De);
+        assert_eq!(detect_language("Der Mann kommt heute nicht mit."), DetectedLang::De);
+        assert_eq!(detect_language("Geschwindigkeitsbegrenzung"), DetectedLang::De);
+        // English guardrails (loanwords & sentences with German proper nouns)
+        assert_eq!(detect_language("naïve"), DetectedLang::En);
+        assert_eq!(detect_language("über"), DetectedLang::En);
+        assert_eq!(detect_language("café"), DetectedLang::En);
+        assert_eq!(
+            detect_language("We visited München and Berlin last summer."),
+            DetectedLang::En
+        );
+        assert_eq!(
+            detect_language("She decided to back out of the deal."),
+            DetectedLang::En
+        );
+        assert_eq!(detect_language("What was that red hat?"), DetectedLang::En);
+
+        // Routing: auto DE -> zh, explicit zh -> de, preferred foreign_target_lang = "de"
+        let mut settings = TranslationSettings::default();
+        let de_auto = resolve_lang_pair("Ich habe das Buch nicht gelesen.", &settings, None);
+        assert_eq!(de_auto.source_code, "de");
+        assert_eq!(de_auto.target_code, "zh");
+
+        let de_to_en = resolve_lang_pair("Ich habe das Buch nicht gelesen.", &settings, Some("en"));
+        assert_eq!(de_to_en.source_code, "de");
+        assert_eq!(de_to_en.target_code, "en");
+
+        settings.foreign_target_lang = "de".to_owned();
+        let zh_to_de = resolve_lang_pair("你好世界", &settings, None);
+        assert_eq!(zh_to_de.source_code, "zh");
+        assert_eq!(zh_to_de.target_code, "de");
+
+        let en_to_de = resolve_lang_pair("Hello world!", &settings, Some("de"));
+        assert_eq!(en_to_de.source_code, "en");
+        assert_eq!(en_to_de.target_code, "de");
+
+        // Cache key isolation
+        let k_zh = translation_cache_key(&settings, "mymemory", "Hallo Welt!", Some("zh"));
+        let k_en = translation_cache_key(&settings, "mymemory", "Hallo Welt!", Some("en"));
+        assert_ne!(k_zh, k_en);
+        assert!(k_zh.contains("|de->zh|"));
+        assert!(k_en.contains("|de->en|"));
+
+        // Provider mappers
+        assert_eq!(lang_display_name("de"), "German (Deutsch)");
+        assert_eq!(deepl_target_lang("de"), "DE");
+        assert_eq!(mymemory_langpair(DetectedLang::De, "zh"), "de|zh-CN");
+        assert_eq!(mymemory_langpair(DetectedLang::Zh, "de"), "zh-CN|de");
+        assert_eq!(mymemory_langpair(DetectedLang::De, "en"), "de|en");
+        assert_eq!(mymemory_langpair(DetectedLang::En, "de"), "en|de");
+        assert_eq!(mymemory_langpair(DetectedLang::De, "de"), "Autodetect|de");
+        assert_eq!(google_translate_lang_pair(DetectedLang::De, "zh"), ("de", "zh-CN"));
+        assert_eq!(google_translate_lang_pair(DetectedLang::Zh, "de"), ("zh-CN", "de"));
+        assert_eq!(google_translate_lang_pair(DetectedLang::De, "en"), ("de", "en"));
+        assert_eq!(google_translate_lang_pair(DetectedLang::De, "de"), ("auto", "de"));
+        assert_eq!(
+            libretranslate_lang_pair(DetectedLang::De, "zh"),
+            ("de", "zh".to_owned())
+        );
+        let p_de_zh = openai_translate_system_prompt(DetectedLang::De, "zh");
+        assert!(p_de_zh.contains("German (Deutsch)"));
+        assert!(p_de_zh.contains("Simplified Chinese"));
+        let p_zh_de = openai_translate_system_prompt(DetectedLang::Zh, "de");
+        assert!(p_zh_de.contains("German (Deutsch)"));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 [package]
 name = "hy-dictionary-app"
-version = "0.1.1"
+version = "0.2.0"
 description = "Hy-dictionary cross-platform desktop and mobile app"
 authors = []
 license = "MIT"

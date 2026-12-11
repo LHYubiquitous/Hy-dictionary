@@ -437,6 +437,38 @@ impl Catalog {
             .find(|s| s.pack_id.as_deref() == Some(pack_id))
     }
 
+    pub fn find_id_by_path(&self, path: &Path) -> Option<u32> {
+        self.sources.iter().find(|s| s.mdx == path).map(|s| s.id)
+    }
+
+    /// Restores missing `pack_id` / license / attribution / `is_builtin` metadata for an
+    /// existing source while preserving user-configured `controls` and `alias`.
+    pub fn repair_pack_metadata(
+        &mut self,
+        id: u32,
+        pack_id: String,
+        license: Option<String>,
+        attribution_url: Option<String>,
+        is_builtin: bool,
+    ) -> bool {
+        let Some(src) = self.sources.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        src.pack_id = Some(pack_id);
+        if let Some(lic) = license.filter(|s| !s.trim().is_empty()) {
+            if src.license.is_none() {
+                src.license = Some(lic);
+            }
+        }
+        if let Some(url) = attribution_url.filter(|s| !s.trim().is_empty()) {
+            if src.attribution_url.is_none() {
+                src.attribution_url = Some(url);
+            }
+        }
+        src.is_builtin = is_builtin;
+        true
+    }
+
     pub fn update_media_metadata(
         &mut self,
         id: u32,
@@ -697,5 +729,65 @@ mod tests {
             vec![(id_b, 1), (id_a, 2)]
         );
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn find_id_by_path_and_repair_pack_metadata_preserve_user_controls() {
+        let mut c = Catalog::default();
+        let path = PathBuf::from("/tmp/packs/cs-terms/cs-terms.hydict.tsv.gz");
+        let id = c
+            .add(Source {
+                id: 0,
+                name: "CS Terms".into(),
+                alias: Some("My CS".into()),
+                mdx: path.clone(),
+                mdd: None,
+                entry_count: 100,
+                resource_count: None,
+                controls: SourceControls {
+                    retrieve_enabled: true,
+                    display_enabled: false,
+                    priority: 7,
+                    top_n: Some(3),
+                },
+                format: SourceFormat::HyDict,
+                pack_id: None,
+                license: None,
+                attribution_url: None,
+                is_builtin: false,
+            })
+            .unwrap();
+        assert_eq!(c.find_id_by_path(&path), Some(id));
+        assert!(c.find_by_pack_id("cs-terms").is_none());
+        assert!(c.update_controls(
+            id,
+            SourceControls {
+                retrieve_enabled: true,
+                display_enabled: false,
+                priority: 7,
+                top_n: Some(3),
+            }
+        ));
+
+        assert!(c.repair_pack_metadata(
+            id,
+            "cs-terms".into(),
+            Some("MIT".into()),
+            Some("https://example.org".into()),
+            false,
+        ));
+        assert!(!c.repair_pack_metadata(9999, "x".into(), None, None, false));
+
+        let repaired = c.find_by_pack_id("cs-terms").unwrap();
+        assert_eq!(repaired.id, id);
+        assert_eq!(repaired.alias.as_deref(), Some("My CS"));
+        assert_eq!(repaired.controls.priority, 7);
+        assert!(!repaired.controls.display_enabled);
+        assert_eq!(repaired.controls.top_n, Some(3));
+        assert_eq!(repaired.license.as_deref(), Some("MIT"));
+        assert_eq!(
+            repaired.attribution_url.as_deref(),
+            Some("https://example.org")
+        );
     }
 }

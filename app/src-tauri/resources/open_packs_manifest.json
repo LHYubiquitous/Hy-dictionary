@@ -48,6 +48,21 @@
       "sha256": "9d0a4298c2fb70f2a6b2dcbfa5f9389628be79c42282f9e8511fc4201577b477"
     },
     {
+      "id": "handedict-zh-de",
+      "name": "HanDeDict Chinese ↔ German (161k) · CC BY-SA 3.0",
+      "description": "Community-maintained Chinese-German dictionary (gugray/HanDeDict) with Pinyin, Simplified & Traditional headwords, and bidirectional Chinese ↔ German lookup.",
+      "domain": "German-Chinese",
+      "format": "cedict",
+      "filename": "handedict.u8",
+      "bundled_resource": null,
+      "entry_count": 161292,
+      "size_bytes": 61781393,
+      "license": "CC BY-SA 3.0",
+      "attribution_url": "https://handedict.zydeo.net/",
+      "download_url": "https://raw.githubusercontent.com/gugray/HanDeDict/d75d5cb8657dd48eff8d139ac93dea3d580272c4/handedict.u8",
+      "sha256": "7444cbbb7000472a1bd1785dfd05aee74e915ccd34bad8c06f895f8bc35be3e3"
+    },
+    {
       "id": "cs-terms",
       "name": "Computer Science Core · MIT",
       "description": "High-frequency algorithms, operating systems, networking, databases, and programming terms (EN → ZH).",
@@ -151,6 +166,21 @@
       "attribution_url": "https://github.com/LHYubiquitous/Hy-dictionary",
       "download_url": "https://github.com/LHYubiquitous/Hy-dictionary/releases/download/open-packs-v1/ru-zh-core.hydict.tsv.gz",
       "sha256": "2cbe3948fe9f4808c8c66d6f3e790269fbe416ec044a9c055972098c6bb6da2b"
+    },
+    {
+      "id": "de-zh-core",
+      "name": "German-Chinese Core Vocabulary · MIT",
+      "description": "Bundled offline high-frequency German-Chinese starter dictionary with IPA, gender/plural notes, English glosses, and Chinese translations (DE → EN/ZH).",
+      "domain": "German-Chinese",
+      "format": "hydict",
+      "filename": "de-zh-core.hydict.tsv.gz",
+      "bundled_resource": "packs/de-zh-core.hydict.tsv.gz",
+      "entry_count": 197,
+      "size_bytes": 8610,
+      "license": "MIT",
+      "attribution_url": "https://github.com/LHYubiquitous/Hy-dictionary",
+      "download_url": "https://github.com/LHYubiquitous/Hy-dictionary/releases/download/open-packs-v1/de-zh-core.hydict.tsv.gz",
+      "sha256": "a6a794e72825adba9ec1c681a646b4cfb2bc2d0ec77f8783c4611b83f38d1a9e"
     }
   ]
 }
