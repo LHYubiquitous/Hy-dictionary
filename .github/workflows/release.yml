@@ -15,7 +15,7 @@ on:
         description: 'Completed Desktop CI run ID whose 3-OS artifacts will be published'
         required: true
       extension_run_id:
-        description: 'Optional completed Browser Extension CI run ID whose Chromium ZIP will be published'
+        description: 'Optional completed Browser Extension CI run ID whose Chromium & Safari packages will be published'
         required: false
         default: ''
       prerelease:
@@ -43,7 +43,7 @@ jobs:
           find release-raw -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.dmg' \) -exec cp -v {} release-assets/ \;
           if [ -n "${{ inputs.extension_run_id }}" ]; then
             gh run download "${{ inputs.extension_run_id }}" --dir release-ext
-            find release-ext -type f -name 'hy-dictionary-chromium-*.zip' -exec cp -v {} release-assets/ \;
+            find release-ext -type f \( -name 'hy-dictionary-chromium-*.zip' -o -name 'hy-dictionary-safari-*.zip' -o -name 'hy-dictionary-safari-*.dmg' -o -name 'hy-dictionary-safari-*.ipa' \) -exec cp -v {} release-assets/ \;
           fi
           ls -lh release-assets
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
@@ -81,6 +81,9 @@ jobs:
             - **Manual `.dmg` install**: Open `Hy-dictionary_0.1.1_aarch64.dmg` and drag `Hy-dictionary.app` to `Applications`. Because this preview is ad-hoc signed (not Apple-notarized), macOS Sequoia Gatekeeper will report `"Hy-dictionary" is damaged` for browser-downloaded DMGs; run `xattr -cr /Applications/Hy-dictionary.app` in Terminal once, then reopen.
           - **Linux (x64)**: Install `.deb` (`sudo apt install ./Hy-dictionary_0.1.1_amd64.deb`), `.rpm`, or make `.AppImage` executable (`chmod +x *.AppImage`).
           - **Browser Extension (Chrome / Edge / Brave)**: Download and unzip `hy-dictionary-chromium-v0.1.1.zip`, open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, and click **Load unpacked** pointing to the extracted folder.
+          - **Browser Extension (Safari on macOS & iOS)**:
+            - **macOS**: Download `hy-dictionary-safari-macos-v*.dmg` (or `.zip`), drag **Hy-dictionary for Safari.app** to `Applications`, run `xattr -cr "/Applications/Hy-dictionary for Safari.app"`, launch the app once, enable **Safari → Settings → Advanced → Show features for web developers** + **Develop → Allow Unsigned Extensions** (for ad-hoc signed previews), then enable **Hy-dictionary** in **Safari → Settings → Extensions** and allow website access.
+            - **iOS / iPadOS**: Sideload `hy-dictionary-safari-ios-v*-unsigned.ipa` using SideStore or AltServer, then enable **Hy-dictionary** in **Settings → Apps → Safari → Extensions**.
 
           No copyrighted dictionaries are bundled. Open **⚙ Settings → Dictionaries → + Import .mdx…** to add your own local `.mdx`/`.mdd` files.
           EOF

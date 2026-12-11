@@ -10,6 +10,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import vm from "node:vm";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 
@@ -147,12 +148,67 @@ export function writeZipFromDir(sourceDir, outZipPath) {
   return { fileCount: files.length, bytes: fs.statSync(outZipPath).size };
 }
 
+/**
+ * Bundles `src/api.js` + `src/background.js` into a single classic (non-module) script
+ * for `extension/dist/safari-webext/src/background.js`.
+ *
+ * Safari's MV3 background runtime executes classic service worker / event page scripts
+ * far more reliably across macOS & iOS versions than `"type": "module"`.
+ */
+export function bundleSafariBackground(apiSrc, bgSrc) {
+  if (/^\s*import\s+/m.test(apiSrc)) {
+    throw new Error("[safari-webext] Unexpected import statement inside src/api.js");
+  }
+  const apiBody = apiSrc.replace(
+    /^export\s+(?=(?:async\s+)?(?:function|const|let|var|class)\b)/gm,
+    ""
+  );
+  const importPattern = /^\s*import\s*\{[\s\S]*?\}\s*from\s*["']\.\/api\.js["'];?\s*$/m;
+  if (!importPattern.test(bgSrc)) {
+    throw new Error("[safari-webext] Expected `import { ... } from \"./api.js\"` in src/background.js");
+  }
+  const bgBody = bgSrc
+    .replace(importPattern, () => `// --- Inlined src/api.js ---\n${apiBody}\n// --- End src/api.js ---`)
+    .replace(/^export\s+(?=(?:async\s+)?(?:function|const|let|var|class)\b)/gm, "");
+
+  if (/^\s*(?:import|export)\s+/m.test(bgBody)) {
+    throw new Error("[safari-webext] Remaining ES module import/export detected in bundled Safari background.js");
+  }
+
+  const bundled =
+    "/**\n" +
+    " * Hy-dictionary Safari Web Extension background script (classic bundle, auto-generated).\n" +
+    " * Do not edit directly; edit extension/src/api.js and extension/src/background.js instead.\n" +
+    " */\n" +
+    "(function () {\n" +
+    '  "use strict";\n\n' +
+    `${bgBody}\n` +
+    "})();\n";
+
+  // Verify classic non-module JS syntax immediately at build time.
+  new vm.Script(bundled, { filename: "safari-webext/src/background.js" });
+  return bundled;
+}
+
 export function buildSafariManifest(baseManifest) {
   const safari = structuredClone(baseManifest);
   if (Array.isArray(safari.permissions)) {
     safari.permissions = safari.permissions.filter((p) => p !== "sidePanel");
   }
   delete safari.side_panel;
+  if (safari.background && typeof safari.background === "object") {
+    delete safari.background.type;
+  }
+  // Hoist optional_host_permissions into host_permissions for Safari so Website Access
+  // covers desktop bridge (127.0.0.1), local Ollama (localhost), and standalone HTTPS APIs.
+  const mergedHosts = new Set([
+    ...(Array.isArray(safari.host_permissions) ? safari.host_permissions : []),
+    ...(Array.isArray(safari.optional_host_permissions) ? safari.optional_host_permissions : []),
+  ]);
+  if (mergedHosts.size > 0) {
+    safari.host_permissions = [...mergedHosts];
+  }
+  delete safari.optional_host_permissions;
   if (Array.isArray(safari.content_scripts)) {
     for (const cs of safari.content_scripts) {
       delete cs.match_origin_as_fallback;
@@ -179,6 +235,17 @@ export function validateBundle(bundleDir, { target }) {
     }
     if ((manifest.permissions || []).includes("sidePanel")) {
       throw new Error("[safari-webext] Chromium-only sidePanel permission must be stripped for Safari");
+    }
+    if (manifest.background?.type === "module") {
+      throw new Error("[safari-webext] Safari background must be classic bundled script (no type: module)");
+    }
+    const bgPath = path.join(bundleDir, ...(manifest.background?.service_worker || "").split("/"));
+    if (fs.existsSync(bgPath)) {
+      const bgCode = fs.readFileSync(bgPath, "utf8");
+      if (/^\s*(?:import|export)\s+/m.test(bgCode)) {
+        throw new Error("[safari-webext] Bundled background script must not contain ES import/export");
+      }
+      new vm.Script(bgCode, { filename: bgPath });
     }
   }
   const refs = [
@@ -229,6 +296,13 @@ export function buildAll(opts = {}) {
     copyTree(path.join(extRoot, dirName), path.join(chromiumDir, dirName));
     copyTree(path.join(extRoot, dirName), path.join(safariDir, dirName));
   }
+
+  // Inline api.js + background.js into a single classic script for Safari Web Extension
+  const apiSrc = fs.readFileSync(path.join(extRoot, "src", "api.js"), "utf8");
+  const bgSrc = fs.readFileSync(path.join(extRoot, "src", "background.js"), "utf8");
+  const safariBgBundle = bundleSafariBackground(apiSrc, bgSrc);
+  fs.writeFileSync(path.join(safariDir, "src", "background.js"), safariBgBundle, "utf8");
+  fs.rmSync(path.join(safariDir, "src", "api.js"), { force: true });
 
   fs.writeFileSync(
     path.join(chromiumDir, "manifest.json"),

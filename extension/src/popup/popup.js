@@ -109,7 +109,14 @@
     if (!activeTabId || !ext?.tabs?.sendMessage) return null;
     try {
       if (globalThis.browser?.tabs?.sendMessage) {
-        return await globalThis.browser.tabs.sendMessage(activeTabId, payload, opts);
+        try {
+          return await globalThis.browser.tabs.sendMessage(activeTabId, payload, opts);
+        } catch {
+          if (opts && Object.keys(opts).length > 0) {
+            return await globalThis.browser.tabs.sendMessage(activeTabId, payload);
+          }
+          return null;
+        }
       }
       return await new Promise((resolve) => {
         ext.tabs.sendMessage(activeTabId, payload, opts, (resp) => {
@@ -265,7 +272,7 @@
       renderPageTranslateBtn(Boolean(resp.active));
       statusLine.textContent = resp.active ? "Translating 翻译中…" : "Restored 已还原";
     } else {
-      statusLine.textContent = "Refresh page 请先刷新网页";
+      statusLine.textContent = "Allow site access & refresh 请授权网页访问或刷新";
     }
   });
 

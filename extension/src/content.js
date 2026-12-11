@@ -261,21 +261,39 @@
     let dragStartY = 0;
     let dragStartTop = 0;
     let dragged = false;
+    let draggingPointerId = null;
+    fabBtn.style.touchAction = "none";
     fabBtn.addEventListener("pointerdown", (ev) => {
-      if (ev.button !== 0) return;
+      if (ev.pointerType !== "touch" && ev.button !== 0) return;
+      draggingPointerId = ev.pointerId;
       dragStartY = ev.clientY;
       dragStartTop = fabWrap.getBoundingClientRect().top;
       dragged = false;
-      fabBtn.setPointerCapture?.(ev.pointerId);
+      try {
+        fabBtn.setPointerCapture?.(ev.pointerId);
+      } catch {
+        // Safari touch pointers may decline capture on synthetic/edge events.
+      }
     });
     fabBtn.addEventListener("pointermove", (ev) => {
-      if (!ev.buttons) return;
+      if (draggingPointerId === null || ev.pointerId !== draggingPointerId) return;
+      if (ev.pointerType === "mouse" && !ev.buttons) {
+        draggingPointerId = null;
+        return;
+      }
       const dy = ev.clientY - dragStartY;
       if (Math.abs(dy) > 5) dragged = true;
       if (!dragged) return;
       const nextTop = Math.min(window.innerHeight - 54, Math.max(48, dragStartTop + dy));
       fabWrap.style.top = `${Math.round(nextTop)}px`;
     });
+    const endFabDrag = (ev) => {
+      if (draggingPointerId === ev.pointerId) {
+        draggingPointerId = null;
+      }
+    };
+    fabBtn.addEventListener("pointerup", endFabDrag);
+    fabBtn.addEventListener("pointercancel", endFabDrag);
     fabBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
       if (dragged) {
@@ -1588,12 +1606,11 @@
     hideAll();
   });
 
-  document.addEventListener("mouseup", (ev) => {
-    if (ev.button !== 0) return;
-    if (eventIsInsideHost(ev)) return;
-    if (isCurrentSiteBlocked()) return;
-    if (isEditableTarget(ev.target)) return;
+  let touchSelectionTimer = null;
+  let lastTouchAt = 0;
 
+  function triggerFromCurrentSelection(delayMs = 10) {
+    if (isCurrentSiteBlocked()) return;
     const triggers = publicConfig.triggers || { icon: true, shortcut: true, instant: false };
     if (!triggers.icon && !triggers.instant) return;
 
@@ -1609,7 +1626,40 @@
       } else if (triggers.icon) {
         showTrigger(sel.text, sel.rect);
       }
-    }, 10);
+    }, delayMs);
+  }
+
+  document.addEventListener("touchstart", (ev) => {
+    lastTouchAt = Date.now();
+    if (eventIsInsideHost(ev)) return;
+    hideAll();
+  }, { passive: true });
+
+  document.addEventListener("touchend", (ev) => {
+    lastTouchAt = Date.now();
+    if (eventIsInsideHost(ev)) return;
+    if (isEditableTarget(ev.target)) return;
+    triggerFromCurrentSelection(80);
+  }, { passive: true });
+
+  // iOS / iPadOS Safari adjusts text selection handles via selectionchange after touchend.
+  document.addEventListener("selectionchange", () => {
+    if (Date.now() - lastTouchAt > 4000) return;
+    if (isCurrentSiteBlocked()) return;
+    if (touchSelectionTimer) clearTimeout(touchSelectionTimer);
+    touchSelectionTimer = setTimeout(() => {
+      touchSelectionTimer = null;
+      if (cardEl && !cardEl.classList.contains("hy-hidden")) return;
+      triggerFromCurrentSelection(0);
+    }, 260);
+  });
+
+  document.addEventListener("mouseup", (ev) => {
+    if (ev.button !== 0) return;
+    if (eventIsInsideHost(ev)) return;
+    if (isCurrentSiteBlocked()) return;
+    if (isEditableTarget(ev.target)) return;
+    triggerFromCurrentSelection(10);
   });
 
   document.addEventListener("keydown", (ev) => {
@@ -1647,6 +1697,13 @@
   });
 
   if (ext?.runtime?.onMessage) {
+    const isPromiseBrowser = Boolean(globalThis.browser?.runtime?.onMessage);
+    const reply = (payload, sendResponse) => {
+      if (isPromiseBrowser) return Promise.resolve(payload);
+      sendResponse?.(payload);
+      return false;
+    };
+
     ext.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (message?.type === "HY_SHOW_LOOKUP") {
         const q = normalizeSelectionText(message.query || "");
@@ -1654,14 +1711,12 @@
           const sel = readCurrentSelection();
           openLookupCard(q, sel?.rect || null, "auto");
         }
-        sendResponse?.({ ok: true });
-        return false;
+        return reply({ ok: true }, sendResponse);
       }
       if (message?.type === "HY_TOGGLE_PAGE_TRANSLATE") {
-        if (!IS_TOP_FRAME) return false;
+        if (!IS_TOP_FRAME) return undefined;
         const state = togglePageTranslation();
-        sendResponse?.({ ok: true, ...state });
-        return false;
+        return reply({ ok: true, ...state }, sendResponse);
       }
       if (message?.type === "HY_SET_PAGE_TRANSLATE") {
         const wantActive = Boolean(message.active);
@@ -1670,38 +1725,41 @@
         } else if (!wantActive && pageTrActive) {
           stopPageTranslation({ broadcast: false });
         }
-        sendResponse?.({
-          ok: true,
-          active: pageTrActive,
-          done: pageTrDone,
-          total: pageTrTotal,
-          displayMode: pageTrDisplayMode,
-        });
-        return false;
+        return reply(
+          {
+            ok: true,
+            active: pageTrActive,
+            done: pageTrDone,
+            total: pageTrTotal,
+            displayMode: pageTrDisplayMode,
+          },
+          sendResponse
+        );
       }
       if (message?.type === "HY_GET_PAGE_TRANSLATE_STATE") {
-        if (!IS_TOP_FRAME) return false;
-        sendResponse?.({
-          ok: true,
-          active: pageTrActive,
-          done: pageTrDone,
-          total: pageTrTotal,
-          displayMode: pageTrDisplayMode,
-          fabVisible: !fabDismissedForTab && publicConfig.immersiveFabState === "visible",
-          fabState: fabDismissedForTab ? "hidden" : publicConfig.immersiveFabState,
-        });
-        return false;
+        if (!IS_TOP_FRAME) return undefined;
+        return reply(
+          {
+            ok: true,
+            active: pageTrActive,
+            done: pageTrDone,
+            total: pageTrTotal,
+            displayMode: pageTrDisplayMode,
+            fabVisible: !fabDismissedForTab && publicConfig.immersiveFabState === "visible",
+            fabState: fabDismissedForTab ? "hidden" : publicConfig.immersiveFabState,
+          },
+          sendResponse
+        );
       }
       if (message?.type === "HY_SHOW_FAB") {
-        if (!IS_TOP_FRAME) return false;
+        if (!IS_TOP_FRAME) return undefined;
         fabDismissedForTab = false;
         publicConfig.immersiveFabState = "visible";
         publicConfig.immersiveFabEnabled = true;
         syncFabVisibility();
-        sendResponse?.({ ok: true, fabState: "visible" });
-        return false;
+        return reply({ ok: true, fabState: "visible" }, sendResponse);
       }
-      return false;
+      return undefined;
     });
   }
 

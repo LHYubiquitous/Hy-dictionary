@@ -1,26 +1,46 @@
 # Hy-dictionary Safari Web Extension (macOS & iOS)
 
-The Safari Web Extension wraps the shared Manifest V3 bundle generated in `extension/dist/safari-webext/` using Apple's `xcrun safari-web-extension-converter`.
+The Safari Web Extension wraps the shared Manifest V3 bundle generated in `extension/dist/safari-webext/` using Apple's `xcrun safari-web-extension-converter` and `extension/scripts/build_safari.mjs`.
 
-## Differences handled automatically
+## Compatibility handled automatically
 
-- **Manifest compatibility:** `extension/scripts/build.mjs` strips Chromium-only `sidePanel` permission and `side_panel` key when writing `extension/dist/safari-webext/manifest.json`.
-- **`browser.*` Promise API:** `extension/src/background.js` and `extension/src/shared.js` detect `globalThis.browser` and use Promise-returning `runtime.onMessage` listeners, Promise-based `storage.local`, and Promise-safe `contextMenus.removeAll()`.
-- **Side Panel fallback:** When `sidePanel.open()` is unavailable in Safari, clicking **Panel** opens `src/sidepanel/sidepanel.html` in a compact popup window (or tab on iOS Safari).
-- **Desktop bridge origin:** The desktop loopback bridge (`app/src-tauri/src/bridge.rs`) explicitly allowlists `safari-web-extension://*` origins on macOS. On iOS Safari (where no desktop loopback bridge exists), the extension falls back cleanly to standalone mode (opt-in online translation & manual-only AI).
+- **Classic bundled background script:** `extension/scripts/build.mjs` inlines `src/api.js` into a classic (non-module) `extension/dist/safari-webext/src/background.js` and strips `"type": "module"` from `background`, avoiding Safari MV3 ES-module service worker loading issues across macOS and iOS.
+- **Manifest & host permissions:** Strips Chromium-only `sidePanel` / `side_panel` and `match_origin_as_fallback`, and hoists `optional_host_permissions` into `host_permissions` so Safari Website Access covers `http://127.0.0.1/*`, `http://localhost/*`, and `https://*/*`.
+- **`browser.*` Promise API & multi-frame messaging:** `background.js`, `shared.js`, `content.js`, and `popup.js` detect `globalThis.browser` and use Promise-returning listeners (returning `undefined` for ignored iframe messages), Promise-based `storage.local` / `contextMenus.removeAll()`, and automatic fallback when `{ frameId: 0 }` is unsupported.
+- **macOS & iOS Safari UI fallbacks:** Side Panel falls back to a popup window on macOS Safari or a browser tab on iOS Safari; Options falls back to `tabs.create` when `openOptionsPage()` is unavailable; `content.js` handles iOS/iPadOS touch selection (`touchstart`/`touchend`/`selectionchange`) and pointer-ID floating ball drag (`touch-action: none`).
+- **Desktop bridge & branding:** The desktop loopback bridge (`app/src-tauri/src/bridge.rs`) explicitly allowlists `safari-web-extension://*` origins on macOS (while iOS Safari falls back cleanly to standalone mode). `build_safari.mjs` applies `assets/brand/logo_a2` icons, syncs `MARKETING_VERSION`, and writes bilingual setup instructions into the host container app.
 
-## Building locally on macOS
+## Option 1: Download prebuilt CI / Release packages (no Xcode needed)
+
+1. Download artifacts from the **Browser Extension CI** workflow (`.github/workflows/extension.yml`) or **GitHub Releases**:
+   - **macOS:** `hy-dictionary-safari-macos` (`hy-dictionary-safari-macos-v*.dmg` or `.zip`)
+   - **iOS / iPadOS:** `hy-dictionary-safari-ios-unsigned-ipa` (`hy-dictionary-safari-ios-v*-unsigned.ipa`)
+2. **macOS setup (ad-hoc / unsigned preview):**
+   1. Drag **Hy-dictionary for Safari.app** into `/Applications`.
+   2. If downloaded via a browser, clear quarantine once in Terminal:
+      ```bash
+      xattr -cr "/Applications/Hy-dictionary for Safari.app"
+      ```
+   3. Launch **Hy-dictionary for Safari.app** once.
+   4. In Safari, open **Settings → Advanced** and enable **Show features for web developers**, then check **Develop → Allow Unsigned Extensions**.
+   5. Open **Safari → Settings → Extensions**, enable **Hy-dictionary**, and grant **Always Allow on Every Website** (Website Access is required for webpage lookup, immersive page translation, and `127.0.0.1` desktop bridge requests).
+3. **iOS / iPadOS setup:**
+   - Sideload `hy-dictionary-safari-ios-v*-unsigned.ipa` with **SideStore** or **AltServer**, then enable **Hy-dictionary** in **Settings → Apps → Safari → Extensions** and allow website access.
+
+> **Unsigned vs. Signed behavior:** macOS Safari resets **Develop → Allow Unsigned Extensions** whenever Safari restarts, so ad-hoc signed previews require re-checking that menu item after restarting Safari. Builds signed with an Apple Developer ID certificate (in Xcode locally, or in CI when `APPLE_CERTIFICATE` and `APPLE_SIGNING_IDENTITY` secrets are configured) stay enabled across restarts automatically.
+
+## Option 2: Build locally on macOS
 
 Requires full **Xcode** (not just Command Line Tools):
 
 ```bash
 sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+
+# Verify Xcode wrapper build only:
 node extension/scripts/build_safari.mjs --verify-xcodebuild
+
+# Build & package macOS .zip + .dmg and unsigned iOS .ipa:
+node extension/scripts/build_safari.mjs --package-macos --package-ios-unsigned
 ```
 
-The generated Xcode project is written to `extension/dist/safari-xcode/` (ignored by Git so signing identities and derived artifacts are never committed).
-
-To test an unsigned build locally in Safari on macOS:
-1. Open the generated `.xcodeproj` in Xcode and run the **Hy-dictionary for Safari (macOS)** scheme.
-2. In Safari, enable **Settings → Advanced → Show features for web developers**, then enable **Develop → Allow Unsigned Extensions**.
-3. Enable **Hy-dictionary** in **Safari → Settings → Extensions** and pair it with the desktop bridge token from Desktop **Settings → Browser Extension**.
+Generated Xcode projects are written to `extension/dist/safari-xcode/` (ignored by Git so signing identities and derived artifacts are never committed).

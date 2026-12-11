@@ -335,11 +335,15 @@ function attachBrowserRuntime() {
 
   async function updateActionBadge(health) {
     if (!ext.action?.setBadgeText) return;
-    if (health?.online) {
-      await ext.action.setBadgeText({ text: "" });
-    } else {
-      await ext.action.setBadgeBackgroundColor?.({ color: "#6b7280" });
-      await ext.action.setBadgeText({ text: "·" });
+    try {
+      if (health?.online) {
+        await ext.action.setBadgeText({ text: "" });
+      } else {
+        await ext.action.setBadgeBackgroundColor?.({ color: "#6b7280" });
+        await ext.action.setBadgeText({ text: "·" });
+      }
+    } catch {
+      // Badge APIs may be restricted on iOS Safari.
     }
   }
 
@@ -350,17 +354,30 @@ function attachBrowserRuntime() {
     onHealthUpdate: updateActionBadge,
     onOpenOptions: async () => {
       if (ext.runtime?.openOptionsPage) {
-        await ext.runtime.openOptionsPage();
+        try {
+          await ext.runtime.openOptionsPage();
+          return;
+        } catch {
+          // Fall through to tab fallback (e.g. iOS Safari)
+        }
+      }
+      if (ext.tabs?.create && ext.runtime?.getURL) {
+        await ext.tabs.create({ url: ext.runtime.getURL("src/options/options.html") });
       }
     },
     onBroadcastTab: async (tabId, payload, opts = {}) => {
       if (!ext.tabs?.sendMessage) return;
       try {
         if (opts.topFrameOnly) {
-          await ext.tabs.sendMessage(tabId, payload, { frameId: 0 });
-        } else {
-          await ext.tabs.sendMessage(tabId, payload);
+          try {
+            await ext.tabs.sendMessage(tabId, payload, { frameId: 0 });
+            return;
+          } catch {
+            // Safari / restricted contexts may reject the frameId options overload;
+            // non-top frames ignore top-frame-only messages cleanly.
+          }
         }
+        await ext.tabs.sendMessage(tabId, payload);
       } catch {
         // Ignore frames that do not host a content script
       }
@@ -380,15 +397,25 @@ function attachBrowserRuntime() {
           }
         }
         if (windowId) {
-          await ext.sidePanel.open({ windowId });
-          return;
+          try {
+            await ext.sidePanel.open({ windowId });
+            return;
+          } catch {
+            // Fall through to window/tab fallback
+          }
         }
       }
-      // Fallback window for Safari / browsers without Chrome sidePanel API
+      // Fallback window/tab for Safari (macOS popup window -> iOS Safari tab)
       const url = ext.runtime.getURL("src/sidepanel/sidepanel.html");
       if (ext.windows?.create) {
-        await ext.windows.create({ url, type: "popup", width: 440, height: 700 });
-      } else if (ext.tabs?.create) {
+        try {
+          await ext.windows.create({ url, type: "popup", width: 440, height: 700 });
+          return;
+        } catch {
+          // iOS Safari does not support popup windows; fall back to opening a tab.
+        }
+      }
+      if (ext.tabs?.create) {
         await ext.tabs.create({ url });
       }
     },

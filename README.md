@@ -20,7 +20,7 @@ Download prebuilt installers from **[GitHub Releases](https://github.com/LHYubiq
   ```
   If you download the `.dmg` via a browser instead, drag `Hy-dictionary.app` to `Applications` and run `xattr -cr /Applications/Hy-dictionary.app` once (unnotarized preview builds trigger macOS Sequoia's `"is damaged"` Gatekeeper prompt when quarantined by a browser).
 
-Project docs: [PRD.md](PRD.md) · [STATUS.md](STATUS.md) · [DECISIONS.md](DECISIONS.md) · [ROADMAP.md](ROADMAP.md) · [Browser Extension Plan](docs/PLAN_BROWSER_EXTENSION.md) · [Mobile Plan](docs/PLAN_MOBILE.md).
+Project docs: [PRD.md](PRD.md) · [STATUS.md](STATUS.md) · [DECISIONS.md](DECISIONS.md) · [ROADMAP.md](ROADMAP.md) · [Browser Extension Plan](docs/PLAN_BROWSER_EXTENSION.md) · [Safari Extension Guide (macOS & iOS)](extension/safari/README.md) · [Mobile Plan](docs/PLAN_MOBILE.md).
 
 ## Platform Support & Prerequisites
 

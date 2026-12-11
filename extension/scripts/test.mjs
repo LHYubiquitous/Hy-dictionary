@@ -6,8 +6,13 @@ import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 
-import { buildAll, buildSafariManifest } from "./build.mjs";
-import { buildConverterArgs } from "./build_safari.mjs";
+import { buildAll, buildSafariManifest, bundleSafariBackground } from "./build.mjs";
+import {
+  buildConverterArgs,
+  buildXcodeBuildArgs,
+  customizeSafariXcodeProject,
+  parseArgs,
+} from "./build_safari.mjs";
 
 import {
   DEFAULT_IMMERSIVE_STYLE,
@@ -1192,4 +1197,343 @@ test("EX-01..03: all_frames manifest, multi-frame broadcast, live bilingual styl
   );
   assert.equal(dlRes.status, "translated");
   assert.equal(dlRes.translation, "Привет, мир!");
+});
+
+test("Safari classic bundled background.js executes under Safari browser.* API with iOS/macOS fallbacks", async () => {
+  const tmpDist = fs.mkdtempSync(path.join(os.tmpdir(), "hy-safari-bg-"));
+  try {
+    const res = buildAll({ distDir: tmpDist });
+    const safariMf = JSON.parse(fs.readFileSync(path.join(res.safariDir, "manifest.json"), "utf8"));
+
+    // 1. Manifest compatibility checks
+    assert.equal(safariMf.background?.service_worker, "src/background.js");
+    assert.equal("type" in (safariMf.background || {}), false);
+    assert.equal("side_panel" in safariMf, false);
+    assert.equal(safariMf.permissions.includes("sidePanel"), false);
+    assert.equal("optional_host_permissions" in safariMf, false);
+    assert.ok(safariMf.host_permissions.includes("http://127.0.0.1/*"));
+    assert.ok(safariMf.host_permissions.includes("http://localhost/*"));
+    assert.ok(safariMf.host_permissions.includes("https://*/*"));
+
+    // 2. Classic bundle artifact & zero ES import/export syntax checks
+    assert.equal(fs.existsSync(path.join(res.safariDir, "src", "api.js")), false);
+    const bgPath = path.join(res.safariDir, "src", "background.js");
+    const bgCode = fs.readFileSync(bgPath, "utf8");
+    assert.equal(/^\s*(?:import|export)\s+/m.test(bgCode), false);
+    new vm.Script(bgCode, { filename: "safari-webext/src/background.js" });
+
+    // Confirm bundleSafariBackground validates and strips module syntax directly
+    const directBundle = bundleSafariBackground(
+      fs.readFileSync(path.join(EXT_ROOT, "src", "api.js"), "utf8"),
+      fs.readFileSync(path.join(EXT_ROOT, "src", "background.js"), "utf8")
+    );
+    assert.ok(directBundle.includes("createBackgroundController"));
+
+    // 3. Live VM execution of bundled safari-webext/src/background.js with Safari `browser` (no `chrome`)
+    const store = {};
+    const createdTabs = [];
+    const sentTabMessages = [];
+    let messageListener = null;
+
+    const mockBrowser = {
+      runtime: {
+        id: "safari-bundle-id",
+        getURL: (p) => `safari-web-extension://safari-bundle-id/${p}`,
+        openOptionsPage: async () => {
+          throw new Error("openOptionsPage unsupported in iOS Safari");
+        },
+        onMessage: { addListener: (fn) => { messageListener = fn; } },
+        onInstalled: { addListener: () => {} },
+        onStartup: { addListener: () => {} },
+      },
+      storage: {
+        local: {
+          get: async (key) => ({ [key]: store[key] }),
+          set: async (obj) => { Object.assign(store, obj); },
+        },
+      },
+      contextMenus: {
+        removeAll: () => Promise.resolve(),
+        create: () => {},
+        onClicked: { addListener: () => {} },
+      },
+      windows: {
+        create: async () => {
+          throw new Error("windows.create unsupported on iOS Safari");
+        },
+      },
+      tabs: {
+        create: async (cfg) => {
+          createdTabs.push(cfg);
+          return { id: createdTabs.length, url: cfg.url };
+        },
+        sendMessage: async (tabId, payload, opts) => {
+          sentTabMessages.push({ tabId, payload, opts });
+          if (opts && "frameId" in opts) {
+            throw new Error("frameId option not supported");
+          }
+          return { ok: true };
+        },
+      },
+      action: {
+        setBadgeText: async () => {},
+        setBadgeBackgroundColor: async () => {},
+      },
+    };
+
+    const fetchMock = async (url) => {
+      if (url.startsWith("http://127.0.0.1:")) {
+        throw new TypeError("ECONNREFUSED");
+      }
+      if (url.startsWith("https://api.mymemory.translated.net/get?")) {
+        return jsonResponse({ responseData: { translatedText: "测试译文" } });
+      }
+      throw new Error(`Unexpected URL in Safari VM test: ${url}`);
+    };
+
+    const sandbox = {
+      browser: mockBrowser,
+      fetch: fetchMock,
+      URL,
+      URLSearchParams,
+      Response,
+      AbortController,
+      setTimeout,
+      clearTimeout,
+      Date,
+      console,
+    };
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(bgCode, sandbox, { filename: "safari-webext/src/background.js" });
+    assert.equal(typeof messageListener, "function");
+
+    const webSender = { id: "safari-bundle-id", url: "https://example.org/article", tab: { id: 9 } };
+    const extSender = {
+      id: "safari-bundle-id",
+      url: "safari-web-extension://safari-bundle-id/src/popup/popup.html",
+    };
+
+    const healthResp = await messageListener({ type: "HY_HEALTH", force: true }, extSender);
+    assert.equal(healthResp.ok, true);
+    assert.equal(healthResp.health.online, false);
+
+    const lookupResp = await messageListener({ type: "HY_LOOKUP", query: "hello world" }, webSender);
+    assert.equal(lookupResp.ok, true);
+    assert.equal(lookupResp.result.mode, "standalone");
+    assert.equal(lookupResp.result.translation.translation, "测试译文");
+
+    // HY_OPEN_OPTIONS falls back to browser.tabs.create when openOptionsPage() rejects
+    const optResp = await messageListener({ type: "HY_OPEN_OPTIONS" }, webSender);
+    assert.equal(optResp.ok, true);
+    assert.equal(createdTabs[0].url, "safari-web-extension://safari-bundle-id/src/options/options.html");
+
+    // HY_OPEN_SIDEPANEL falls back to browser.tabs.create when windows.create() rejects (iOS)
+    const panelResp = await messageListener({ type: "HY_OPEN_SIDEPANEL", query: "safari" }, extSender);
+    assert.equal(panelResp.ok, true);
+    assert.equal(store.hy_sidepanel_pending_query, "safari");
+    assert.equal(createdTabs[1].url, "safari-web-extension://safari-bundle-id/src/sidepanel/sidepanel.html");
+
+    // HY_TOGGLE_TAB_TRANSLATION retries without { frameId: 0 } when options overload rejects
+    const toggleResp = await messageListener({ type: "HY_TOGGLE_TAB_TRANSLATION" }, webSender);
+    assert.equal(toggleResp.ok, true);
+    assert.equal(sentTabMessages.length, 2);
+    assert.equal(sentTabMessages[0].opts?.frameId, 0);
+    assert.equal(sentTabMessages[1].opts, undefined);
+  } finally {
+    fs.rmSync(tmpDist, { recursive: true, force: true });
+  }
+});
+
+test("Safari content.js Promise listener & multi-frame isolation (top frame vs iframe)", async () => {
+  const sharedSrc = fs.readFileSync(path.join(EXT_ROOT, "src", "shared.js"), "utf8");
+  const contentSrc = fs.readFileSync(path.join(EXT_ROOT, "src", "content.js"), "utf8");
+
+  function createContentSandbox({ isTopFrame }) {
+    const doc = makeMockDocument();
+    const origCreate = doc.createElement.bind(doc);
+    doc.createElement = (tag) => {
+      const node = origCreate(tag);
+      node.style = {};
+      node.isConnected = true;
+      node.getBoundingClientRect = () => ({ left: 0, top: 100, right: 40, bottom: 140, width: 40, height: 40 });
+      node.attachShadow = () => ({ appendChild() {} });
+      return node;
+    };
+    doc.documentElement = doc.createElement("html");
+    doc.body = doc.createElement("body");
+    doc.addEventListener = () => {};
+
+    let onMessageListener = null;
+    const mockBrowser = {
+      runtime: {
+        getURL: (p) => `safari-web-extension://uuid/${p}`,
+        sendMessage: async (msg) => {
+          if (msg?.type === "HY_GET_PUBLIC_CONFIG") {
+            return { ok: true, config: {} };
+          }
+          return { ok: true };
+        },
+        onMessage: { addListener: (fn) => { onMessageListener = fn; } },
+      },
+      storage: {
+        onChanged: { addListener: () => {} },
+      },
+    };
+
+    const topWindow = { location: { hostname: "example.com" } };
+    const win = isTopFrame ? topWindow : { location: { hostname: "embed.example.com" } };
+    win.self = win;
+    win.top = topWindow;
+    win.innerWidth = 1280;
+    win.innerHeight = 800;
+    win.getComputedStyle = () => ({ backgroundColor: "rgb(255, 255, 255)" });
+    win.matchMedia = () => ({ matches: false });
+    win.getSelection = () => ({ isCollapsed: true, rangeCount: 0 });
+
+    const sandbox = {
+      browser: mockBrowser,
+      window: win,
+      document: doc,
+      navigator: { platform: "MacIntel", userAgent: "Mozilla/5.0 Safari" },
+      Element: class {},
+      Set,
+      Map,
+      WeakSet,
+      WeakMap,
+      Date,
+      setTimeout,
+      clearTimeout,
+      console,
+    };
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(sharedSrc, sandbox, { filename: "shared.js" });
+    vm.runInNewContext(contentSrc, sandbox, { filename: "content.js" });
+    return { onMessageListener };
+  }
+
+  const topFrame = createContentSandbox({ isTopFrame: true });
+  assert.equal(typeof topFrame.onMessageListener, "function");
+
+  const statePromise = topFrame.onMessageListener({ type: "HY_GET_PAGE_TRANSLATE_STATE" }, null);
+  assert.ok(statePromise && typeof statePromise.then === "function");
+  const stateResp = await statePromise;
+  assert.equal(stateResp.ok, true);
+  assert.equal(stateResp.fabState, "visible");
+
+  const showFabPromise = topFrame.onMessageListener({ type: "HY_SHOW_FAB" }, null);
+  assert.ok(showFabPromise && typeof showFabPromise.then === "function");
+  const showFabResp = await showFabPromise;
+  assert.equal(showFabResp.ok, true);
+  assert.equal(showFabResp.fabState, "visible");
+
+  // Iframe listener must return undefined (never false) so Safari does not short-circuit top frame
+  const subFrame = createContentSandbox({ isTopFrame: false });
+  assert.equal(typeof subFrame.onMessageListener, "function");
+  assert.equal(subFrame.onMessageListener({ type: "HY_GET_PAGE_TRANSLATE_STATE" }, null), undefined);
+  assert.equal(subFrame.onMessageListener({ type: "HY_TOGGLE_PAGE_TRANSLATE" }, null), undefined);
+  assert.equal(subFrame.onMessageListener({ type: "HY_SHOW_FAB" }, null), undefined);
+  assert.equal(subFrame.onMessageListener({ type: "HY_UNKNOWN_MESSAGE" }, null), undefined);
+});
+
+test("build_safari.mjs parses CLI options, builds Xcode args, and brands generated Xcode project", () => {
+  const parsed = parseArgs(["--package-macos", "--package-ios-unsigned", "--dist-dir", "/tmp/d"]);
+  assert.equal(parsed.packageMacos, true);
+  assert.equal(parsed.packageIosUnsigned, true);
+  assert.equal(parsed.distDir, path.resolve("/tmp/d"));
+
+  const macArgs = buildXcodeBuildArgs({
+    xcodeproj: "/tmp/Hy.xcodeproj",
+    platform: "macos",
+    macosOnly: false,
+  });
+  assert.ok(macArgs.includes("DEVELOPMENT_TEAM="));
+  assert.ok(macArgs.includes("CODE_SIGNING_ALLOWED=NO"));
+  assert.ok(macArgs.includes("Hy-dictionary for Safari (macOS)"));
+
+  const iosArgs = buildXcodeBuildArgs({
+    xcodeproj: "/tmp/Hy.xcodeproj",
+    platform: "ios",
+  });
+  assert.ok(iosArgs.includes("DEVELOPMENT_TEAM="));
+  assert.ok(iosArgs.includes("CODE_SIGNING_ALLOWED=NO"));
+  assert.ok(iosArgs.includes("-sdk"));
+  assert.ok(iosArgs.includes("iphoneos"));
+  assert.ok(iosArgs.includes("generic/platform=iOS"));
+
+  // Synthetic Xcode project fixture customized by customizeSafariXcodeProject
+  const tmpProj = fs.mkdtempSync(path.join(os.tmpdir(), "hy-safari-xcode-"));
+  try {
+    const pbxDir = path.join(tmpProj, "Hy-dictionary for Safari.xcodeproj");
+    const resDir = path.join(tmpProj, "Shared (App)", "Resources");
+    const lprojDir = path.join(resDir, "Base.lproj");
+    const iconsetDir = path.join(tmpProj, "Shared (App)", "Assets.xcassets", "AppIcon.appiconset");
+    const extResDir = path.join(tmpProj, "Shared (Extension)", "Resources");
+    fs.mkdirSync(pbxDir, { recursive: true });
+    fs.mkdirSync(lprojDir, { recursive: true });
+    fs.mkdirSync(iconsetDir, { recursive: true });
+    fs.mkdirSync(extResDir, { recursive: true });
+
+    fs.writeFileSync(
+      path.join(pbxDir, "project.pbxproj"),
+      "buildSettings = {\n  MARKETING_VERSION = 1.0;\n};\n",
+      "utf8"
+    );
+    fs.writeFileSync(path.join(resDir, "Icon.png"), "placeholder", "utf8");
+    fs.writeFileSync(path.join(extResDir, "Icon.png"), "ext-icon-keep", "utf8");
+    fs.writeFileSync(path.join(lprojDir, "Main.html"), "<html>old</html>", "utf8");
+    fs.writeFileSync(path.join(resDir, "Style.css"), "body {}", "utf8");
+    fs.writeFileSync(
+      path.join(iconsetDir, "Contents.json"),
+      JSON.stringify({
+        images: [
+          { idiom: "mac", size: "128x128", scale: "1x" },
+          { idiom: "ios-marketing", size: "1024x1024", scale: "1x", filename: "AppIcon1024.png" },
+        ],
+      }),
+      "utf8"
+    );
+
+    const repoRoot = path.resolve(EXT_ROOT, "..");
+    const report = customizeSafariXcodeProject({
+      projectDir: tmpProj,
+      repoRoot,
+      version: "0.1.1",
+    });
+    assert.equal(report.versionUpdated, true);
+    assert.equal(report.hostIconsReplaced, 1);
+    assert.equal(report.appIconSlotsUpdated, 2);
+    assert.equal(report.mainHtmlUpdated, true);
+    assert.equal(report.styleCssUpdated, true);
+
+    const updatedPbx = fs.readFileSync(path.join(pbxDir, "project.pbxproj"), "utf8");
+    assert.ok(updatedPbx.includes("MARKETING_VERSION = 0.1.1;"));
+
+    const expectedHostIcon = fs.readFileSync(
+      path.join(repoRoot, "assets", "brand", "logo_a2", "png", "logo_a2_256.png")
+    );
+    assert.deepEqual(fs.readFileSync(path.join(resDir, "Icon.png")), expectedHostIcon);
+    assert.equal(fs.readFileSync(path.join(extResDir, "Icon.png"), "utf8"), "ext-icon-keep");
+
+    const updatedContents = JSON.parse(fs.readFileSync(path.join(iconsetDir, "Contents.json"), "utf8"));
+    for (const img of updatedContents.images) {
+      assert.ok(img.filename);
+      const pngBytes = fs.readFileSync(path.join(iconsetDir, img.filename));
+      assert.equal(pngBytes.subarray(0, 4).toString("hex"), "89504e47");
+    }
+
+    const html = fs.readFileSync(path.join(lprojDir, "Main.html"), "utf8");
+    for (const token of [
+      "open-preferences",
+      "platform-mac",
+      "platform-ios",
+      "state-on",
+      "state-off",
+      "state-unknown",
+      "v0.1.1",
+    ]) {
+      assert.ok(html.includes(token), `Main.html missing expected token: ${token}`);
+    }
+  } finally {
+    fs.rmSync(tmpProj, { recursive: true, force: true });
+  }
 });

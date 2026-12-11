@@ -4,6 +4,8 @@ on:
   push:
     paths:
       - 'extension/**'
+      - 'extension/safari/**'
+      - 'assets/brand/logo_a2/**'
       - 'app/src-tauri/src/bridge.rs'
       - 'app/src-tauri/src/lib.rs'
       - 'app/ui/**'
@@ -11,6 +13,8 @@ on:
   pull_request:
     paths:
       - 'extension/**'
+      - 'extension/safari/**'
+      - 'assets/brand/logo_a2/**'
       - 'app/src-tauri/src/bridge.rs'
       - 'app/src-tauri/src/lib.rs'
       - 'app/ui/**'
@@ -111,7 +115,7 @@ jobs:
         run: node app/scripts/check_ui.mjs
 
   safari-web-extension-check:
-    name: Safari Web Extension Build Check (macos-latest)
+    name: Safari Web Extension Build & Package (macos-latest)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
@@ -126,5 +130,53 @@ jobs:
           xcodebuild -version
           xcrun --find safari-web-extension-converter
 
-      - name: Convert Safari MV3 bundle and verify macOS Xcode build
-        run: node extension/scripts/build_safari.mjs --verify-xcodebuild
+      - name: Configure macOS Safari code signing
+        env:
+          SECRET_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          SECRET_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          SECRET_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          if [ -n "$SECRET_APPLE_CERTIFICATE" ] && [ -n "$SECRET_APPLE_SIGNING_IDENTITY" ]; then
+            echo "Configuring Developer ID code signing keychain..."
+            KEYCHAIN_NAME="hy-safari-signing.keychain-db"
+            KEYCHAIN_PASS="hy-safari-temp-pass-$(date +%s)"
+            printf '%s' "$SECRET_APPLE_CERTIFICATE" | tr -d '\r\n' | base64 --decode > /tmp/hy-safari-cert.p12
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_NAME"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_NAME"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_NAME"
+            security import /tmp/hy-safari-cert.p12 -k "$KEYCHAIN_NAME" -P "$SECRET_APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_NAME"
+            security list-keychains -d user -s "$KEYCHAIN_NAME" login.keychain-db
+            printf 'APPLE_SIGNING_IDENTITY=%s\n' "$SECRET_APPLE_SIGNING_IDENTITY" >> "$GITHUB_ENV"
+            printf 'HY_SAFARI_KEYCHAIN=%s\n' "$KEYCHAIN_NAME" >> "$GITHUB_ENV"
+          else
+            echo "APPLE_CERTIFICATE/APPLE_SIGNING_IDENTITY not set; using ad-hoc signing (-)."
+            echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
+          fi
+
+      - name: Convert Safari MV3 bundle and package macOS & iOS builds
+        run: node extension/scripts/build_safari.mjs --package-macos --package-ios-unsigned
+
+      - name: Clean up temporary macOS signing keychain
+        if: always()
+        run: |
+          rm -f /tmp/hy-safari-cert.p12
+          if [ -n "${HY_SAFARI_KEYCHAIN:-}" ]; then
+            security delete-keychain "$HY_SAFARI_KEYCHAIN" >/dev/null 2>&1 || true
+          fi
+
+      - name: Upload macOS Safari Web Extension artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hy-dictionary-safari-macos
+          path: |
+            extension/dist/hy-dictionary-safari-macos-v*.zip
+            extension/dist/hy-dictionary-safari-macos-v*.dmg
+          if-no-files-found: error
+
+      - name: Upload unsigned iOS Safari Web Extension IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: hy-dictionary-safari-ios-unsigned-ipa
+          path: extension/dist/hy-dictionary-safari-ios-v*-unsigned.ipa
+          if-no-files-found: error

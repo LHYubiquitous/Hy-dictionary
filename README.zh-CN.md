@@ -267,5 +267,5 @@ npx tauri build
 - 产品规格与设计决策：[PRD.md](PRD.md) · [CrossPlatform_Dictionary_PRD_v0.2.md](CrossPlatform_Dictionary_PRD_v0.2.md) · [DECISIONS.md](DECISIONS.md) · [ARCHITECTURE.md](ARCHITECTURE.md)
 - 开发进度与验证记录：[STATUS.md](STATUS.md) · [ROADMAP.md](ROADMAP.md) · [LICENSE_AUDIT.md](LICENSE_AUDIT.md)
 - 下一阶段并行研发计划：
-  - **浏览器插件（Chrome/Edge/Brave MV3 + Safari 混合模式）**：[docs/PLAN_BROWSER_EXTENSION.md](docs/PLAN_BROWSER_EXTENSION.md)
+  - **浏览器插件（Chrome/Edge/Brave MV3 + Safari macOS/iOS）**：[docs/PLAN_BROWSER_EXTENSION.md](docs/PLAN_BROWSER_EXTENSION.md) · [Safari 扩展使用与打包指南](extension/safari/README.md)
   - **移动端（iOS + Android · Tauri 2 Mobile）**：[docs/PLAN_MOBILE.md](docs/PLAN_MOBILE.md)
