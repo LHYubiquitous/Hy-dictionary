@@ -16,12 +16,28 @@ npx tauri android build --apk --target aarch64 --debug
 ```
 
 Included native integrations:
-- **`HyMobilePlugin.kt`:** Hardware-backed `AndroidKeyStore` (`AES/GCM/NoPadding`, 256-bit) encrypted `SharedPreferences` for AI & DeepL API keys (zero third-party Gradle libraries).
-- **`MainActivity.kt` + `AndroidManifest.xml`:**
+- **`HyMobilePlugin.kt`:**
+  - Hardware-backed `AndroidKeyStore` (`AES/GCM/NoPadding`, 256-bit) encrypted `SharedPreferences` for AI & DeepL API keys (zero third-party Gradle libraries).
+  - `resolveDisplayName`: Queries `ContentResolver` (`OpenableColumns.DISPLAY_NAME`) for opaque Android SAF `content://` URIs (e.g. MIUI / HyperOS File Manager numeric URIs).
+  - `shareExportFile`: Writes exported bilingual `.md`/`.html` files into cache (`exports/`) and launches Android's native Share Sheet via `FileProvider`.
+- **`MainActivity.kt` + `AndroidManifest.xml` + `file_paths.xml`:**
+  - Native `WindowInsetsCompat` (`systemBars | displayCutout | ime`) padding so Android 15 / HyperOS edge-to-edge mode never overlaps WebView UI.
+  - Optional `CAMERA` permission + Android 11+ `IMAGE_CAPTURE` `<queries>` for Photo Translate capture.
   - `ACTION_PROCESS_TEXT` ("Look up in Hy-dictionary" directly from any Android app's text selection menu).
-  - `ACTION_SEND` (`text/plain` share sheet lookup).
+  - `ACTION_SEND` (`text/plain` share sheet lookup, including `text/plain; charset=utf-8`).
   - `hydict://lookup?q=...` deep link (`singleTask` launch mode).
   - `usesCleartextTraffic="true"` for Android WebView `http://hyres.localhost/<source_id>/...` custom protocol and optional LAN Ollama/LM Studio endpoints.
+
+### Signed Release APK (Xiaomi / Redmi & General Android Sideloading)
+
+To produce a signed `arm64-v8a` Release APK (without the `.debug` applicationId suffix) in GitHub Actions `Mobile CI`, generate a local upload keystore once and add 4 repository secrets:
+
+```bash
+keytool -genkey -v -keystore hy-release.keystore -alias hy-release -keyalg RSA -keysize 2048 -validity 10000
+base64 -i hy-release.keystore | pbcopy   # paste into ANDROID_KEYSTORE_BASE64
+```
+
+Required GitHub Actions Secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Never commit `.keystore` files or passwords to Git.
 
 ## iOS (iOS 15+, arm64 Simulator / Device)
 

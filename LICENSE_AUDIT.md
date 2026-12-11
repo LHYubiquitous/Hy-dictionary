@@ -52,3 +52,29 @@ Dictionary content, code, model weights and translations have separate rights. A
 - `objc2-app-kit 0.3.2`: `Zlib OR Apache-2.0 OR MIT`
 - `objc2-foundation 0.3.2`: `MIT`
 All reported permissive license expressions compatible with redistribution.
+
+## Open-source dictionary engine, starter pack & domain packs (`feat/open-dict-packs`), macOS, 2026-12-10
+
+### Newly added Rust dependencies in `hy-core` (`core/Cargo.toml` / `core/Cargo.lock`)
+- `flate2 1.1.11` (`default-features = false, features = ["rust_backend"]`): `MIT OR Apache-2.0` (pure-Rust gzip/deflate for `.hydict.*.gz` and StarDict `.dict.dz` / `.idx.gz`; zero native C dependencies)
+- `crc32fast 1.5.6`: `MIT OR Apache-2.0`
+- `simd-adler32 0.3.10`: `MIT`
+- Zero new crates added to `app/src-tauri/Cargo.toml` (SHA-256 pack verification uses a self-contained pure-Rust FIPS 180-4 implementation verified against NIST vectors).
+
+### Bundled & downloadable open-source dictionary packs (zero commercial MDX/MDD data)
+- Upstream `skywind3000/ECDICT` `LICENSE` was retrieved on 2026-12-10 and confirmed as `MIT License` (`Copyright (c) 2025 Linwei`).
+- Full upstream `skywind3000/ECDICT` `ecdict.csv` (770,611 entries, 66,009,548 bytes) and official MDBG `CC-CEDICT` `cedict_1_0_ts_utf-8_mdbg.txt.gz` (125,568 entries, 3,990,591 bytes, `CC BY-SA 4.0`) were downloaded to ignored `.tools/scratch/ecdict/` and SHA-256 verified on 2026-12-11.
+- `scripts/build_starter_dict.py` reproducibly filtered `skywind3000/ECDICT` (`ecdict.csv`, `MIT`) merged with `scripts/starter_seed_en_zh.tsv` (`MIT`) into the bundled 45,000-entry core starter pack (`2.86 MiB`, strictly `<= 4 MiB`).
+
+| Pack ID | File | Entries | Size (bytes) | License | Attribution | SHA-256 |
+| --- | --- | ---: | ---: | --- | --- | --- |
+| `hy-starter-en-zh` | `app/src-tauri/resources/starter-en-zh.hydict.tsv.gz` | 45,000 | 3,003,792 | MIT | ECDICT (`https://github.com/skywind3000/ECDICT`) | `e2f2e7762b52c8a193f464fdd45d525e6f2040404669b3c4fda252efd2f9d4eb` |
+| `cs-terms` | `app/src-tauri/resources/packs/cs-terms.hydict.tsv.gz` | 4,034 | 74,318 | MIT | ECDICT `[计]` + curated CS glossary (`scripts/build_domain_packs.py`) | `1068281b506ac89dda150949fc7a2f33a9d0e08353584416032bee20de681b3e` |
+| `math-stats` | `app/src-tauri/resources/packs/math-stats.hydict.tsv.gz` | 216 | 9,526 | MIT | ECDICT `[数]`/`[统]` + curated Math & Stats glossary (`scripts/build_domain_packs.py`) | `3c9bfb0f0a9c8d44270ad6bdaa80302fa0455717ece9cb73e165e77ef4f9b396` |
+| `ml-ai` | `app/src-tauri/resources/packs/ml-ai.hydict.tsv.gz` | 194 | 9,227 | MIT | ECDICT + curated AI/ML glossary (`scripts/build_domain_packs.py`) | `d9c143e13d3e22bd609b74057c1bc0d0e1c2d21f361c7a8215ac36edb303e6b6` |
+| `medicine-core` | `app/src-tauri/resources/packs/medicine-core.hydict.tsv.gz` | 3,500 | 73,360 | MIT | ECDICT `[医]` (`https://github.com/skywind3000/ECDICT`) | `bf100b8299aea299a4b837132df4e075567e09afe2d3f8f3abfc7709ecee9bc3` |
+| `finance-core` | `app/src-tauri/resources/packs/finance-core.hydict.tsv.gz` | 3,000 | 55,546 | MIT | ECDICT `[经]` (`https://github.com/skywind3000/ECDICT`) | `b9034e9d9f4554080934cea9f52473af7a9d69eff879cbdf16033a9f46ef8847` |
+| `law-core` | `app/src-tauri/resources/packs/law-core.hydict.tsv.gz` | 2,500 | 61,423 | MIT | ECDICT `[法]` (`https://github.com/skywind3000/ECDICT`) | `81207d1274d0d17c332de9629b34c03ab6c0693845828209f875129e4591fe60` |
+| `ru-zh-core` | `app/src-tauri/resources/packs/ru-zh-core.hydict.tsv.gz` | 100 | 4,094 | MIT | Hy-dictionary curated RU-ZH vocabulary (`scripts/build_domain_packs.py`) | `2cbe3948fe9f4808c8c66d6f3e790269fbe416ec044a9c055972098c6bb6da2b` |
+| `ecdict-full` | Remote download (`ecdict.csv`) | 770,611 | 66,009,548 | MIT | `https://github.com/skywind3000/ECDICT` | `d1ecbdf9ee2b920afb6f430ca6b6bb9f559588cf0dff86e04bd255f9390843cc` |
+| `cc-cedict` | Remote download (`cedict_1_0_ts_utf-8_mdbg.txt.gz`) | 125,568 | 3,990,591 | CC BY-SA 4.0 | `https://www.mdbg.net/chinese/dictionary?page=cc-cedict` | `9d0a4298c2fb70f2a6b2dcbfa5f9389628be79c42282f9e8511fc4201577b477` |

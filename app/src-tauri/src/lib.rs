@@ -16,6 +16,7 @@ mod ai;
 mod bridge;
 mod clipboard;
 mod clipboard_watch;
+mod dict_packs;
 mod doc_translate;
 mod history;
 mod http;
@@ -27,6 +28,7 @@ mod translate;
 mod vision;
 use ai::{AiConfig, AiConfigView, AiProfile, AiSupplementResponse};
 use clipboard_watch::ClipboardSettings;
+use dict_packs::PackStatusDto;
 use doc_translate::{
     BlockTranslateResponse, DocBlock, DocBlockTranslation, LoadedDocument, LoadedPdfMeta,
     PdfTextItem,
@@ -46,6 +48,7 @@ struct Inner {
     history_path: PathBuf,
     clipboard_path: PathBuf,
     app_data_dir: PathBuf,
+    resource_dir: Option<PathBuf>,
     index_dir: PathBuf,
     open: HashMap<u32, Result<Dictionary, String>>,
     resources: HashMap<u32, ResourceStore>,
@@ -58,10 +61,33 @@ struct Inner {
     history: HistoryStore,
     clipboard: ClipboardSettings,
     popup_pinned: bool,
+    popup_shown_at: Option<std::time::Instant>,
+    pending_popup_query: Option<String>,
     self_copy_guard: Option<(std::time::Instant, String)>,
 }
 
 struct AppState(Arc<Mutex<Inner>>);
+
+struct PackCancelState(Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>);
+
+struct PackCancelGuard<'a> {
+    map: &'a Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>,
+    pack_id: String,
+    token: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for PackCancelGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.map.lock() {
+            if guard
+                .get(&self.pack_id)
+                .is_some_and(|existing| Arc::ptr_eq(existing, &self.token))
+            {
+                guard.remove(&self.pack_id);
+            }
+        }
+    }
+}
 
 #[cfg(desktop)]
 struct BridgeState(Mutex<bridge::BridgeManager>);
@@ -110,6 +136,17 @@ struct SourceDto {
     display_enabled: bool,
     priority: i32,
     top_n: Option<usize>,
+    format: &'static str,
+    pack_id: Option<String>,
+    license: Option<String>,
+    attribution_url: Option<String>,
+    is_builtin: bool,
+}
+
+#[derive(Serialize)]
+struct PackActionResult {
+    sources: Vec<SourceDto>,
+    packs: Vec<PackStatusDto>,
 }
 
 fn to_dto(source_id: u32, source_name: &str, hit: Hit) -> (u8, HitDto) {
@@ -168,6 +205,11 @@ fn sources_dto(inner: &Inner) -> Vec<SourceDto> {
             display_enabled: s.controls.display_enabled,
             priority: s.controls.priority,
             top_n: s.controls.top_n,
+            format: s.format.label(),
+            pack_id: s.pack_id.clone(),
+            license: s.license.clone(),
+            attribution_url: s.attribution_url.clone(),
+            is_builtin: s.is_builtin,
         })
         .collect()
 }
@@ -213,44 +255,55 @@ async fn import_dictionary(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<SourceDto>, String> {
-    import_dictionary_files(path, None, app, state).await
+    import_dictionary_files(Some(path), None, None, app, state).await
 }
 
 #[tauri::command]
 async fn import_dictionary_files(
-    mdx_path: String,
+    mdx_path: Option<String>,
     extra_paths: Option<Vec<String>>,
+    paths: Option<Vec<String>>,
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<SourceDto>, String> {
-    let use_managed_copy = platform::is_mobile()
-        || mdx_path.starts_with("content://")
-        || mdx_path.starts_with("file://");
-
     let (index_dir, app_data_dir, existing_snapshot) = {
         let inner = lock(&state)?;
         let snapshot = Catalog::load(&inner.catalog_path).unwrap_or_default();
         (inner.index_dir.clone(), inner.app_data_dir.clone(), snapshot)
     };
-    let extras = extra_paths.unwrap_or_default();
     let app_clone = app.clone();
 
-    let (source, opened, store) = tauri::async_runtime::spawn_blocking(move || {
+    let (source, opened, store, use_managed_copy) = tauri::async_runtime::spawn_blocking(move || {
+        let (resolved_mdx, resolved_extras) = if let Some(all_paths) = paths.filter(|v| !v.is_empty()) {
+            mobile_import::partition_picked_files_with(&all_paths, &mut |u| {
+                mobile_bridge::resolve_display_name(u)
+            })?
+        } else {
+            let mdx = mdx_path
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| "No dictionary file selected.".to_owned())?;
+            (mdx, extra_paths.unwrap_or_default())
+        };
+
+        let use_managed_copy = platform::is_mobile()
+            || resolved_mdx.starts_with("content://")
+            || resolved_mdx.starts_with("file://");
+
         let source = if use_managed_copy {
             mobile_import::stage_and_install_managed(
                 &app_data_dir,
                 &existing_snapshot,
-                &mdx_path,
-                &extras,
+                &resolved_mdx,
+                &resolved_extras,
                 |p| mobile_import::open_picked_file(&app_clone, p),
             )?
         } else {
-            let mdx_input = PathBuf::from(&mdx_path);
+            let mdx_input = PathBuf::from(&resolved_mdx);
             catalog::inspect(&mdx_input).map_err(|e| describe(&e))?
         };
         let opened = open_source(&index_dir, &source.mdx);
         let store = ResourceStore::open_for_source(&source.mdx, source.mdd.as_deref());
-        Ok::<_, String>((source, opened, store))
+        Ok::<_, String>((source, opened, store, use_managed_copy))
     })
     .await
     .map_err(|e| format!("import task failed: {e}"))??;
@@ -328,9 +381,184 @@ fn remove_source(id: u32, state: tauri::State<AppState>) -> Result<Vec<SourceDto
     inner.resources.remove(&id);
     inner.catalog.save(&inner.catalog_path)?;
     if let Some(src) = removed {
-        mobile_import::cleanup_managed_source_files(&inner.app_data_dir, &src.mdx);
+        if let Some(ref pid) = src.pack_id {
+            dict_packs::uninstall_pack_files(&inner.app_data_dir, pid);
+        } else {
+            mobile_import::cleanup_managed_source_files(&inner.app_data_dir, &src.mdx);
+        }
     }
     Ok(sources_dto(&inner))
+}
+
+#[tauri::command]
+fn list_dict_packs(state: tauri::State<AppState>) -> Result<Vec<PackStatusDto>, String> {
+    let inner = lock(&state)?;
+    Ok(dict_packs::list_pack_statuses(
+        &inner.app_data_dir,
+        inner.resource_dir.as_deref(),
+        &inner.catalog,
+    ))
+}
+
+#[tauri::command]
+async fn refresh_dict_packs_manifest(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<PackStatusDto>, String> {
+    let app_data_dir = {
+        let inner = lock(&state)?;
+        inner.app_data_dir.clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || dict_packs::refresh_manifest(&app_data_dir, None))
+        .await
+        .map_err(|e| format!("Manifest refresh task failed: {e}"))??;
+    let inner = lock(&state)?;
+    Ok(dict_packs::list_pack_statuses(
+        &inner.app_data_dir,
+        inner.resource_dir.as_deref(),
+        &inner.catalog,
+    ))
+}
+
+#[tauri::command]
+async fn install_dict_pack(
+    pack_id: String,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    cancels: tauri::State<'_, PackCancelState>,
+) -> Result<PackActionResult, String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (app_data_dir, resource_dir, index_dir, pack_spec) = {
+        let inner = lock(&state)?;
+        if inner.catalog.find_by_pack_id(&pack_id).is_some() {
+            return Err("Dictionary pack is already installed.".to_owned());
+        }
+        let manifest = dict_packs::load_manifest(&inner.app_data_dir);
+        let spec = manifest
+            .packs
+            .into_iter()
+            .find(|p| p.id == pack_id)
+            .ok_or_else(|| format!("Unknown dictionary pack `{pack_id}`"))?;
+        (
+            inner.app_data_dir.clone(),
+            inner.resource_dir.clone(),
+            inner.index_dir.clone(),
+            spec,
+        )
+    };
+
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    {
+        let mut map = cancels
+            .0
+            .lock()
+            .map_err(|_| "pack cancel state poisoned".to_owned())?;
+        if map.contains_key(&pack_id) {
+            return Err("Download already in progress for this pack.".to_owned());
+        }
+        map.insert(pack_id.clone(), Arc::clone(&cancel_flag));
+    }
+    let _cancel_guard = PackCancelGuard {
+        map: &cancels.0,
+        pack_id: pack_id.clone(),
+        token: Arc::clone(&cancel_flag),
+    };
+
+    let app_for_ev = app.clone();
+    let app_data_for_task = app_data_dir.clone();
+    let cancel_for_task = Arc::clone(&cancel_flag);
+    let (source, opened, store) = tauri::async_runtime::spawn_blocking(move || {
+        let source = dict_packs::install_pack_to_storage_cancellable(
+            &app_data_for_task,
+            resource_dir.as_deref(),
+            &pack_spec,
+            Some(Arc::clone(&cancel_for_task)),
+            |ev| {
+                let _ = app_for_ev.emit("dict-pack-progress", ev);
+            },
+        )?;
+        if cancel_for_task.load(Ordering::Relaxed) {
+            if let Some(ref pid) = source.pack_id {
+                dict_packs::uninstall_pack_files(&app_data_for_task, pid);
+            }
+            return Err(http::DOWNLOAD_CANCELLED_ERR.to_owned());
+        }
+        let opened = open_source(&index_dir, &source.mdx);
+        let store = ResourceStore::open_for_source(&source.mdx, source.mdd.as_deref());
+        Ok::<_, String>((source, opened, store))
+    })
+    .await
+    .map_err(|e| format!("Pack install task failed: {e}"))??;
+
+    if cancel_flag.load(Ordering::Relaxed) {
+        if let Some(ref pid) = source.pack_id {
+            dict_packs::uninstall_pack_files(&app_data_dir, pid);
+        }
+        return Err(http::DOWNLOAD_CANCELLED_ERR.to_owned());
+    }
+
+    let mut inner = lock(&state)?;
+    let id = match inner.catalog.add(source.clone()) {
+        Ok(id) => id,
+        Err(e) => {
+            if let Some(ref pid) = source.pack_id {
+                dict_packs::uninstall_pack_files(&inner.app_data_dir, pid);
+            }
+            return Err(describe(&e));
+        }
+    };
+    inner.open.insert(id, opened);
+    inner.resources.insert(id, store);
+    inner.catalog.save(&inner.catalog_path)?;
+    Ok(PackActionResult {
+        sources: sources_dto(&inner),
+        packs: dict_packs::list_pack_statuses(
+            &inner.app_data_dir,
+            inner.resource_dir.as_deref(),
+            &inner.catalog,
+        ),
+    })
+}
+
+#[tauri::command]
+fn cancel_dict_pack_install(
+    pack_id: String,
+    cancels: tauri::State<'_, PackCancelState>,
+) -> Result<bool, String> {
+    use std::sync::atomic::Ordering;
+    let map = cancels
+        .0
+        .lock()
+        .map_err(|_| "pack cancel state poisoned".to_owned())?;
+    if let Some(flag) = map.get(&pack_id) {
+        flag.store(true, Ordering::Relaxed);
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+fn uninstall_dict_pack(
+    pack_id: String,
+    state: tauri::State<AppState>,
+) -> Result<PackActionResult, String> {
+    let mut inner = lock(&state)?;
+    if let Some(id) = inner.catalog.find_by_pack_id(&pack_id).map(|s| s.id) {
+        inner.catalog.remove(id);
+        inner.open.remove(&id);
+        inner.resources.remove(&id);
+    }
+    dict_packs::uninstall_pack_files(&inner.app_data_dir, &pack_id);
+    inner.catalog.save(&inner.catalog_path)?;
+    Ok(PackActionResult {
+        sources: sources_dto(&inner),
+        packs: dict_packs::list_pack_statuses(
+            &inner.app_data_dir,
+            inner.resource_dir.as_deref(),
+            &inner.catalog,
+        ),
+    })
 }
 
 #[tauri::command]
@@ -1102,7 +1330,7 @@ fn set_clipboard_settings(
     app: tauri::AppHandle,
     state: tauri::State<AppState>,
 ) -> Result<ClipboardSettings, String> {
-    settings.double_window_ms = settings.double_window_ms.clamp(250, 1500);
+    settings.double_window_ms = settings.double_window_ms.clamp(250, 2000);
     if settings.trigger_mode != "single" && settings.trigger_mode != "double" {
         settings.trigger_mode = "double".to_owned();
     }
@@ -1133,6 +1361,15 @@ fn set_popup_pinned(pinned: bool, state: tauri::State<AppState>) -> Result<bool,
     let mut inner = lock(&state)?;
     inner.popup_pinned = pinned;
     Ok(pinned)
+}
+
+#[tauri::command]
+fn take_pending_popup_query(state: tauri::State<AppState>) -> Option<String> {
+    state
+        .0
+        .lock()
+        .ok()
+        .and_then(|mut g| g.pending_popup_query.take())
 }
 
 #[tauri::command]
@@ -1167,50 +1404,97 @@ fn open_in_main_tab(query: String, app: tauri::AppHandle) -> Result<(), String> 
 }
 
 #[cfg(desktop)]
-fn show_popup_near_cursor(app: &tauri::AppHandle, query: String) {
-    let Some(pop) = app.get_webview_window("popup") else {
-        return;
-    };
-    let _ = pop.emit("popup-query", query);
+fn show_popup_near_cursor(app: &tauri::AppHandle, inner: &Arc<Mutex<Inner>>, query: String) {
+    if let Ok(mut guard) = inner.lock() {
+        guard.pending_popup_query = Some(query.clone());
+        guard.popup_shown_at = Some(std::time::Instant::now());
+    }
+    let app_handle = app.clone();
+    let q_main = query.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(pop) = app_handle.get_webview_window("popup") else {
+            return;
+        };
 
-    // Position popup near cursor with multi-monitor clamping so it never clips off-screen.
-    if let Ok(cursor) = app.cursor_position() {
-        let pop_size = pop
-            .outer_size()
-            .unwrap_or(tauri::PhysicalSize { width: 800, height: 580 });
-        let scale = pop.scale_factor().unwrap_or(1.0);
-        let offset = (14.0 * scale) as i32;
-        let margin = (12.0 * scale) as i32;
-        let mut x = cursor.x as i32 + offset;
-        let mut y = cursor.y as i32 + offset;
+        // Position popup near cursor with multi-monitor clamping so it never clips off-screen.
+        if let Ok(cursor) = app_handle.cursor_position() {
+            let pop_size = pop
+                .outer_size()
+                .unwrap_or(tauri::PhysicalSize { width: 800, height: 580 });
+            let scale = pop.scale_factor().unwrap_or(1.0);
+            let offset = (14.0 * scale) as i32;
+            let margin = (12.0 * scale) as i32;
+            let mut x = cursor.x as i32 + offset;
+            let mut y = cursor.y as i32 + offset;
 
-        if let Ok(monitors) = pop.available_monitors() {
-            if let Some(mon) = monitors.into_iter().find(|m| {
-                let p = m.position();
-                let s = m.size();
-                cursor.x >= p.x as f64
-                    && cursor.x < (p.x + s.width as i32) as f64
-                    && cursor.y >= p.y as f64
-                    && cursor.y < (p.y + s.height as i32) as f64
-            }) {
-                let mp = mon.position();
-                let ms = mon.size();
-                let max_x = mp.x + ms.width as i32 - pop_size.width as i32 - margin;
-                let max_y = mp.y + ms.height as i32 - pop_size.height as i32 - margin;
-                if x > max_x {
-                    x = (cursor.x as i32 - pop_size.width as i32 - offset).max(mp.x + margin);
+            if let Ok(monitors) = pop.available_monitors() {
+                if let Some(mon) = monitors.into_iter().find(|m| {
+                    let p = m.position();
+                    let s = m.size();
+                    cursor.x >= p.x as f64
+                        && cursor.x < (p.x + s.width as i32) as f64
+                        && cursor.y >= p.y as f64
+                        && cursor.y < (p.y + s.height as i32) as f64
+                }) {
+                    let mp = mon.position();
+                    let ms = mon.size();
+                    let max_x = mp.x + ms.width as i32 - pop_size.width as i32 - margin;
+                    let max_y = mp.y + ms.height as i32 - pop_size.height as i32 - margin;
+                    if x > max_x {
+                        x = (cursor.x as i32 - pop_size.width as i32 - offset).max(mp.x + margin);
+                    }
+                    if y > max_y {
+                        y = (cursor.y as i32 - pop_size.height as i32 - offset).max(mp.y + margin);
+                    }
+                    x = x.clamp(mp.x + margin, max_x.max(mp.x + margin));
+                    y = y.clamp(mp.y + margin, max_y.max(mp.y + margin));
                 }
-                if y > max_y {
-                    y = (cursor.y as i32 - pop_size.height as i32 - offset).max(mp.y + margin);
-                }
-                x = x.clamp(mp.x + margin, max_x.max(mp.x + margin));
-                y = y.clamp(mp.y + margin, max_y.max(mp.y + margin));
+            }
+            let _ = pop.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y }));
+        }
+        let _ = pop.set_always_on_top(true);
+        clipboard_watch::activate_app_for_popup();
+        let _ = pop.show();
+        let _ = pop.set_focus();
+        let _ = pop.emit("popup-query", q_main);
+    });
+
+    // Follow-up emit for first-ever popup reveal when WKWebView finishes attaching JS listeners.
+    let app_retry = app.clone();
+    let inner_retry = Arc::clone(inner);
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        let still_pending = inner_retry
+            .lock()
+            .ok()
+            .and_then(|g| g.pending_popup_query.clone());
+        if let Some(q) = still_pending {
+            if let Some(pop) = app_retry.get_webview_window("popup") {
+                let _ = pop.emit("popup-query", q);
             }
         }
-        let _ = pop.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y }));
+    });
+}
+
+#[cfg(desktop)]
+fn read_clipboard_event_on_main(app: &tauri::AppHandle) -> (Option<String>, Option<String>) {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    if app
+        .run_on_main_thread(move || {
+            let frontmost = clipboard_watch::frontmost_app_id();
+            let text = if clipboard_watch::is_blocked_frontmost_app(frontmost.as_deref()) {
+                None
+            } else {
+                clipboard_watch::read_clipboard_native()
+            };
+            let _ = tx.send((frontmost, text));
+        })
+        .is_err()
+    {
+        return (None, None);
     }
-    let _ = pop.show();
-    let _ = pop.set_focus();
+    rx.recv_timeout(std::time::Duration::from_millis(400))
+        .unwrap_or((None, None))
 }
 
 #[cfg(desktop)]
@@ -1221,7 +1505,7 @@ fn spawn_clipboard_watcher(app: tauri::AppHandle, inner: Arc<Mutex<Inner>>) {
         let mut was_enabled = false;
 
         loop {
-            std::thread::sleep(std::time::Duration::from_millis(120));
+            std::thread::sleep(std::time::Duration::from_millis(60));
             let (settings, self_guard) = {
                 let Ok(guard) = inner.lock() else { continue };
                 (guard.clipboard.clone(), guard.self_copy_guard.clone())
@@ -1246,16 +1530,18 @@ fn spawn_clipboard_watcher(app: tauri::AppHandle, inner: Arc<Mutex<Inner>>) {
             if seq == last_seq {
                 continue;
             }
+            // If user pressed Cmd+C twice faster than one poll tick, count both events so double-copy triggers!
+            let delta = seq.saturating_sub(last_seq).clamp(1, 2);
             last_seq = seq;
 
-            // Privacy guard: ignore copies from Hy-dictionary itself or password managers.
-            let frontmost = clipboard_watch::frontmost_app_id();
+            // Read frontmost app & pasteboard on the main thread (critical on macOS so NSWorkspace is never stale).
+            let (frontmost, raw_opt) = read_clipboard_event_on_main(&app);
             if clipboard_watch::is_blocked_frontmost_app(frontmost.as_deref()) {
                 detector.reset();
                 continue;
             }
 
-            let Some(raw) = clipboard_watch::read_clipboard_native() else {
+            let Some(raw) = raw_opt else {
                 continue;
             };
             let trimmed = raw.trim();
@@ -1265,13 +1551,19 @@ fn spawn_clipboard_watcher(app: tauri::AppHandle, inner: Arc<Mutex<Inner>>) {
                 }
             }
 
-            if let Some(triggered_query) =
-                detector.on_copy_event(trimmed, &settings, std::time::Instant::now())
-            {
+            let now = std::time::Instant::now();
+            let mut triggered_query = None;
+            for _ in 0..delta {
+                if let Some(q) = detector.on_copy_event(trimmed, &settings, now) {
+                    triggered_query = Some(q);
+                    break;
+                }
+            }
+            if let Some(triggered_query) = triggered_query {
                 if settings.action == "main" {
                     let _ = open_in_main_tab(triggered_query, app.clone());
                 } else {
-                    show_popup_near_cursor(&app, triggered_query);
+                    show_popup_near_cursor(&app, &inner, triggered_query);
                 }
             }
         }
@@ -1995,6 +2287,11 @@ fn export_document_bilingual(
     Ok(content)
 }
 
+#[tauri::command]
+fn share_export_file(filename: String, content: String, mime: String) -> Result<bool, String> {
+    mobile_bridge::share_export_file(&filename, &content, &mime)
+}
+
 fn load_translation_settings(path: &std::path::Path) -> TranslationSettings {
     let mut settings: TranslationSettings = std::fs::read_to_string(path)
         .ok()
@@ -2004,17 +2301,33 @@ fn load_translation_settings(path: &std::path::Path) -> TranslationSettings {
     settings
 }
 
+#[cfg(test)]
 fn build_state(app_data_dir: PathBuf) -> AppState {
+    build_state_with_resources(app_data_dir, None)
+}
+
+fn build_state_with_resources(app_data_dir: PathBuf, resource_dir: Option<PathBuf>) -> AppState {
     let catalog_path = app_data_dir.join("catalog.json");
     let settings_path = app_data_dir.join("translation.json");
     let ai_settings_path = app_data_dir.join("ai.json");
     let history_path = app_data_dir.join("history.json");
     let clipboard_path = app_data_dir.join("clipboard.json");
     let index_dir = app_data_dir.join("indexes");
-    let (catalog, load_error) = match Catalog::load(&catalog_path) {
+    let (mut catalog, load_error) = match Catalog::load(&catalog_path) {
         Ok(c) => (c, None),
         Err(e) => (Catalog::default(), Some(e)),
     };
+    if load_error.is_none() {
+        if dict_packs::ensure_starter_dictionary(
+            &app_data_dir,
+            resource_dir.as_deref(),
+            &mut catalog,
+        )
+        .is_some()
+        {
+            let _ = catalog.save(&catalog_path);
+        }
+    }
     let mut open = HashMap::new();
     let mut resources = HashMap::new();
     for s in catalog.sources() {
@@ -2036,6 +2349,7 @@ fn build_state(app_data_dir: PathBuf) -> AppState {
         history_path,
         clipboard_path,
         app_data_dir,
+        resource_dir,
         index_dir,
         open,
         resources,
@@ -2048,6 +2362,8 @@ fn build_state(app_data_dir: PathBuf) -> AppState {
         history,
         clipboard,
         popup_pinned: false,
+        popup_shown_at: None,
+        pending_popup_query: None,
         self_copy_guard: None,
     };
     if let Some(e) = load_error {
@@ -2126,7 +2442,8 @@ pub fn run() {
         })
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
-            let app_state = build_state(dir.clone());
+            let res_dir = app.path().resource_dir().ok();
+            let app_state = build_state_with_resources(dir.clone(), res_dir);
             let inner_arc = Arc::clone(&app_state.0);
             let initial_clip = inner_arc
                 .lock()
@@ -2169,11 +2486,16 @@ pub fn run() {
                             let _ = pop_handle.hide();
                         }
                         tauri::WindowEvent::Focused(false) => {
-                            let pinned = state_for_pop
+                            let (pinned, recently_shown) = state_for_pop
                                 .lock()
-                                .map(|g| g.popup_pinned)
-                                .unwrap_or(false);
-                            if !pinned {
+                                .map(|g| {
+                                    let recent = g.popup_shown_at.is_some_and(|t| {
+                                        t.elapsed() < std::time::Duration::from_millis(500)
+                                    });
+                                    (g.popup_pinned, recent)
+                                })
+                                .unwrap_or((false, false));
+                            if !pinned && !recently_shown {
                                 let _ = pop_handle.hide();
                             }
                         }
@@ -2312,6 +2634,7 @@ pub fn run() {
             }
 
             app.manage(app_state);
+            app.manage(PackCancelState(Mutex::new(HashMap::new())));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -2323,6 +2646,11 @@ pub fn run() {
             remove_source,
             update_source_controls,
             reorder_sources,
+            list_dict_packs,
+            refresh_dict_packs_manifest,
+            install_dict_pack,
+            cancel_dict_pack_install,
+            uninstall_dict_pack,
             get_module_visibility,
             set_module_visibility,
             get_translation_settings,
@@ -2357,6 +2685,7 @@ pub fn run() {
             set_clipboard_settings,
             get_shortcut_status,
             set_popup_pinned,
+            take_pending_popup_query,
             hide_popup,
             open_in_main_tab,
             get_history,
@@ -2378,6 +2707,7 @@ pub fn run() {
             hydrate_pdf_cache,
             reconstruct_pdf_page,
             export_document_bilingual,
+            share_export_file,
             search
         ])
         .build(tauri::generate_context!())
@@ -2430,6 +2760,11 @@ mod tests {
             entry_count: 1,
             resource_count: None,
             controls: SourceControls::default(),
+            format: catalog::SourceFormat::Mdx,
+            pack_id: None,
+            license: None,
+            attribution_url: None,
+            is_builtin: false,
         };
         let id1 = catalog.add(make_src("broken")).unwrap();
         let id2 = catalog.add(make_src("skipped")).unwrap();
@@ -2453,6 +2788,7 @@ mod tests {
             history_path: PathBuf::from("unused_history.json"),
             clipboard_path: PathBuf::from("unused_clipboard.json"),
             app_data_dir: PathBuf::from("unused_dir"),
+            resource_dir: None,
             index_dir: PathBuf::from("unused"),
             open,
             resources: HashMap::new(),
@@ -2465,6 +2801,8 @@ mod tests {
             history: HistoryStore::default(),
             clipboard: ClipboardSettings::default(),
             popup_pinned: false,
+            popup_shown_at: None,
+            pending_popup_query: None,
             self_copy_guard: None,
         };
         let res = execute_search(&inner, "run");
@@ -2537,6 +2875,51 @@ mod tests {
         assert_eq!(ai_res["provenance"], "ai-supplement");
 
         srv.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fresh_launch_starter_lookup_and_user_priority_ranking() {
+        let dir = std::env::temp_dir().join(format!("hy-fresh-starter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let state = build_state(dir.clone());
+        {
+            let inner = state.0.lock().unwrap();
+            assert_eq!(inner.catalog.sources().len(), 1);
+            assert!(inner.catalog.sources()[0].is_builtin);
+            assert_eq!(inner.catalog.sources()[0].license.as_deref(), Some("MIT"));
+
+            for word in ["run", "algorithm", "ephemeral"] {
+                let res = execute_search(&inner, word);
+                assert!(
+                    !res.hits.is_empty(),
+                    "fresh launch must return structured hit for `{word}`"
+                );
+                assert_eq!(
+                    res.hits[0].structured.status,
+                    hy_core::structured::StructuredStatus::Structured
+                );
+            }
+        }
+
+        // Import a user dictionary; it must automatically rank above the built-in starter pack.
+        let user_csv = dir.join("UserCustom.csv");
+        std::fs::write(
+            &user_csv,
+            "headword,translation,definition\nrun,用户自定义跑,User custom definition for run\n",
+        )
+        .unwrap();
+        {
+            let mut inner = state.0.lock().unwrap();
+            import_path(&mut inner, user_csv).unwrap();
+            let res = execute_search(&inner, "run");
+            assert!(res.hits.len() >= 2);
+            assert_eq!(res.hits[0].source_name, "UserCustom");
+            assert!(res.hits[1].source_name.contains("Hy-Core"));
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

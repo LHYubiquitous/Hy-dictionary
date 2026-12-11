@@ -261,8 +261,26 @@ async function runPopupLookup(rawQuery) {
   }
 }
 
+let lastPopupAt = 0;
+
+function handleIncomingPopupQuery(raw) {
+  const q = String(raw || '').trim();
+  if (!q) return;
+  const now = Date.now();
+  if (q === currentQuery && now - lastPopupAt < 500) return;
+  lastPopupAt = now;
+  invoke('take_pending_popup_query').catch(() => {});
+  runPopupLookup(q);
+}
+
 if (window.__TAURI__?.event?.listen) {
   window.__TAURI__.event.listen('popup-query', ({ payload }) => {
-    runPopupLookup(payload);
+    handleIncomingPopupQuery(payload);
   });
 }
+
+invoke('take_pending_popup_query')
+  .then((pending) => {
+    if (pending) handleIncomingPopupQuery(pending);
+  })
+  .catch(() => {});
