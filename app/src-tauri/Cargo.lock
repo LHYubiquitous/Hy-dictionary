@@ -1430,6 +1430,7 @@ name = "hy-core"
 version = "0.1.0"
 dependencies = [
  "mdictlib",
+ "miniz_oxide 0.9.1",
  "serde",
  "serde_json",
 ]
