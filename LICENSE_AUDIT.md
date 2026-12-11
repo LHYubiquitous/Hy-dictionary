@@ -78,3 +78,14 @@ All reported permissive license expressions compatible with redistribution.
 | `ru-zh-core` | `app/src-tauri/resources/packs/ru-zh-core.hydict.tsv.gz` | 100 | 4,094 | MIT | Hy-dictionary curated RU-ZH vocabulary (`scripts/build_domain_packs.py`) | `2cbe3948fe9f4808c8c66d6f3e790269fbe416ec044a9c055972098c6bb6da2b` |
 | `ecdict-full` | Remote download (`ecdict.csv`) | 770,611 | 66,009,548 | MIT | `https://github.com/skywind3000/ECDICT` | `d1ecbdf9ee2b920afb6f430ca6b6bb9f559588cf0dff86e04bd255f9390843cc` |
 | `cc-cedict` | Remote download (`cedict_1_0_ts_utf-8_mdbg.txt.gz`) | 125,568 | 3,990,591 | CC BY-SA 4.0 | `https://www.mdbg.net/chinese/dictionary?page=cc-cedict` | `9d0a4298c2fb70f2a6b2dcbfa5f9389628be79c42282f9e8511fc4201577b477` |
+
+## Android on-device offline translation & network failover (`feat/android-offline-ct2`), macOS, 2026-12-11
+
+### Native Android C++ runtime (`libhy_ct2.so`, `arm64-v8a`, compiled from pinned tags in CI)
+- [`OpenNMT/CTranslate2 v4.5.0`](https://github.com/OpenNMT/CTranslate2/releases/tag/v4.5.0): `MIT` (built statically with `-DWITH_RUY=ON -DOPENMP_RUNTIME=NONE`; bundled submodules: `google/ruy` `Apache-2.0`, `google/cpu_features` `Apache-2.0`, `gabime/spdlog` `MIT`, `cxxopts` `MIT`, `half` `MIT`, `nlohmann/json` `MIT`, `thrust` not enabled). Zero GPL/AGPL components.
+- [`google/sentencepiece v0.2.0`](https://github.com/google/sentencepiece/releases/tag/v0.2.0): `Apache-2.0` (built statically with `SPM_USE_BUILTIN_PROTOBUF=ON`; bundled `protobuf-lite` is `BSD-3-Clause`).
+- `flate2 1.1.11` (`default-features = false, features = ["rust_backend"]`): `MIT OR Apache-2.0` — added as a direct dependency of `app/src-tauri/Cargo.toml` for pure-Rust `.argosmodel` ZIP extraction (`app/src-tauri/src/argos_zip.rs`). Already pinned in `app/src-tauri/Cargo.lock` via `hy-core`; zero new crates downloaded.
+
+### Optional online & offline model endpoints (never bundled in repo or APK)
+- **Argos `.argosmodel` packs (1.9)**: User-triggered on-demand download (with custom mirror URL support + multi-host fallback across `data.argosopentech.com`, `www.argosopentech.com`, `argos-net.com`, and `github.com/argosopentech/argospm-index`) or 100% offline local `.argosmodel` file import. Model archives are never committed to Git or bundled in the APK.
+- **Yandex Cloud Translate API v2** (`https://translate.api.cloud.yandex.net/translate/v2/translate`): Opt-in online provider (`kind: "yandex"`) using user-supplied API key / IAM token stored in OS credential storage (`AndroidKeyStore` / Keychain / Credential Manager). Zero third-party SDK bundled.

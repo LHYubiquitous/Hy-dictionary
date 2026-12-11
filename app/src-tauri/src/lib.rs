@@ -12,6 +12,7 @@ use tauri::http::{Response, StatusCode};
 use tauri::{Emitter, Manager};
 
 mod ai;
+mod argos_zip;
 #[cfg(desktop)]
 mod bridge;
 mod clipboard;
@@ -35,8 +36,8 @@ use doc_translate::{
 };
 use history::HistoryStore;
 use translate::{
-    OfflineModelStatus, OnlineTranslationProfile, TranslationResult, TranslationSettings,
-    TranslationSettingsView,
+    ImportedOfflineModel, OfflineModelStatus, OnlineTranslationProfile, TranslationResult,
+    TranslationSettings, TranslationSettingsView,
 };
 use vision::PhotoTranslateResponse;
 
@@ -1074,23 +1075,93 @@ async fn install_offline_model(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<OfflineModelStatus, String> {
-    let app_data_dir = {
+    let (app_data_dir, custom_mirror) = {
         let inner = lock(&state)?;
-        inner.app_data_dir.clone()
+        (
+            inner.app_data_dir.clone(),
+            inner.translation.model_mirror_url.clone(),
+        )
     };
     let pack_name = pack.unwrap_or_else(|| "en-zh".to_owned());
     let app_clone = app.clone();
     let status = tauri::async_runtime::spawn_blocking(move || {
-        translate::install_offline_model_pack(&app_data_dir, &pack_name, |progress| {
-            let _ = app_clone.emit("offline-model-progress", &progress);
-        })
+        translate::install_offline_model_pack_with_mirror(
+            &app_data_dir,
+            &pack_name,
+            &custom_mirror,
+            |progress| {
+                let _ = app_clone.emit("offline-model-progress", &progress);
+            },
+        )
     })
     .await
     .map_err(|e| format!("Install task failed: {e}"))??;
     if let Ok(mut inner) = lock(&state) {
+        if inner.translation.offline_engine == "none" || inner.translation.offline_engine.trim().is_empty() {
+            inner.translation.offline_engine = "argos-local".to_owned();
+            let _ = persist_translation_settings(&mut inner);
+        }
         inner.tr_cache.clear();
+        inner.photo_cache.clear();
     }
     Ok(status)
+}
+
+/// Imports a local `.argosmodel` archive (local path or Android SAF `content://` URI)
+/// for 100% offline model installation with zero internet access.
+#[tauri::command]
+async fn import_offline_model(
+    path: String,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<ImportedOfflineModel, String> {
+    let raw = path.trim().to_owned();
+    if raw.is_empty() {
+        return Err("No .argosmodel file selected.".to_owned());
+    }
+    let app_data_dir = {
+        let inner = lock(&state)?;
+        inner.app_data_dir.clone()
+    };
+    let app_clone = app.clone();
+    let imported = tauri::async_runtime::spawn_blocking(move || {
+        std::fs::create_dir_all(&app_data_dir)
+            .map_err(|e| format!("Failed to prepare app data dir: {e}"))?;
+        let is_uri = raw.starts_with("content://") || raw.starts_with("file://");
+        let (archive_path, temp_copy) = if is_uri {
+            let mut src = mobile_import::open_picked_file(&app_clone, &raw)?;
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let tmp = app_data_dir.join(format!(".import-model-{nonce}.argosmodel"));
+            let mut dst = std::fs::File::create(&tmp)
+                .map_err(|e| format!("Failed to stage imported model file: {e}"))?;
+            if let Err(e) = std::io::copy(&mut src, &mut dst) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!("Failed reading selected .argosmodel file: {e}"));
+            }
+            (tmp.clone(), Some(tmp))
+        } else {
+            (PathBuf::from(&raw), None)
+        };
+        let res = translate::import_offline_model_from_file(&app_data_dir, &archive_path);
+        if let Some(tmp) = temp_copy {
+            let _ = std::fs::remove_file(tmp);
+        }
+        res
+    })
+    .await
+    .map_err(|e| format!("Model import task failed: {e}"))??;
+    if let Ok(mut inner) = lock(&state) {
+        if inner.translation.offline_engine == "none" || inner.translation.offline_engine.trim().is_empty() {
+            inner.translation.offline_engine = "argos-local".to_owned();
+            let _ = persist_translation_settings(&mut inner);
+        }
+        inner.tr_cache.clear();
+        inner.photo_cache.clear();
+    }
+    Ok(imported)
 }
 
 #[tauri::command]
@@ -1132,6 +1203,7 @@ struct PlatformInfo {
     os: &'static str,
     is_mobile: bool,
     supports_argos_local: bool,
+    ct2_available: bool,
     supports_clipboard_watch: bool,
     secret_storage: &'static str,
     has_native_ocr: bool,
@@ -1144,7 +1216,8 @@ fn get_platform_info() -> PlatformInfo {
     PlatformInfo {
         os: platform::os_name(),
         is_mobile,
-        supports_argos_local: !is_mobile,
+        supports_argos_local: cfg!(any(desktop, target_os = "android")),
+        ct2_available: mobile_bridge::android_ct2_available(),
         supports_clipboard_watch: !is_mobile,
         secret_storage: secrets::storage_label(),
         has_native_ocr: vision::has_native_ocr(),
@@ -2663,6 +2736,7 @@ pub fn run() {
             clear_tr_profile_key,
             get_offline_model_status,
             install_offline_model,
+            import_offline_model,
             remove_offline_model,
             has_deepl_key,
             save_deepl_key,

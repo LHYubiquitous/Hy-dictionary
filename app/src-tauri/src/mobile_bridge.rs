@@ -61,6 +61,28 @@ struct ShareExportPayload<'a> {
     mime: &'a str,
 }
 
+#[cfg(target_os = "android")]
+#[derive(serde::Deserialize)]
+struct Ct2StatusResponse {
+    available: bool,
+}
+
+#[cfg(target_os = "android")]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Ct2TranslatePayload<'a> {
+    model_dir: &'a str,
+    spm_path: &'a str,
+    target_prefix: &'a str,
+    sentences: &'a [String],
+}
+
+#[cfg(target_os = "android")]
+#[derive(serde::Deserialize)]
+struct Ct2TranslateResponse {
+    translations: Vec<String>,
+}
+
 /// Initializes the `hy-mobile` Tauri plugin.
 /// On Android, attaches to Kotlin `dev.hy.dictionary.HyMobilePlugin`.
 pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
@@ -216,6 +238,68 @@ pub fn share_export_file(filename: &str, content: &str, mime: &str) -> Result<bo
     {
         let _ = (filename, content, mime);
         Ok(false)
+    }
+}
+
+/// Returns true when the native Android CTranslate2 + SentencePiece library (`libhy_ct2.so`) is loaded.
+pub fn android_ct2_available() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let Some(handle) = ANDROID_HANDLE.get() else {
+            return false;
+        };
+        handle
+            .run_mobile_plugin::<Ct2StatusResponse>("ct2Status", serde_json::json!({}))
+            .map(|r| r.available)
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        false
+    }
+}
+
+/// Runs batched on-device CTranslate2 + SentencePiece translation on Android.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn android_ct2_translate_batch(
+    model_dir: &str,
+    spm_path: &str,
+    target_prefix: &str,
+    sentences: &[String],
+) -> Result<Vec<String>, String> {
+    #[cfg(target_os = "android")]
+    {
+        let handle = ANDROID_HANDLE
+            .get()
+            .ok_or_else(|| "Android CTranslate2 bridge is not initialized".to_owned())?;
+        let resp = handle
+            .run_mobile_plugin::<Ct2TranslateResponse>(
+                "ct2TranslateBatch",
+                Ct2TranslatePayload {
+                    model_dir,
+                    spm_path,
+                    target_prefix,
+                    sentences,
+                },
+            )
+            .map_err(|e| format!("Android CTranslate2 failed: {e}"))?;
+        Ok(resp.translations)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (model_dir, spm_path, target_prefix, sentences);
+        Err("Native Android CTranslate2 engine is only available on Android.".to_owned())
+    }
+}
+
+/// Releases cached native CTranslate2 translators on Android (e.g. after removing an offline pack).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn android_ct2_clear_cache() {
+    #[cfg(target_os = "android")]
+    {
+        if let Some(handle) = ANDROID_HANDLE.get() {
+            let _ = handle.run_mobile_plugin::<OkResponse>("ct2ClearCache", serde_json::json!({}));
+        }
     }
 }
 

@@ -28,6 +28,7 @@ const trOnlineHint = document.getElementById('tr-online-hint');
 const trOfflineEngine = document.getElementById('tr-offline-engine');
 const trOfflineEndpoint = document.getElementById('tr-offline-endpoint');
 const trOfflineModel = document.getElementById('tr-offline-model');
+const trModelMirror = document.getElementById('tr-model-mirror');
 const trOfflineMsg = document.getElementById('tr-offline-msg');
 const trDefaultTarget = document.getElementById('tr-default-target');
 const trForeignTarget = document.getElementById('tr-foreign-target');
@@ -43,6 +44,7 @@ let platformInfo = {
   os: 'unknown',
   is_mobile: false,
   supports_argos_local: true,
+  ct2_available: false,
   supports_clipboard_watch: true,
   secret_storage: 'OS credential storage',
 };
@@ -790,6 +792,8 @@ function syncTrRows() {
   const showArgos = platformInfo.supports_argos_local && off === 'argos-local';
   document.getElementById('offline-pkg-row')?.classList.toggle('hidden', !showArgos);
   document.getElementById('offline-ru-pkg-row')?.classList.toggle('hidden', !showArgos);
+  document.getElementById('offline-pkg-import-row')?.classList.toggle('hidden', !showArgos);
+  document.getElementById('tr-model-mirror-row')?.classList.toggle('hidden', !showArgos);
   trOfflineEndpointRow.classList.toggle('hidden', off === 'argos-local');
   document.getElementById('tr-offline-model-row')?.classList.toggle('hidden', off !== 'ollama-local');
 }
@@ -2567,16 +2571,18 @@ document.querySelectorAll('#modules-bar input[type="checkbox"]').forEach((cb) =>
 
 // Multi-provider Online Translation Manager (mirrors AI Providers card pattern)
 const TR_PRESETS = {
-  mymemory: { name: 'MyMemory (Free)', kind: 'mymemory', endpoint: '' },
-  'google-free': { name: 'Google Translate (Free)', kind: 'google-free', endpoint: '' },
-  deepl: { name: 'DeepL API', kind: 'deepl', endpoint: '' },
-  'ai-profile': { name: 'AI Profile (Reuse)', kind: 'ai-profile', endpoint: '' },
-  custom: { name: 'Custom HTTP', kind: 'custom', endpoint: '' },
+  mymemory: { name: 'MyMemory (Free)', kind: 'mymemory', endpoint: '', folder_id: '' },
+  'google-free': { name: 'Google Translate (Free)', kind: 'google-free', endpoint: '', folder_id: '' },
+  yandex: { name: 'Yandex Cloud Translate', kind: 'yandex', endpoint: '', folder_id: '' },
+  deepl: { name: 'DeepL API', kind: 'deepl', endpoint: '', folder_id: '' },
+  'ai-profile': { name: 'AI Profile (Reuse)', kind: 'ai-profile', endpoint: '', folder_id: '' },
+  custom: { name: 'Custom HTTP', kind: 'custom', endpoint: '', folder_id: '' },
 };
 
 const TR_KIND_LABELS = {
   mymemory: 'MyMemory',
   'google-free': 'Google Free',
+  yandex: 'Yandex Cloud',
   deepl: 'DeepL',
   'ai-profile': 'AI Profile',
   custom: 'Custom HTTP',
@@ -2598,6 +2604,7 @@ function syncActiveTrDropdown() {
 
 function trProfileBadgeText(p) {
   if (p.kind === 'deepl') return p.has_api_key ? 'DeepL · Key ✓' : 'DeepL · No key';
+  if (p.kind === 'yandex') return p.has_api_key ? 'Yandex · Key ✓' : 'Yandex · No key';
   if (p.kind === 'ai-profile') {
     if (!p.ai_profile_id) return 'AI · Active';
     const hit = (aiConfig.profiles || []).find((a) => a.id === p.ai_profile_id);
@@ -2611,10 +2618,12 @@ function applyTrConfig(cfg, expandAndFocusId = null) {
   if (!cfg) return;
   trConfig = cfg;
   if (platformInfo.supports_argos_local && cfg.offline_engine) {
-    trOfflineEngine.value = cfg.offline_engine;
+    const hasOpt = Array.from(trOfflineEngine.options).some((o) => o.value === cfg.offline_engine);
+    if (hasOpt) trOfflineEngine.value = cfg.offline_engine;
   }
   trOfflineEndpoint.value = cfg.offline_endpoint || '';
   trOfflineModel.value = cfg.offline_model || '';
+  if (trModelMirror) trModelMirror.value = cfg.model_mirror_url || '';
   if (trDefaultTarget) trDefaultTarget.value = cfg.default_target_lang || 'auto';
   if (trForeignTarget) trForeignTarget.value = cfg.foreign_target_lang || 'en';
   trOnline.checked = Boolean(cfg.online_enabled);
@@ -2759,6 +2768,7 @@ function renderTrProfileCards(expandAndFocusId = null) {
     for (const [k, label] of [
       ['mymemory', 'MyMemory (Free)'],
       ['google-free', 'Google Translate (Free · Unofficial)'],
+      ['yandex', 'Yandex Cloud Translate (RU-friendly)'],
       ['deepl', 'DeepL API (Free / Pro)'],
       ['ai-profile', 'AI Profile (Reuse)'],
       ['custom', 'Custom HTTP'],
@@ -2776,6 +2786,12 @@ function renderTrProfileCards(expandAndFocusId = null) {
     epIn.value = p.endpoint || '';
     epIn.placeholder = 'https://example.com/translate';
     const fEp = makeField('Endpoint', epIn);
+
+    const folderIn = document.createElement('input');
+    folderIn.type = 'text';
+    folderIn.value = p.folder_id || '';
+    folderIn.placeholder = 'Optional Yandex Cloud Folder ID';
+    const fFolder = makeField('Folder ID', folderIn);
 
     const aiSel = document.createElement('select');
     const autoOpt = document.createElement('option');
@@ -2797,6 +2813,7 @@ function renderTrProfileCards(expandAndFocusId = null) {
     const updateKeyPlaceholder = (hasKey, kind) => {
       if (hasKey) keyIn.placeholder = 'Key saved ✓ (enter new to replace)';
       else if (kind === 'deepl') keyIn.placeholder = 'Enter DeepL key (:fx auto-detects Free)';
+      else if (kind === 'yandex') keyIn.placeholder = 'Enter Yandex Cloud API Key (or IAM t1. token)';
       else keyIn.placeholder = 'Optional API key';
     };
     updateKeyPlaceholder(p.has_api_key, kindSel.value);
@@ -2810,15 +2827,26 @@ function renderTrProfileCards(expandAndFocusId = null) {
 
     const keyHint = document.createElement('div');
     keyHint.className = 'settings-hint';
-    keyHint.textContent = `Stored in ${platformInfo.secret_storage || 'OS credential storage'}; DeepL auto-detects Free (:fx) vs Pro.`;
 
     const syncCardFields = () => {
       const k = kindSel.value;
-      fEp.classList.toggle('hidden', k !== 'custom');
+      fEp.classList.toggle('hidden', k !== 'custom' && k !== 'yandex');
+      epIn.placeholder = k === 'yandex'
+        ? 'Optional proxy URL (default: translate.api.cloud.yandex.net)'
+        : 'https://example.com/translate';
+      fFolder.classList.toggle('hidden', k !== 'yandex');
       fAi.classList.toggle('hidden', k !== 'ai-profile');
-      const needsKey = k === 'deepl' || k === 'custom';
+      const needsKey = k === 'deepl' || k === 'yandex' || k === 'custom';
       fKey.classList.toggle('hidden', !needsKey);
-      keyHint.classList.toggle('hidden', k !== 'deepl');
+      if (k === 'deepl') {
+        keyHint.textContent = `Stored in ${platformInfo.secret_storage || 'OS credential storage'}; DeepL auto-detects Free (:fx) vs Pro.`;
+        keyHint.classList.remove('hidden');
+      } else if (k === 'yandex') {
+        keyHint.textContent = `Stored in ${platformInfo.secret_storage || 'OS credential storage'}; works natively inside Russia without VPN.`;
+        keyHint.classList.remove('hidden');
+      } else {
+        keyHint.classList.add('hidden');
+      }
       updateKeyPlaceholder(p.has_api_key, k);
     };
     kindSel.addEventListener('change', syncCardFields);
@@ -2841,6 +2869,7 @@ function renderTrProfileCards(expandAndFocusId = null) {
         kind: kindSel.value,
         endpoint: epIn.value.trim(),
         ai_profile_id: aiSel.value || '',
+        folder_id: folderIn.value.trim(),
       };
       const next = await invoke('save_tr_profile', { profile: updated });
       trConfig = next;
@@ -2891,7 +2920,7 @@ function renderTrProfileCards(expandAndFocusId = null) {
       } catch (e) { msg.textContent = String(e); }
     });
 
-    body.append(fName, fKind, fEp, fAi, fKey, keyHint, footRow);
+    body.append(fName, fKind, fEp, fFolder, fAi, fKey, keyHint, footRow);
     card.append(summary, body);
     trProfilesList.append(card);
     if (expandAndFocusId === p.id) {
@@ -2908,6 +2937,7 @@ async function saveGeneralTranslationSettings(msgEl) {
         offline_engine: platformInfo.supports_argos_local ? trOfflineEngine.value : 'none',
         offline_endpoint: trOfflineEndpoint.value.trim(),
         offline_model: trOfflineModel.value.trim(),
+        model_mirror_url: trModelMirror ? trModelMirror.value.trim() : '',
         default_target_lang: trDefaultTarget?.value || 'auto',
         foreign_target_lang: trForeignTarget?.value || 'en',
         online_enabled: trOnline.checked,
@@ -2919,7 +2949,7 @@ async function saveGeneralTranslationSettings(msgEl) {
     if (msgEl) {
       msgEl.textContent = 'Saved ✓';
       setTimeout(() => {
-        if (msgEl === trMsg) msgEl.textContent = 'Default provider used for sentence translation.';
+        if (msgEl === trMsg) msgEl.textContent = 'Primary provider (configured providers below act as automatic fallbacks).';
         else if (msgEl === trLangMsg) msgEl.textContent = 'Used when input is Chinese and Target is Auto (switch to RU for ZH ↔ RU mode).';
         else msgEl.textContent = '';
       }, 1500);
@@ -2937,7 +2967,7 @@ trActiveSelect.addEventListener('change', async () => {
   try {
     applyTrConfig(await invoke('set_active_tr_profile', { id: trActiveSelect.value }));
     trMsg.textContent = 'Active provider updated ✓';
-    setTimeout(() => { trMsg.textContent = 'Default provider used for sentence translation.'; }, 1500);
+    setTimeout(() => { trMsg.textContent = 'Primary provider (configured providers below act as automatic fallbacks).'; }, 1500);
   } catch (e) { trMsg.textContent = `Error: ${e}`; }
 });
 
@@ -2952,6 +2982,7 @@ document.getElementById('tr-add-profile').addEventListener('click', async () => 
     kind: preset.kind,
     endpoint: preset.endpoint,
     ai_profile_id: '',
+    folder_id: preset.folder_id || '',
   };
   try {
     applyTrConfig(await invoke('save_tr_profile', { profile: newProfile }), id);
@@ -3338,6 +3369,8 @@ const offlineRuPkgProgressWrap = document.getElementById('offline-ru-pkg-progres
 const offlineRuPkgProgressBar = document.getElementById('offline-ru-pkg-progress-bar');
 const offlineRuPkgInstall = document.getElementById('offline-ru-pkg-install');
 const offlineRuPkgRemove = document.getElementById('offline-ru-pkg-remove');
+const offlinePkgImport = document.getElementById('offline-pkg-import');
+const offlinePkgImportMsg = document.getElementById('offline-pkg-import-msg');
 let offlineInstallTarget = 'en-zh';
 
 function setOfflineProgressUi(pack, percent, stage) {
@@ -3390,6 +3423,10 @@ function renderOfflineModelStatus(st) {
     offlinePkgInstall.textContent = 'Install EN ↔ ZH';
     offlinePkgInstall.classList.remove('hidden');
     offlinePkgRemove.classList.add('hidden');
+  } else if (st.state === 'unsupported_mobile') {
+    offlinePkgPill.textContent = 'Unavailable';
+    offlinePkgInstall.classList.add('hidden');
+    offlinePkgRemove.classList.add('hidden');
   } else {
     offlinePkgPill.textContent = 'Not Installed';
     offlinePkgInstall.textContent = 'Install EN ↔ ZH';
@@ -3408,6 +3445,10 @@ function renderOfflineModelStatus(st) {
       offlineRuPkgInstall.textContent = 'Complete RU ↔ EN';
       offlineRuPkgInstall.classList.remove('hidden');
       offlineRuPkgRemove.classList.remove('hidden');
+    } else if (st.ru_state === 'unsupported_mobile') {
+      offlineRuPkgPill.textContent = 'Unavailable';
+      offlineRuPkgInstall.classList.add('hidden');
+      offlineRuPkgRemove.classList.add('hidden');
     } else {
       offlineRuPkgPill.textContent = 'Optional';
       offlineRuPkgInstall.textContent = 'Install RU ↔ EN';
@@ -3573,6 +3614,44 @@ offlineRuPkgRemove?.addEventListener('click', async () => {
   }
 });
 
+offlinePkgImport?.addEventListener('click', async () => {
+  const openDialog = window.__TAURI__?.dialog?.open;
+  if (!openDialog) {
+    if (offlinePkgImportMsg) offlinePkgImportMsg.textContent = 'File dialog unavailable.';
+    return;
+  }
+  const dialogOpts = platformInfo.is_mobile
+    ? { multiple: false, title: 'Select .argosmodel file' }
+    : {
+        multiple: false,
+        title: 'Select .argosmodel file',
+        filters: [{ name: 'Argos Model', extensions: ['argosmodel', 'zip'] }],
+      };
+  let picked;
+  try {
+    picked = await openDialog(dialogOpts);
+  } catch (e) {
+    if (offlinePkgImportMsg) offlinePkgImportMsg.textContent = `Picker error: ${e}`;
+    return;
+  }
+  const path = Array.isArray(picked) ? picked[0] : picked;
+  if (!path) return;
+  offlinePkgImport.disabled = true;
+  if (offlinePkgImportMsg) offlinePkgImportMsg.textContent = 'Importing & verifying .argosmodel offline…';
+  try {
+    const res = await invoke('import_offline_model', { path: String(path) });
+    if (res?.status) renderOfflineModelStatus(res.status);
+    const pairLabel = `${String(res?.from_code || '').toUpperCase()} → ${String(res?.to_code || '').toUpperCase()}`;
+    if (offlinePkgImportMsg) {
+      offlinePkgImportMsg.textContent = `Imported ${pairLabel} offline ✓ (transfer additional pairs to enable 2-hop RU ↔ ZH)`;
+    }
+  } catch (e) {
+    if (offlinePkgImportMsg) offlinePkgImportMsg.textContent = `Import failed: ${e}`;
+  } finally {
+    offlinePkgImport.disabled = false;
+  }
+});
+
 if (window.__TAURI__?.event?.listen) {
   window.__TAURI__.event.listen('hy-quick-lookup', ({ payload }) => {
     applyIncomingQuickLookup(payload);
@@ -3607,6 +3686,7 @@ function applyPlatformInfo(info) {
     os: info.os || 'unknown',
     is_mobile: Boolean(info.is_mobile),
     supports_argos_local: info.supports_argos_local !== false,
+    ct2_available: Boolean(info.ct2_available),
     supports_clipboard_watch: info.supports_clipboard_watch !== false,
     secret_storage: info.secret_storage || 'OS credential storage',
   };
@@ -3619,19 +3699,28 @@ function applyPlatformInfo(info) {
     sourcesHint.textContent = 'Imported files are copied into app storage. Use ↑ / ↓ to reorder.';
   }
   if (trProfilesHint && platformInfo.is_mobile) {
-    trProfilesHint.textContent = 'Tap to expand · ↑ / ↓ to reorder.';
+    trProfilesHint.textContent = 'Tap to expand · ↑ / ↓ to reorder failover priority.';
   }
   if (aiProfilesHint && platformInfo.is_mobile) {
     aiProfilesHint.textContent = 'Tap to expand · ↑ / ↓ to reorder.';
   }
   if (platformInfo.is_mobile) {
     if (document.activeElement === q) q.blur();
-    // Hide desktop Offline Engine / Local LLM settings on mobile; keep clean online providers.
-    if (trOfflineGroup) trOfflineGroup.classList.add('hidden');
-    if (trOnlineTitle) trOnlineTitle.textContent = 'Sentence Translation';
-    if (trOnlineHint) trOnlineHint.textContent = 'Enabled by default on mobile for sentences and multi-word phrases.';
-    const argosOpt = trOfflineEngine.querySelector('option[value="argos-local"]');
-    if (argosOpt) argosOpt.remove();
+    if (!platformInfo.supports_argos_local) {
+      // iOS: hide local Argos engine; keep clean online providers.
+      if (trOfflineGroup) trOfflineGroup.classList.add('hidden');
+      if (trOnlineTitle) trOnlineTitle.textContent = 'Sentence Translation';
+      if (trOnlineHint) trOnlineHint.textContent = 'Enabled by default on iOS; configured providers auto-failover in order.';
+      const argosOpt = trOfflineEngine.querySelector('option[value="argos-local"]');
+      if (argosOpt) argosOpt.remove();
+    } else {
+      // Android: native CTranslate2 on-device offline translation + multi-provider online failover!
+      if (trOfflineGroup) trOfflineGroup.classList.remove('hidden');
+      const argosOpt = trOfflineEngine.querySelector('option[value="argos-local"]');
+      if (argosOpt) argosOpt.textContent = 'On-Device Offline NMT (CTranslate2)';
+      if (trOnlineTitle) trOnlineTitle.textContent = 'Online Fallback (Auto-Failover)';
+      if (trOnlineHint) trOnlineHint.textContent = 'Used when an offline pack is missing; fails over across configured providers in list order.';
+    }
     // Remove desktop-only localhost AI presets on mobile (Custom still supports any URL).
     for (const localKey of ['antigravity', 'ollama']) {
       const opt = aiPresetSelect.querySelector(`option[value="${localKey}"]`);

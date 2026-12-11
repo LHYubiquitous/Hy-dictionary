@@ -583,6 +583,22 @@
                 <button id="offline-ru-pkg-remove" type="button" class="hidden">Remove</button>
               </div>
             </div>
+            <div id="offline-pkg-import-row" class="setting-row">
+              <div class="setting-label">
+                <div>Offline Package Import 导入本地模型</div>
+                <div id="offline-pkg-import-msg" class="settings-hint">Import a local .argosmodel file (USB / AirDrop / WeChat) with zero internet.</div>
+              </div>
+              <div class="history-limit-ctrl">
+                <button id="offline-pkg-import" type="button" class="btn-sm">Import .argosmodel…</button>
+              </div>
+            </div>
+            <div id="tr-model-mirror-row" class="setting-row">
+              <div class="setting-label">
+                <div>Model Mirror URL 模型镜像源 (可选)</div>
+                <div class="settings-hint">Optional HTTP(S) mirror base URL tried first before official Argos hosts (helpful in RU / CN).</div>
+              </div>
+              <input id="tr-model-mirror" class="tr-url-input" type="url" placeholder="https://mirror.example/argos/v1">
+            </div>
             <div id="tr-offline-endpoint-row" class="setting-row hidden">
               <div class="setting-label">
                 <div>Local Endpoint URL</div>
@@ -608,14 +624,14 @@
             <div class="setting-row">
               <div class="setting-label">
                 <div>Enable online translation</div>
-                <div id="tr-online-hint" class="settings-hint">Used only when enabled and offline engine is unavailable.</div>
+                <div id="tr-online-hint" class="settings-hint">Used when enabled and offline pack is unavailable; auto-fails over across configured providers in order.</div>
               </div>
               <input id="tr-online" type="checkbox">
             </div>
             <div class="setting-row">
               <div class="setting-label">
                 <div>Active Provider</div>
-                <div id="tr-msg" class="settings-hint">Default provider used for sentence translation.</div>
+                <div id="tr-msg" class="settings-hint">Primary provider (configured providers below act as automatic fallbacks).</div>
               </div>
               <select id="tr-active-profile" aria-label="Active online translation provider"></select>
             </div>
@@ -624,12 +640,13 @@
           <div class="panel-toolbar" style="margin-top: 2px;">
             <div class="toolbar-info">
               <div class="settings-group-title">Online Providers</div>
-              <div id="tr-profiles-hint" class="settings-hint">Click a card to expand; drag to reorder.</div>
+              <div id="tr-profiles-hint" class="settings-hint">Click a card to expand; drag to reorder failover priority.</div>
             </div>
             <div class="ai-add-bar">
               <select id="tr-preset-select" aria-label="Translation provider preset">
                 <option value="mymemory">MyMemory (Free)</option>
                 <option value="google-free">Google Translate (Free · Unofficial)</option>
+                <option value="yandex">Yandex Cloud Translate (RU-friendly)</option>
                 <option value="deepl">DeepL API (Free / Pro)</option>
                 <option value="ai-profile">AI Profile (Reuse)</option>
                 <option value="custom">Custom HTTP</option>
