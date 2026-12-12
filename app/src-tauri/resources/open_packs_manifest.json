@@ -181,6 +181,21 @@
       "attribution_url": "https://github.com/LHYubiquitous/Hy-dictionary",
       "download_url": "https://raw.githubusercontent.com/LHYubiquitous/Hy-dictionary/main/app/src-tauri/resources/packs/de-zh-core.hydict.tsv.gz",
       "sha256": "a6a794e72825adba9ec1c681a646b4cfb2bc2d0ec77f8783c4611b83f38d1a9e"
+    },
+    {
+      "id": "de-zh-full",
+      "name": "WikDict + HanDeDict German-Chinese (130k) · CC BY-SA 4.0",
+      "description": "Offline German-Chinese dictionary with 130,001 entries from WikDict and HanDeDict, including German headwords, Chinese meanings, and available pronunciation, grammar and examples.",
+      "domain": "German-Chinese",
+      "format": "hydict",
+      "filename": "de-zh-full.hydict.tsv.gz",
+      "bundled_resource": "packs/de-zh-full.hydict.tsv.gz",
+      "entry_count": 130001,
+      "size_bytes": 2528376,
+      "license": "CC BY-SA 4.0",
+      "attribution_url": "https://github.com/LHYubiquitous/Hy-dictionary/blob/main/LICENSE_AUDIT.md",
+      "download_url": "https://raw.githubusercontent.com/LHYubiquitous/Hy-dictionary/main/app/src-tauri/resources/packs/de-zh-full.hydict.tsv.gz",
+      "sha256": "cf2537e99959ee95a808745ba911cfc6bf043aa145fd3b51e3a9911423457604"
     }
   ]
 }

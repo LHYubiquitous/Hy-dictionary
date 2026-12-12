@@ -25,6 +25,7 @@ pub fn materialize_android_bundled_resources(app_data_dir: &Path) -> Result<Path
         ("starter-en-zh.hydict.tsv.gz", include_bytes!("../resources/starter-en-zh.hydict.tsv.gz")),
         ("packs/cs-terms.hydict.tsv.gz", include_bytes!("../resources/packs/cs-terms.hydict.tsv.gz")),
         ("packs/de-zh-core.hydict.tsv.gz", include_bytes!("../resources/packs/de-zh-core.hydict.tsv.gz")),
+        ("packs/de-zh-full.hydict.tsv.gz", include_bytes!("../resources/packs/de-zh-full.hydict.tsv.gz")),
         ("packs/finance-core.hydict.tsv.gz", include_bytes!("../resources/packs/finance-core.hydict.tsv.gz")),
         ("packs/law-core.hydict.tsv.gz", include_bytes!("../resources/packs/law-core.hydict.tsv.gz")),
         ("packs/math-stats.hydict.tsv.gz", include_bytes!("../resources/packs/math-stats.hydict.tsv.gz")),
@@ -1110,6 +1111,13 @@ mod tests {
             handedict.sha256,
             "7444cbbb7000472a1bd1785dfd05aee74e915ccd34bad8c06f895f8bc35be3e3"
         );
+        let de_full = manifest.packs.iter().find(|p| p.id == "de-zh-full").unwrap();
+        assert_eq!(de_full.entry_count, 130_001);
+        assert_eq!(de_full.license, "CC BY-SA 4.0");
+        assert_eq!(
+            Sha256::hash_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/packs/de-zh-full.hydict.tsv.gz")).unwrap(),
+            de_full.sha256
+        );
 
         let catalog = Catalog::default();
         let statuses = list_pack_statuses(&root, None, &catalog);
@@ -1118,6 +1126,8 @@ mod tests {
         assert!(de_core_status.installable);
         let handedict_status = statuses.iter().find(|s| s.id == "handedict-zh-de").unwrap();
         assert!(handedict_status.installable);
+        let de_full_status = statuses.iter().find(|s| s.id == "de-zh-full").unwrap();
+        assert!(de_full_status.bundled_available);
 
         let src = install_pack_to_storage(&root, None, de_core, |_| {})
             .expect("bundled de-zh-core must install offline");
@@ -1138,6 +1148,16 @@ mod tests {
         }
 
         drop(dict);
+        let full_src = install_pack_to_storage(&root, None, de_full, |_| {})
+            .expect("bundled 130k German-Chinese pack must install offline");
+        let full_dict = Dictionary::open(&full_src.mdx).unwrap();
+        for query in ["Wasser", "Arbeit", "Haus", "gehen"] {
+            let hits = full_dict.lookup(query).unwrap();
+            assert!(!hits.is_empty(), "de-zh-full missing `{query}`");
+            let st = structured::extract(&hits[0].raw);
+            assert!(st.groups.iter().flat_map(|g| g.senses.iter()).any(|s| s.definition_zh.is_some()));
+        }
+        drop(full_dict);
         let _ = std::fs::remove_dir_all(&root);
     }
 

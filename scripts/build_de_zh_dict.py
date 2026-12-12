@@ -589,10 +589,16 @@ def write_outputs(
     dsl_gz_path = out_dir / f"{prefix}.dsl.gz"
     manifest_path = out_dir / f"{prefix}.manifest.json"
 
+    has_handedict = any(Path(source).name == "handedict.u8" for source in sources_used)
+    name = "WikDict + HanDeDict German-Chinese (CC BY-SA 4.0)" if has_handedict else "Wiktionary German-Chinese (CC BY-SA 4.0)"
+    attribution_url = (
+        "https://github.com/LHYubiquitous/Hy-dictionary/blob/main/LICENSE_AUDIT.md"
+        if has_handedict else "https://www.wikdict.com/"
+    )
     meta = {
-        "name": "Wiktionary German-Chinese (CC BY-SA 4.0)",
+        "name": name,
         "license": LICENSE_ID,
-        "attribution_url": ATTRIBUTION_URL,
+        "attribution_url": attribution_url,
         "domain": "de-zh",
     }
 
@@ -649,16 +655,16 @@ def write_outputs(
                         df.write(f"\t[m2][ex]{escape_dsl(ex)}[/ex][/m]\n")
                 df.write("\n")
 
-    attribution = (
-        "Wiktionary contributors via FreeDict / WikDict (DBnary) and/or kaikki.org (CC BY-SA 4.0)"
-    )
+    attribution = "Wiktionary contributors via WikDict (CC BY-SA 4.0)"
+    if has_handedict:
+        attribution += "; HanDeDict contributors (CC BY-SA 3.0), adapted and combined under CC BY-SA 4.0"
     manifest = {
         "schema_version": 1,
         "id": prefix,
         "name": meta["name"],
         "license": LICENSE_ID,
         "attribution": attribution,
-        "attribution_url": ATTRIBUTION_URL,
+        "attribution_url": attribution_url,
         "sources": sources_used,
         "built_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "entry_count": len(items),
