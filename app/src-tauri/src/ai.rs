@@ -196,8 +196,50 @@ pub(crate) fn is_local_endpoint(url: &str) -> bool {
     crate::http::is_local_or_lan_endpoint(url)
 }
 
+fn is_gemini_openai_base(base: &str) -> bool {
+    reqwest::Url::parse(base).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.host_str() == Some("generativelanguage.googleapis.com")
+            && url.path().trim_end_matches('/') == "/v1beta/openai"
+    })
+}
+
+fn model_ids(json: &serde_json::Value, gemini: bool) -> Vec<String> {
+    let mut models = Vec::new();
+    if let Some(arr) = json.get("data").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                models.push(id.strip_prefix("models/").unwrap_or(id).to_owned());
+            }
+        }
+    } else if let Some(arr) = json.get("models").and_then(|v| v.as_array()) {
+        for item in arr {
+            if gemini
+                && !item
+                    .get("supportedGenerationMethods")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|methods| methods.iter().any(|v| v.as_str() == Some("generateContent")))
+            {
+                continue;
+            }
+            if let Some(id) = item
+                .get("name")
+                .or_else(|| item.get("id"))
+                .and_then(|v| v.as_str())
+            {
+                models.push(id.strip_prefix("models/").unwrap_or(id).to_owned());
+            }
+        }
+    }
+    models.sort();
+    models.dedup();
+    models
+}
+
 /// Fetches available model IDs from `{base_url}/models` (OpenAI-compatible),
 /// bypassing proxies for local/LAN endpoints and falling back to Ollama `/api/tags`.
+/// Gemini's OpenAI-compatible path does not expose `/models`; use its native
+/// `/v1beta/models` catalog instead.
 pub fn fetch_models(profile: &AiProfile) -> Result<Vec<String>, String> {
     let base = profile.base_url.trim().trim_end_matches('/');
     if !base.starts_with("https://") && !base.starts_with("http://") {
@@ -210,7 +252,12 @@ pub fn fetch_models(profile: &AiProfile) -> Result<Vec<String>, String> {
     }
     let timeout_secs = profile.timeout_seconds.clamp(5, 30);
 
-    let mut urls = vec![format!("{base}/models")];
+    let gemini = is_gemini_openai_base(base);
+    let mut urls = if gemini {
+        vec!["https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000".to_owned()]
+    } else {
+        vec![format!("{base}/models")]
+    };
     if local {
         if !base.ends_with("/v1") {
             urls.push(format!("{base}/v1/models"));
@@ -225,7 +272,11 @@ pub fn fetch_models(profile: &AiProfile) -> Result<Vec<String>, String> {
     let mut body: Option<Vec<u8>> = None;
     for url in &urls {
         let mut hdrs: Vec<(&str, &str)> = Vec::new();
-        if let Some(v) = auth_val.as_deref() {
+        if gemini {
+            if let Some(v) = key.as_deref() {
+                hdrs.push(("x-goog-api-key", v));
+            }
+        } else if let Some(v) = auth_val.as_deref() {
             hdrs.push(("Authorization", v));
         }
         match crate::http::get_bytes(url, &hdrs, timeout_secs, local) {
@@ -252,26 +303,7 @@ pub fn fetch_models(profile: &AiProfile) -> Result<Vec<String>, String> {
     let json: serde_json::Value =
         serde_json::from_slice(&stdout).map_err(|e| format!("Invalid models JSON: {e}"))?;
 
-    let mut models = Vec::new();
-    if let Some(arr) = json.get("data").and_then(|v| v.as_array()) {
-        for item in arr {
-            if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
-                models.push(id.strip_prefix("models/").unwrap_or(id).to_owned());
-            }
-        }
-    } else if let Some(arr) = json.get("models").and_then(|v| v.as_array()) {
-        for item in arr {
-            if let Some(id) = item
-                .get("name")
-                .or_else(|| item.get("id"))
-                .and_then(|v| v.as_str())
-            {
-                models.push(id.strip_prefix("models/").unwrap_or(id).to_owned());
-            }
-        }
-    }
-    models.sort();
-    models.dedup();
+    let models = model_ids(&json, gemini);
     if models.is_empty() {
         return Err("Endpoint responded, but returned 0 models.".to_owned());
     }
@@ -731,6 +763,26 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gemini_catalog_uses_native_path_and_excludes_non_generation_models() {
+        assert!(is_gemini_openai_base(
+            "https://generativelanguage.googleapis.com/v1beta/openai/"
+        ));
+        assert!(!is_gemini_openai_base("https://example.com/v1beta/openai"));
+        let body = serde_json::json!({
+            "models": [
+                {"name":"models/gemini-2.5-flash", "supportedGenerationMethods":["generateContent", "countTokens"]},
+                {"name":"models/text-embedding-004", "supportedGenerationMethods":["embedContent"]},
+                {"name":"models/gemini-2.5-flash", "supportedGenerationMethods":["generateContent"]}
+            ]
+        });
+        assert_eq!(model_ids(&body, true), vec!["gemini-2.5-flash"]);
+        assert_eq!(
+            model_ids(&serde_json::json!({"data":[{"id":"gpt-4o"}]}), false),
+            vec!["gpt-4o"]
+        );
+    }
 
     #[test]
     fn parses_multi_and_single_fenced_json() {

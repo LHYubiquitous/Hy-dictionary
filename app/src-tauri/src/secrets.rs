@@ -501,17 +501,14 @@ mod ios_keychain {
     }
 
     pub fn clear(service: &str, account: &str) -> Result<(), String> {
-        let Some(cf_svc) = cf_string(service) else {
-            return Ok(());
-        };
-        let Some(cf_acc) = cf_string(account) else {
-            return Ok(());
-        };
+        let cf_svc = cf_string(service)
+            .ok_or_else(|| "iOS Keychain: failed to allocate service string".to_owned())?;
+        let cf_acc = cf_string(account)
+            .ok_or_else(|| "iOS Keychain: failed to allocate account string".to_owned())?;
         let keys = unsafe { [kSecClass, kSecAttrService, kSecAttrAccount] };
         let vals = unsafe { [kSecClassGenericPassword, cf_svc.as_ptr(), cf_acc.as_ptr()] };
-        let Some(query) = cf_dict(&keys, &vals) else {
-            return Ok(());
-        };
+        let query = cf_dict(&keys, &vals)
+            .ok_or_else(|| "iOS Keychain: failed to allocate query dictionary".to_owned())?;
         let status = unsafe { SecItemDelete(query.as_ptr()) };
         if status == ERR_SEC_SUCCESS || status == ERR_SEC_ITEM_NOT_FOUND {
             Ok(())

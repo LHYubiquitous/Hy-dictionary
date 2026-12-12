@@ -90,10 +90,132 @@ fn build_client(no_proxy: bool) -> Result<reqwest::Client, String> {
         .connect_timeout(Duration::from_secs(15));
     if no_proxy {
         builder = builder.no_proxy();
+    } else {
+        // reqwest's system-proxy feature reads OS settings on macOS/Windows,
+        // but only environment variables on iOS. Tauri apps normally have no
+        // proxy environment, so honor the iPhone's manual Wi-Fi proxy here.
+        #[cfg(target_os = "ios")]
+        if !ios_proxy::has_proxy_environment() {
+            builder = builder.proxy(reqwest::Proxy::custom(ios_proxy::for_url));
+        }
     }
     builder
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {e}"))
+}
+
+#[cfg(target_os = "ios")]
+mod ios_proxy {
+    use std::ffi::c_void;
+
+    type CFRef = *const c_void;
+    const UTF8: u32 = 0x0800_0100;
+    const SINT32: i32 = 3;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(value: CFRef);
+        fn CFEqual(left: CFRef, right: CFRef) -> u8;
+        fn CFURLCreateWithBytes(
+            allocator: CFRef,
+            bytes: *const u8,
+            length: isize,
+            encoding: u32,
+            base_url: CFRef,
+        ) -> CFRef;
+        fn CFArrayGetCount(array: CFRef) -> isize;
+        fn CFArrayGetValueAtIndex(array: CFRef, index: isize) -> CFRef;
+        fn CFDictionaryGetValue(dict: CFRef, key: CFRef) -> CFRef;
+        fn CFStringGetCString(value: CFRef, buffer: *mut i8, length: isize, encoding: u32) -> u8;
+        fn CFNumberGetValue(number: CFRef, number_type: i32, value: *mut c_void) -> u8;
+    }
+
+    #[link(name = "CFNetwork", kind = "framework")]
+    unsafe extern "C" {
+        static kCFProxyTypeKey: CFRef;
+        static kCFProxyTypeHTTP: CFRef;
+        static kCFProxyTypeHTTPS: CFRef;
+        static kCFProxyHostNameKey: CFRef;
+        static kCFProxyPortNumberKey: CFRef;
+        fn CFNetworkCopySystemProxySettings() -> CFRef;
+        fn CFNetworkCopyProxiesForURL(url: CFRef, settings: CFRef) -> CFRef;
+    }
+
+    struct Owned(CFRef);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CFRelease(self.0) };
+            }
+        }
+    }
+
+    pub(super) fn has_proxy_environment() -> bool {
+        [
+            "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy",
+        ]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some())
+    }
+
+    fn cf_string(value: CFRef) -> Option<String> {
+        if value.is_null() {
+            return None;
+        }
+        let mut bytes = vec![0i8; 4096];
+        if unsafe { CFStringGetCString(value, bytes.as_mut_ptr(), bytes.len() as isize, UTF8) } == 0 {
+            return None;
+        }
+        let end = bytes.iter().position(|&b| b == 0)?;
+        String::from_utf8(bytes[..end].iter().map(|&b| b as u8).collect()).ok()
+    }
+
+    /// Resolve a manual iOS system proxy for each destination, so changes in
+    /// Wi-Fi settings are picked up without restarting the application.
+    pub(super) fn for_url(url: &reqwest::Url) -> Option<reqwest::Url> {
+        let raw = url.as_str().as_bytes();
+        let cf_url = Owned(unsafe {
+            CFURLCreateWithBytes(
+                std::ptr::null(), raw.as_ptr(), raw.len() as isize, UTF8, std::ptr::null(),
+            )
+        });
+        if cf_url.0.is_null() {
+            return None;
+        }
+        let settings = Owned(unsafe { CFNetworkCopySystemProxySettings() });
+        if settings.0.is_null() {
+            return None;
+        }
+        let proxies = Owned(unsafe { CFNetworkCopyProxiesForURL(cf_url.0, settings.0) });
+        if proxies.0.is_null() || unsafe { CFArrayGetCount(proxies.0) } == 0 {
+            return None;
+        }
+        let first = unsafe { CFArrayGetValueAtIndex(proxies.0, 0) };
+        if first.is_null() {
+            return None;
+        }
+        let kind = unsafe { CFDictionaryGetValue(first, kCFProxyTypeKey) };
+        let scheme = if !kind.is_null() && unsafe { CFEqual(kind, kCFProxyTypeHTTP) } != 0 {
+            "http"
+        } else if !kind.is_null() && unsafe { CFEqual(kind, kCFProxyTypeHTTPS) } != 0 {
+            "https"
+        } else {
+            // Direct and PAC configurations require no manual HTTP proxy here.
+            return None;
+        };
+        let host = cf_string(unsafe { CFDictionaryGetValue(first, kCFProxyHostNameKey) })?;
+        let port_ref = unsafe { CFDictionaryGetValue(first, kCFProxyPortNumberKey) };
+        let mut port = 0i32;
+        if port_ref.is_null()
+            || unsafe { CFNumberGetValue(port_ref, SINT32, (&mut port as *mut i32).cast()) } == 0
+            || !(1..=65535).contains(&port)
+        {
+            return None;
+        }
+        let mut proxy = reqwest::Url::parse(&format!("{scheme}://localhost:{port}")).ok()?;
+        proxy.set_host(Some(&host)).ok()?;
+        Some(proxy)
+    }
 }
 
 fn client(no_proxy: bool) -> Result<&'static reqwest::Client, String> {
