@@ -27,6 +27,7 @@ pub fn materialize_android_bundled_resources(app_data_dir: &Path) -> Result<Path
         ("packs/de-zh-core.hydict.tsv.gz", include_bytes!("../resources/packs/de-zh-core.hydict.tsv.gz")),
         ("packs/de-zh-full.hydict.tsv.gz", include_bytes!("../resources/packs/de-zh-full.hydict.tsv.gz")),
         ("packs/finance-core.hydict.tsv.gz", include_bytes!("../resources/packs/finance-core.hydict.tsv.gz")),
+        ("packs/handedict.u8", include_bytes!("../resources/packs/handedict.u8")),
         ("packs/law-core.hydict.tsv.gz", include_bytes!("../resources/packs/law-core.hydict.tsv.gz")),
         ("packs/math-stats.hydict.tsv.gz", include_bytes!("../resources/packs/math-stats.hydict.tsv.gz")),
         ("packs/medicine-core.hydict.tsv.gz", include_bytes!("../resources/packs/medicine-core.hydict.tsv.gz")),
@@ -1107,6 +1108,7 @@ mod tests {
             .expect("embedded manifest must include handedict-zh-de");
         assert_eq!(handedict.format, "cedict");
         assert_eq!(handedict.license, "CC BY-SA 3.0");
+        assert_eq!(handedict.bundled_resource.as_deref(), Some("packs/handedict.u8"));
         assert_eq!(
             handedict.sha256,
             "7444cbbb7000472a1bd1785dfd05aee74e915ccd34bad8c06f895f8bc35be3e3"
@@ -1126,6 +1128,7 @@ mod tests {
         assert!(de_core_status.installable);
         let handedict_status = statuses.iter().find(|s| s.id == "handedict-zh-de").unwrap();
         assert!(handedict_status.installable);
+        assert!(handedict_status.bundled_available);
         let de_full_status = statuses.iter().find(|s| s.id == "de-zh-full").unwrap();
         assert!(de_full_status.bundled_available);
 
@@ -1158,6 +1161,13 @@ mod tests {
             assert!(st.groups.iter().flat_map(|g| g.senses.iter()).any(|s| s.definition_zh.is_some()));
         }
         drop(full_dict);
+        let hand_src = install_pack_to_storage(&root, None, handedict, |_| {})
+            .expect("bundled HanDeDict must install offline");
+        let hand_dict = Dictionary::open(&hand_src.mdx).unwrap();
+        for query in ["Wasser", "水"] {
+            assert!(!hand_dict.lookup(query).unwrap().is_empty(), "HanDeDict missing `{query}`");
+        }
+        drop(hand_dict);
         let _ = std::fs::remove_dir_all(&root);
     }
 

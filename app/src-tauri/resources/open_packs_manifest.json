@@ -54,7 +54,7 @@
       "domain": "German-Chinese",
       "format": "cedict",
       "filename": "handedict.u8",
-      "bundled_resource": null,
+      "bundled_resource": "packs/handedict.u8",
       "entry_count": 161292,
       "size_bytes": 61781393,
       "license": "CC BY-SA 3.0",
