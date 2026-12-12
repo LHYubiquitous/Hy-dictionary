@@ -37,7 +37,18 @@ pub fn is_sentence_query(raw: &str) -> bool {
         .chars()
         .filter(|&c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
         .count();
+    let kana_count = trimmed
+        .chars()
+        .filter(|&c| ('\u{3040}'..='\u{30FF}').contains(&c))
+        .count();
+    let hangul_count = trimmed
+        .chars()
+        .filter(|&c| ('\u{AC00}'..='\u{D7AF}').contains(&c))
+        .count();
     if cjk_count >= 6 || (cjk_count >= 3 && ends_punct) {
+        return true;
+    }
+    if ends_punct && (kana_count >= 3 || hangul_count >= 3) {
         return true;
     }
     let words: Vec<&str> = trimmed.split_whitespace().collect();
@@ -210,6 +221,9 @@ mod tests {
         assert!(!is_sentence_query("back out of"));
         assert!(is_sentence_query("She decided to back out of the deal."));
         assert!(is_sentence_query("What does this mean?"));
+        assert!(is_sentence_query("このバスは空港に停まりますか？"));
+        assert!(is_sentence_query("지금 문을 열었나요?"));
+        assert!(!is_sentence_query("ありがとう"));
     }
 
     #[test]
