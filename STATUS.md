@@ -16,7 +16,7 @@ Updated: 2026-12-12 (Asia/Shanghai). Current mobile verification is below; older
 
 - Reconciled `origin/fix/android-ct2-emulator-startup-ui` with the current `origin/main` tree, retaining German HanDeDict and DE↔EN pack support, CT2 seven-language detection, Android model cancellation, shared install queue, and DSL import picker entries. Resolved conflicts in `app/src-tauri/src/translate.rs`, `app/ui/app.js`, `app/ui/index.html`, and `app/ui/style.css`; checked `lib.rs` command registration through compilation and tests.
 - With project-local Rust 1.97.1 and `--locked --offline` on macOS: `cargo test --manifest-path core/Cargo.toml` passed 48/48 (38 unit, 2 DSL, 5 open-dictionary, 3 P1); `cargo test --manifest-path app/src-tauri/Cargo.toml --lib -- --skip apple_vision` passed 76/76 (2 Apple Vision tests filtered). `node app/scripts/check_ui.mjs` passed 198 DOM IDs; `node app/scripts/test_open_dict_ui.mjs` passed 9/9; `node app/scripts/test_mobile_overlays.mjs`, `node --check app/ui/app.js`, and `git diff --check` passed.
-- Windows, Android, and iOS builds and runtime checks of this combined tree: **NOT_RUN**. Live pack/model download and cancellation on this combined tree: **NOT_RUN**. Next: push `hy/main-merge-1212`, open PR to `main`, and inspect CI.
+- Windows, Android, and iOS builds and runtime checks of this combined tree: **NOT_RUN**. Live pack/model download and cancellation on this combined tree: **NOT_RUN**. Merge commits `0d413bc` (CT2) and `d7be9f7` (German) were pushed on `hy/main-merge-1212`; PR #8 targets `main`: https://github.com/LHYubiquitous/Hy-dictionary/pull/8. Next: inspect PR CI, then run combined-tree Windows, Android, and iOS verification before merge.
 
 ## Completed
 
