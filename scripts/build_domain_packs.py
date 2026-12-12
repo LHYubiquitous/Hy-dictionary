@@ -695,12 +695,12 @@ def main() -> None:
                 "format": "cedict",
                 "filename": "cedict_ts.u8.gz",
                 "bundled_resource": None,
-                "entry_count": 125568,
-                "size_bytes": 3990591,
+                "entry_count": 125571,
+                "size_bytes": 3990778,
                 "license": "CC BY-SA 4.0",
                 "attribution_url": "https://www.mdbg.net/chinese/dictionary?page=cc-cedict",
                 "download_url": "https://www.mdbg.net/chinese/export/cedict/cedict_1_0_ts_utf-8_mdbg.txt.gz",
-                "sha256": "9d0a4298c2fb70f2a6b2dcbfa5f9389628be79c42282f9e8511fc4201577b477",
+                "sha256": "9ae19d23c0e0012c3657218236d2cad0486a46f5a4b76b23934b0a8cf4402755",
             },
         ]
     )
@@ -732,6 +732,7 @@ def main() -> None:
 
     manifest = {
         "schema_version": 1,
+        "catalog_revision": 20261212,
         "remote_manifest_url": f"{REPO_RELEASES_BASE}/open_packs_manifest.json",
         "packs": manifest_packs,
     }

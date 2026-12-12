@@ -7,8 +7,9 @@
 //! indexes survive restarts.
 
 use hy_core::catalog::{self, Catalog, ImportError, Source};
-use std::io::{BufReader, BufWriter, Read};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const ALLOWED_COMPANION_EXTS: &[&str] = &[
     "mdd", "css", "png", "jpg", "jpeg", "gif", "webp", "bmp", "ttf", "otf", "woff", "woff2",
@@ -145,13 +146,37 @@ fn extension_lower(name: &str) -> Option<String> {
 }
 
 fn stream_copy_to_file<R: Read>(reader: R, dest: &Path) -> Result<u64, String> {
+    stream_copy_to_file_cancellable(reader, dest, None)
+}
+
+fn check_import_cancel(cancel: Option<&AtomicBool>) -> Result<(), String> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        Err(crate::http::DOWNLOAD_CANCELLED_ERR.to_owned())
+    } else {
+        Ok(())
+    }
+}
+
+fn stream_copy_to_file_cancellable<R: Read>(reader: R, dest: &Path, cancel: Option<&AtomicBool>) -> Result<u64, String> {
+    check_import_cancel(cancel)?;
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create dir: {e}"))?;
     }
     let mut buf_r = BufReader::with_capacity(128 * 1024, reader);
     let out = std::fs::File::create(dest).map_err(|e| format!("Failed to create {}: {e}", dest.display()))?;
     let mut buf_w = BufWriter::with_capacity(128 * 1024, out);
-    std::io::copy(&mut buf_r, &mut buf_w).map_err(|e| format!("Failed to copy dictionary data: {e}"))
+    let mut bytes = 0u64;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        check_import_cancel(cancel)?;
+        let count = buf_r.read(&mut buf).map_err(|e| format!("Failed to read dictionary data: {e}"))?;
+        if count == 0 { break; }
+        buf_w.write_all(&buf[..count]).map_err(|e| format!("Failed to copy dictionary data: {e}"))?;
+        bytes += count as u64;
+    }
+    buf_w.flush().map_err(|e| format!("Failed to flush dictionary data: {e}"))?;
+    check_import_cancel(cancel)?;
+    Ok(bytes)
 }
 
 /// Opens a picked file (local path, `file://` URL, or Android `content://` URI) read-only via
@@ -197,11 +222,47 @@ where
     )
 }
 
+pub fn stage_and_install_managed_cancellable<F>(
+    app_data_dir: &Path,
+    existing_catalog: &Catalog,
+    mdx_uri_or_path: &str,
+    extra_uris_or_paths: &[String],
+    cancel: Option<&AtomicBool>,
+    open_fn: F,
+) -> Result<Source, String>
+where
+    F: FnMut(&str) -> Result<std::fs::File, String>,
+{
+    stage_and_install_managed_with_resolver_cancellable(
+        app_data_dir, existing_catalog, mdx_uri_or_path, extra_uris_or_paths,
+        cancel, open_fn, |u| crate::mobile_bridge::resolve_display_name(u),
+    )
+}
+
 pub fn stage_and_install_managed_with_resolver<F, R>(
     app_data_dir: &Path,
     existing_catalog: &Catalog,
     mdx_uri_or_path: &str,
     extra_uris_or_paths: &[String],
+    open_fn: F,
+    resolve_name: R,
+) -> Result<Source, String>
+where
+    F: FnMut(&str) -> Result<std::fs::File, String>,
+    R: FnMut(&str) -> Option<String>,
+{
+    stage_and_install_managed_with_resolver_cancellable(
+        app_data_dir, existing_catalog, mdx_uri_or_path, extra_uris_or_paths,
+        None, open_fn, resolve_name,
+    )
+}
+
+pub fn stage_and_install_managed_with_resolver_cancellable<F, R>(
+    app_data_dir: &Path,
+    existing_catalog: &Catalog,
+    mdx_uri_or_path: &str,
+    extra_uris_or_paths: &[String],
+    cancel: Option<&AtomicBool>,
     mut open_fn: F,
     mut resolve_name: R,
 ) -> Result<Source, String>
@@ -209,6 +270,7 @@ where
     F: FnMut(&str) -> Result<std::fs::File, String>,
     R: FnMut(&str) -> Option<String>,
 {
+    check_import_cancel(cancel)?;
     let raw_name = resolve_import_filename_with(mdx_uri_or_path, &mut resolve_name)
         .ok_or_else(|| "Selected file has an invalid filename.".to_owned())?;
     if !is_supported_primary_filename(&raw_name) {
@@ -245,7 +307,7 @@ where
             return Err(e);
         }
     };
-    let mdx_bytes = match stream_copy_to_file(mdx_file, &staged_mdx) {
+    let mdx_bytes = match stream_copy_to_file_cancellable(mdx_file, &staged_mdx, cancel) {
         Ok(n) => n,
         Err(e) => {
             cleanup(&staging_dir);
@@ -255,6 +317,10 @@ where
 
     // Copy any user-selected companion files (.mdd, .css, images, fonts, or StarDict .idx/.dict.dz).
     for extra in extra_uris_or_paths {
+        if let Err(e) = check_import_cancel(cancel) {
+            cleanup(&staging_dir);
+            return Err(e);
+        }
         let Some(fname) = resolve_import_filename_with(extra, &mut resolve_name) else {
             continue;
         };
@@ -278,7 +344,7 @@ where
             fname
         };
         if let Ok(f) = open_fn(extra) {
-            if let Err(e) = stream_copy_to_file(f, &staging_dir.join(&target_name)) {
+            if let Err(e) = stream_copy_to_file_cancellable(f, &staging_dir.join(&target_name), cancel) {
                 cleanup(&staging_dir);
                 return Err(e);
             }
@@ -293,6 +359,10 @@ where
             return Err(e.to_string());
         }
     };
+    if let Err(e) = check_import_cancel(cancel) {
+        cleanup(&staging_dir);
+        return Err(e);
+    }
 
     // Detect duplicate imports in managed storage (same dictionary name + entry count + file size).
     let already_exists = existing_catalog.sources().iter().any(|s| {
@@ -314,16 +384,26 @@ where
         suffix += 1;
     }
 
+    if let Err(e) = check_import_cancel(cancel) {
+        cleanup(&staging_dir);
+        return Err(e);
+    }
+
     if let Err(e) = std::fs::rename(&staging_dir, &final_dir) {
         cleanup(&staging_dir);
         return Err(format!("Failed to finalize dictionary storage: {e}"));
     }
 
     let final_mdx = final_dir.join(&raw_name);
-    catalog::inspect(&final_mdx).map_err(|e| {
+    let source = catalog::inspect(&final_mdx).map_err(|e| {
         cleanup(&final_dir);
         e.to_string()
-    })
+    })?;
+    if let Err(e) = check_import_cancel(cancel) {
+        cleanup(&final_dir);
+        return Err(e);
+    }
+    Ok(source)
 }
 
 /// Copies companion `.mdd` or `.css`/font files into an existing source's directory
@@ -422,6 +502,30 @@ pub fn cleanup_managed_source_files(app_data_dir: &Path, mdx_path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_copy_cancel_stops_between_chunks() {
+        struct StopReader<'a> {
+            inner: std::io::Cursor<Vec<u8>>,
+            flag: &'a AtomicBool,
+            reads: usize,
+        }
+        impl Read for StopReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let count = self.inner.read(buf)?;
+                self.reads += 1;
+                if self.reads == 1 { self.flag.store(true, Ordering::Relaxed); }
+                Ok(count)
+            }
+        }
+        let root = std::env::temp_dir().join(format!("hy-import-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let flag = AtomicBool::new(false);
+        let reader = StopReader { inner: std::io::Cursor::new(vec![1; 256 * 1024]), flag: &flag, reads: 0 };
+        let err = stream_copy_to_file_cancellable(reader, &root.join("partial.bin"), Some(&flag)).unwrap_err();
+        assert_eq!(err, crate::http::DOWNLOAD_CANCELLED_ERR);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn extracts_safe_filenames_from_android_and_ios_uris() {

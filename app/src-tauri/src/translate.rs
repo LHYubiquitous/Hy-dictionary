@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 #[cfg(desktop)]
 use std::path::PathBuf;
 #[cfg(desktop)]
@@ -771,7 +773,7 @@ pub fn parse_yandex_response(body: &[u8]) -> Result<Vec<String>, String> {
 
 /// Builds the ordered list of download URLs for an `.argosmodel` pack.
 /// When `custom_mirror` is configured (e.g. a mirror accessible inside Russia/China), it is tried first,
-/// followed by official Argos CDN hosts and GitHub release fallback.
+/// followed by hosts used by the official Argos package index.
 pub fn build_argos_model_urls(filename: &str, custom_mirror: &str) -> Vec<(String, String)> {
     let mut urls = Vec::new();
     let trimmed = custom_mirror.trim().trim_end_matches('/');
@@ -784,22 +786,22 @@ pub fn build_argos_model_urls(filename: &str, custom_mirror: &str) -> Vec<(Strin
         urls.push(("custom mirror".to_owned(), url));
     }
     urls.push((
-        "data.argosopentech.com".to_owned(),
-        format!("https://data.argosopentech.com/argospm/v1/{filename}"),
-    ));
-    urls.push((
-        "argosopentech.com".to_owned(),
-        format!("https://www.argosopentech.com/argospm/v1/{filename}"),
-    ));
-    urls.push((
         "argos-net.com".to_owned(),
         format!("https://argos-net.com/v1/{filename}"),
     ));
     urls.push((
-        "github.com/argosopentech".to_owned(),
-        format!("https://github.com/argosopentech/argospm-index/releases/download/v1/{filename}"),
+        "data.argosopentech.com".to_owned(),
+        format!("https://data.argosopentech.com/argospm/v1/{filename}"),
     ));
     urls
+}
+
+fn check_model_cancel(cancel: Option<&AtomicBool>) -> Result<(), String> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        Err(crate::http::DOWNLOAD_CANCELLED_ERR.to_owned())
+    } else {
+        Ok(())
+    }
 }
 
 const OFFLINE_ABBREVS: &[&str] = &[
@@ -1017,7 +1019,13 @@ where
                 current.len()
             ));
         }
-        current = next.into_iter().map(|s| s.trim().to_owned()).collect();
+        // Some Argos target vocabularies leak SentencePiece's visible word-boundary
+        // marker through Decode (observed on Android EN→ZH). It is a space marker,
+        // not part of the translated text.
+        current = next
+            .into_iter()
+            .map(|s| s.replace('▁', " ").trim().to_owned())
+            .collect();
     }
 
     let joiner = if pair.target_code == "zh" { "" } else { " " };
@@ -1036,6 +1044,12 @@ where
     let full_tr = formatted_lines.join("\n").trim().to_owned();
     if full_tr.is_empty() {
         return Err("Offline CTranslate2 engine returned empty translation.".to_owned());
+    }
+    let private_use_chars = full_tr.chars().filter(|ch| {
+        matches!(*ch as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD)
+    }).count();
+    if private_use_chars >= 2 {
+        return Err("Offline CTranslate2 returned invalid text; trying online fallback.".to_owned());
     }
 
     let segments: Vec<TranslatedSegment> = flat_sources
@@ -1967,12 +1981,23 @@ pub struct ImportedOfflineModel {
 /// Installs a locally provided `.argosmodel` archive (e.g. transferred offline via USB/AirDrop/WeChat)
 /// into `app_data_dir/argos-packages/` with zero network access.
 #[cfg(not(target_os = "ios"))]
+#[allow(dead_code)]
 pub fn import_offline_model_from_file(
     app_data_dir: &Path,
     archive_path: &Path,
 ) -> Result<ImportedOfflineModel, String> {
+    import_offline_model_from_file_cancellable(app_data_dir, archive_path, None)
+}
+
+#[cfg(not(target_os = "ios"))]
+pub fn import_offline_model_from_file_cancellable(
+    app_data_dir: &Path,
+    archive_path: &Path,
+    cancel: Option<&AtomicBool>,
+) -> Result<ImportedOfflineModel, String> {
+    check_model_cancel(cancel)?;
     let skip_stanza = cfg!(target_os = "android");
-    let meta = crate::argos_zip::install_argosmodel_archive(app_data_dir, archive_path, skip_stanza)?;
+    let meta = crate::argos_zip::install_argosmodel_archive_cancellable(app_data_dir, archive_path, skip_stanza, cancel)?;
     #[cfg(target_os = "android")]
     {
         crate::mobile_bridge::android_ct2_clear_cache();
@@ -2011,6 +2036,16 @@ pub fn import_offline_model_from_file(
     Err("Offline .argosmodel import is supported on Desktop and Android.".to_owned())
 }
 
+#[cfg(target_os = "ios")]
+pub fn import_offline_model_from_file_cancellable(
+    app_data_dir: &Path,
+    archive_path: &Path,
+    cancel: Option<&AtomicBool>,
+) -> Result<ImportedOfflineModel, String> {
+    check_model_cancel(cancel)?;
+    import_offline_model_from_file(app_data_dir, archive_path)
+}
+
 #[cfg(target_os = "android")]
 #[allow(dead_code)]
 pub fn install_offline_model<F>(
@@ -2041,11 +2076,26 @@ pub fn install_offline_model_pack_with_mirror<F>(
     app_data_dir: &Path,
     pack: &str,
     custom_mirror: &str,
+    on_progress: F,
+) -> Result<OfflineModelStatus, String>
+where
+    F: FnMut(OfflineModelProgress),
+{
+    install_offline_model_pack_with_mirror_cancellable(app_data_dir, pack, custom_mirror, None, on_progress)
+}
+
+#[cfg(target_os = "android")]
+pub fn install_offline_model_pack_with_mirror_cancellable<F>(
+    app_data_dir: &Path,
+    pack: &str,
+    custom_mirror: &str,
+    cancel: Option<Arc<AtomicBool>>,
     mut on_progress: F,
 ) -> Result<OfflineModelStatus, String>
 where
     F: FnMut(OfflineModelProgress),
 {
+    check_model_cancel(cancel.as_deref())?;
     if !crate::mobile_bridge::android_ct2_available() {
         return Err("Native CTranslate2 engine (libhy_ct2.so) is not bundled in this APK. Use a CI arm64-v8a build or Online Fallback.".to_owned());
     }
@@ -2103,7 +2153,7 @@ where
         models.push(AndroidModelSpec {
             label: "RU → EN",
             filename: "translate-ru_en-1_9.argosmodel",
-            size_hint: "~57 MB",
+            size_hint: "~149 MiB",
             already_installed: packs.ru_en,
             smoke_text: "привет",
             from_code: "ru",
@@ -2112,7 +2162,7 @@ where
         models.push(AndroidModelSpec {
             label: "EN → RU",
             filename: "translate-en_ru-1_9.argosmodel",
-            size_hint: "~60 MB",
+            size_hint: "~187 MiB",
             already_installed: packs.en_ru,
             smoke_text: "hello",
             from_code: "en",
@@ -2125,6 +2175,7 @@ where
     let span: u32 = 96;
 
     for (model_idx, spec) in models.into_iter().enumerate() {
+        check_model_cancel(cancel.as_deref())?;
         let step_num = model_idx + 1;
         let slice_start = model_base_pct + (span * model_idx as u32) / total_models as u32;
         let slice_end = model_base_pct + (span * step_num as u32) / total_models as u32;
@@ -2153,6 +2204,7 @@ where
         let mut last_dl_err = String::new();
 
         for (idx, (host, model_url)) in model_urls.iter().enumerate() {
+            check_model_cancel(cancel.as_deref())?;
             if idx > 0 {
                 emit(
                     "downloading",
@@ -2168,9 +2220,9 @@ where
                 model_url,
                 &model_file,
                 180,
-                180 * 1024 * 1024,
+                256 * 1024 * 1024,
                 false,
-                None,
+                cancel.clone(),
                 |dl, total| {
                     if dl > 0 && dl.saturating_sub(last_emitted_bytes) < 256 * 1024 && total.is_none_or(|t| dl < t) {
                         return;
@@ -2206,6 +2258,9 @@ where
                 }
                 Err(err) => {
                     let _ = std::fs::remove_file(&model_file);
+                    if err == crate::http::DOWNLOAD_CANCELLED_ERR {
+                        return Err(err);
+                    }
                     last_dl_err = format!("{host}: {err}");
                 }
             }
@@ -2229,9 +2284,11 @@ where
             Some(unpack_pct),
             format!("Unpacking & verifying {} ({step_num}/{total_models})…", spec.label),
         );
-        let install_res = crate::argos_zip::install_argosmodel_archive(app_data_dir, &model_file, true);
+        let install_res = crate::argos_zip::install_argosmodel_archive_cancellable(app_data_dir, &model_file, true, cancel.as_deref());
         let _ = std::fs::remove_file(&model_file);
         install_res?;
+
+        check_model_cancel(cancel.as_deref())?;
 
         crate::mobile_bridge::android_ct2_clear_cache();
         let installed_model =
@@ -2243,6 +2300,7 @@ where
             &installed_model.target_prefix,
             &[spec.smoke_text.to_owned()],
         )?;
+        check_model_cancel(cancel.as_deref())?;
         if smoke_out.first().is_none_or(|s| s.trim().is_empty()) {
             return Err(format!("Native CTranslate2 verification returned empty output for {}.", spec.label));
         }
@@ -2334,6 +2392,21 @@ where
     F: FnMut(OfflineModelProgress),
 {
     Err("On-device Argos offline runtime is not supported on iOS. Configure a LAN LLM or Online Fallback in Settings → Translation.".to_owned())
+}
+
+#[cfg(target_os = "ios")]
+pub fn install_offline_model_pack_with_mirror_cancellable<F>(
+    app_data_dir: &Path,
+    pack: &str,
+    custom_mirror: &str,
+    cancel: Option<Arc<AtomicBool>>,
+    on_progress: F,
+) -> Result<OfflineModelStatus, String>
+where
+    F: FnMut(OfflineModelProgress),
+{
+    check_model_cancel(cancel.as_deref())?;
+    install_offline_model_pack_with_mirror(app_data_dir, pack, custom_mirror, on_progress)
 }
 
 #[cfg(target_os = "ios")]
@@ -2505,10 +2578,64 @@ const PYPI_FALLBACK_MIRRORS: &[(&str, &str)] = &[
 ];
 
 #[cfg(desktop)]
+fn run_command_output_cancellable(
+    command: &mut std::process::Command,
+    cancel: Option<&AtomicBool>,
+) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    use std::time::Duration;
+
+    check_model_cancel(cancel)?;
+    if cancel.is_none() {
+        return command.output().map_err(|e| format!("Command failed: {e}"));
+    }
+
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|e| format!("Command failed to start: {e}"))?;
+    let mut stdout = child.stdout.take().ok_or("Missing child stdout")?;
+    let mut stderr = child.stderr.take().ok_or("Missing child stderr")?;
+    let stdout_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.read_to_end(&mut bytes);
+        bytes
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.read_to_end(&mut bytes);
+        bytes
+    });
+    let status = loop {
+        if let Err(e) = check_model_cancel(cancel) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout_reader.join();
+            let _ = stderr_reader.join();
+            return Err(e);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return Err(format!("Command wait failed: {e}"));
+            }
+        }
+    };
+    let stdout = stdout_reader.join().map_err(|_| "Command stdout reader failed")?;
+    let stderr = stderr_reader.join().map_err(|_| "Command stderr reader failed")?;
+    check_model_cancel(cancel)?;
+    Ok(std::process::Output { status, stdout, stderr })
+}
+
+#[cfg(desktop)]
 fn run_pip_install<F>(
     pip: &Path,
     extra_args: &[&str],
     packages: &[&str],
+    cancel: Option<&AtomicBool>,
     on_progress: &mut F,
 ) -> Result<(), String>
 where
@@ -2526,6 +2653,7 @@ where
 
     let mut last_err = String::new();
     for (idx, (label, index_url)) in indexes.iter().enumerate() {
+        check_model_cancel(cancel)?;
         if idx > 0 {
             on_progress(&format!("PyPI timed out, retrying via {label}…"));
         }
@@ -2547,6 +2675,16 @@ where
         cmd.args(extra_args);
         cmd.args(packages);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+
+        if cancel.is_some() {
+            let out = run_command_output_cancellable(&mut cmd, cancel)?;
+            if out.status.success() {
+                return Ok(());
+            }
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+            last_err = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("pip error").to_owned();
+            continue;
+        }
 
         let mut child = cmd
             .spawn()
@@ -2611,11 +2749,26 @@ pub fn install_offline_model_pack_with_mirror<F>(
     app_data_dir: &Path,
     pack: &str,
     custom_mirror: &str,
+    on_progress: F,
+) -> Result<OfflineModelStatus, String>
+where
+    F: FnMut(OfflineModelProgress),
+{
+    install_offline_model_pack_with_mirror_cancellable(app_data_dir, pack, custom_mirror, None, on_progress)
+}
+
+#[cfg(desktop)]
+pub fn install_offline_model_pack_with_mirror_cancellable<F>(
+    app_data_dir: &Path,
+    pack: &str,
+    custom_mirror: &str,
+    cancel: Option<Arc<AtomicBool>>,
     mut on_progress: F,
 ) -> Result<OfflineModelStatus, String>
 where
     F: FnMut(OfflineModelProgress),
 {
+    check_model_cancel(cancel.as_deref())?;
     let pack_norm = pack.trim().to_ascii_lowercase();
     let want_en_zh = matches!(pack_norm.as_str(), "" | "en-zh" | "en_zh" | "default" | "all");
     let want_ru = matches!(pack_norm.as_str(), "ru" | "ru-en" | "ru_en" | "ru-zh" | "all");
@@ -2638,6 +2791,7 @@ where
     // Fast path: migrate existing local `.tools` Argos runtime + packages into App Data
     if let Some((_, dev_root)) = find_local_argos(app_data_dir) {
         if dev_root != app_data_dir {
+            check_model_cancel(cancel.as_deref())?;
             emit("runtime", Some(10), "Copying local offline model into App Data…".into());
             if !target_pkgs.is_dir() {
                 crate::platform::copy_dir_recursive(&dev_root.join("argos-packages"), &target_pkgs)
@@ -2662,7 +2816,7 @@ where
     // If a previous attempt already finished setting up the venv, reuse it and skip pip.
     let venv_py = venv_python(&target_venv);
     let runtime_ready = venv_py.is_file()
-        && crate::platform::command(&venv_py)
+        && run_command_output_cancellable(crate::platform::command(&venv_py)
             .args([
                 "-c",
                 &format!(
@@ -2672,25 +2826,26 @@ where
             .env("XDG_DATA_HOME", app_data_dir.join("argos-data"))
             .env("XDG_CONFIG_HOME", app_data_dir.join("argos-config"))
             .env("XDG_CACHE_HOME", app_data_dir.join("argos-cache"))
-            .env("ARGOS_PACKAGES_DIR", &target_pkgs)
-            .output()
+            .env("ARGOS_PACKAGES_DIR", &target_pkgs), cancel.as_deref())
             .is_ok_and(|o| o.status.success());
+    check_model_cancel(cancel.as_deref())?;
 
     let model_base_pct: u8 = if !runtime_ready {
+        check_model_cancel(cancel.as_deref())?;
         let (python_bin, python_prefix) = find_compatible_python()?;
 
         let _ = std::fs::remove_dir_all(&target_venv);
         emit("runtime", Some(4), "Creating Python 3.10–3.12 offline runtime…".into());
-        let venv_out = crate::platform::command(&python_bin)
+        let venv_out = run_command_output_cancellable(crate::platform::command(&python_bin)
             .args(&python_prefix)
-            .args(["-m", "venv", &target_venv.to_string_lossy()])
-            .output()
-            .map_err(|e| format!("Failed to create venv: {e}"))?;
+            .args(["-m", "venv", &target_venv.to_string_lossy()]), cancel.as_deref())
+            .map_err(|e| if e == crate::http::DOWNLOAD_CANCELLED_ERR { e } else { format!("Failed to create venv: {e}") })?;
         if !venv_out.status.success() {
             let _ = std::fs::remove_dir_all(&target_venv);
             let err = String::from_utf8_lossy(&venv_out.stderr).trim().to_owned();
             return Err(format!("Failed to create Python venv: {err}"));
         }
+        check_model_cancel(cancel.as_deref())?;
 
         let pip = venv_pip(&target_venv);
         emit(
@@ -2707,11 +2862,14 @@ where
                 "sacremoses>=0.1,<0.2",
                 "packaging>=23",
             ],
+            cancel.as_deref(),
             &mut |msg| emit("runtime", Some(18), msg.to_owned()),
         ) {
             let _ = std::fs::remove_dir_all(&target_venv);
+            if err == crate::http::DOWNLOAD_CANCELLED_ERR { return Err(err); }
             return Err(format!("Failed to install Python dependencies: {err}"));
         }
+        check_model_cancel(cancel.as_deref())?;
 
         emit(
             "runtime",
@@ -2722,11 +2880,14 @@ where
             &pip,
             &["--no-deps"],
             &["argostranslate>=1.9,<2"],
+            cancel.as_deref(),
             &mut |msg| emit("runtime", Some(28), msg.to_owned()),
         ) {
             let _ = std::fs::remove_dir_all(&target_venv);
+            if err == crate::http::DOWNLOAD_CANCELLED_ERR { return Err(err); }
             return Err(format!("Failed to install argostranslate: {err}"));
         }
+        check_model_cancel(cancel.as_deref())?;
         30
     } else {
         emit("runtime", Some(5), "Reusing existing Python offline runtime…".into());
@@ -2771,7 +2932,7 @@ where
         models.push(ArgosModelSpec {
             label: "RU → EN",
             filename: "translate-ru_en-1_9.argosmodel",
-            size_hint: "~57 MB",
+            size_hint: "~149 MiB",
             already_installed: packs.ru_en,
             smoke_text: "привет",
             from_code: "ru",
@@ -2780,7 +2941,7 @@ where
         models.push(ArgosModelSpec {
             label: "EN → RU",
             filename: "translate-en_ru-1_9.argosmodel",
-            size_hint: "~60 MB",
+            size_hint: "~187 MiB",
             already_installed: packs.en_ru,
             smoke_text: "hello",
             from_code: "en",
@@ -2792,6 +2953,7 @@ where
     let span = 98u32.saturating_sub(u32::from(model_base_pct));
 
     for (model_idx, spec) in models.into_iter().enumerate() {
+        check_model_cancel(cancel.as_deref())?;
         let step_num = model_idx + 1;
         let slice_start = u32::from(model_base_pct) + (span * model_idx as u32) / total_models as u32;
         let slice_end = u32::from(model_base_pct) + (span * step_num as u32) / total_models as u32;
@@ -2818,6 +2980,7 @@ where
         let mut downloaded = false;
         let mut last_dl_err = String::new();
         for (idx, (host, model_url)) in model_urls.iter().enumerate() {
+            check_model_cancel(cancel.as_deref())?;
             if idx > 0 {
                 emit(
                     "downloading",
@@ -2828,26 +2991,52 @@ where
                     ),
                 );
             }
-            match download_with_curl_progress(model_url, &model_file, |cp| {
-                // Download occupies 88% of this model's slice; unpack/verify occupies the remaining 12%.
-                let overall = slice_start + (slice_len * 88 * u32::from(cp.percent)) / 10000;
-                let mut detail = format!(
-                    "Downloading {} ({step_num}/{total_models}): {} / {} ({}%)",
-                    spec.label, cp.received, cp.total, cp.percent
-                );
-                if !cp.speed.is_empty() {
-                    detail.push_str(&format!(" · {}/s", cp.speed));
-                }
-                if !cp.eta.is_empty() {
-                    detail.push_str(&format!(" · ETA {}", cp.eta));
-                }
-                emit("downloading", Some(overall.min(98) as u8), detail);
-            }) {
+            let download_result = if cancel.is_some() {
+                crate::http::download_to_file_with_progress(
+                    model_url,
+                    &model_file,
+                    600,
+                    256 * 1024 * 1024,
+                    false,
+                    cancel.clone(),
+                    |received, total| {
+                        let file_pct = total.filter(|&n| n > 0)
+                            .map(|n| ((received.saturating_mul(100)) / n).min(100) as u32)
+                            .unwrap_or(0);
+                        let overall = slice_start + (slice_len * 88 * file_pct) / 10000;
+                        let total_label = total.map(|n| format!(" / {:.1} MiB", n as f64 / 1048576.0)).unwrap_or_default();
+                        emit("downloading", Some(overall.min(98) as u8), format!(
+                            "Downloading {} ({step_num}/{total_models}): {:.1} MiB{total_label} ({file_pct}%)",
+                            spec.label, received as f64 / 1048576.0,
+                        ));
+                    },
+                ).map(|_| ())
+            } else {
+                download_with_curl_progress(model_url, &model_file, |cp| {
+                    let overall = slice_start + (slice_len * 88 * u32::from(cp.percent)) / 10000;
+                    let mut detail = format!(
+                        "Downloading {} ({step_num}/{total_models}): {} / {} ({}%)",
+                        spec.label, cp.received, cp.total, cp.percent
+                    );
+                    if !cp.speed.is_empty() {
+                        detail.push_str(&format!(" · {}/s", cp.speed));
+                    }
+                    if !cp.eta.is_empty() {
+                        detail.push_str(&format!(" · ETA {}", cp.eta));
+                    }
+                    emit("downloading", Some(overall.min(98) as u8), detail);
+                })
+            };
+            match download_result {
                 Ok(()) => {
                     downloaded = true;
                     break;
                 }
                 Err(err) => {
+                    if err == crate::http::DOWNLOAD_CANCELLED_ERR {
+                        let _ = std::fs::remove_file(&model_file);
+                        return Err(err);
+                    }
                     last_dl_err = format!("{host}: {err}");
                 }
             }
@@ -2859,12 +3048,16 @@ where
                 format!(" ({last_dl_err})")
             };
             return Err(format!(
-                "Failed to download Argos {} model{suffix}. Check network/proxy and retry; download resumes automatically.",
+                "Failed to download Argos {} model{suffix}. Check network/proxy and retry.",
                 spec.label
             ));
         }
 
         let verify_pct = (slice_start + (slice_len * 90) / 100).min(98) as u8;
+        if let Err(err) = check_model_cancel(cancel.as_deref()) {
+            let _ = std::fs::remove_file(&model_file);
+            return Err(err);
+        }
         emit(
             "verifying",
             Some(verify_pct),
@@ -2876,7 +3069,7 @@ where
         let verify_script = format!(
             "{ARGOS_STUB_PRELUDE}\nimport argostranslate.package as p, argostranslate.translate as t\np.install_from_path(sys.argv[1])\nassert t.translate(sys.argv[2], sys.argv[3], sys.argv[4])\n"
         );
-        let inst_out = crate::platform::command(&venv_py)
+        let inst_out = run_command_output_cancellable(crate::platform::command(&venv_py)
             .args([
                 "-c",
                 &verify_script,
@@ -2893,10 +3086,10 @@ where
             .env("ARGOS_STANZA_AVAILABLE", "0")
             .env("ARGOS_DEVICE_TYPE", "cpu")
             .env("PYTHONUTF8", "1")
-            .env("PYTHONIOENCODING", "utf-8")
-            .output()
-            .map_err(|e| format!("Install model failed: {e}"))?;
+            .env("PYTHONIOENCODING", "utf-8"), cancel.as_deref());
         let _ = std::fs::remove_file(&model_file);
+        let inst_out = inst_out.map_err(|e| if e == crate::http::DOWNLOAD_CANCELLED_ERR { e } else { format!("Install model failed: {e}") })?;
+        check_model_cancel(cancel.as_deref())?;
         if !inst_out.status.success() {
             let err = String::from_utf8_lossy(&inst_out.stderr).trim().to_owned();
             return Err(format!(
@@ -3331,7 +3524,7 @@ fn call_yandex_translate(
                     provider: provider_label.to_owned(),
                     provider_id: Some(profile_id.to_owned()),
                     provenance: "translation",
-                    network: "offline",
+                    network: "online",
                     message: Some("Yandex Cloud Translate failed (offline or unreachable).".to_owned()),
                 };
             }
@@ -3476,7 +3669,7 @@ fn call_deepl(
             provider: provider_label.to_owned(),
             provider_id: Some(profile_id.to_owned()),
             provenance: "translation",
-            network: "offline",
+            network: "online",
             message: Some("DeepL request failed (offline or unreachable).".to_owned()),
         },
     }
@@ -3650,7 +3843,7 @@ fn call_mymemory(
                     provider: provider_label.to_owned(),
                     provider_id,
                     provenance: "translation",
-                    network: "offline",
+                    network: "online",
                     message: Some(
                         "Online translation failed (offline or unreachable). Local dictionaries still work."
                             .to_owned(),
@@ -3743,7 +3936,7 @@ fn call_google_free(
                     provider: provider_label.to_owned(),
                     provider_id,
                     provenance: "translation",
-                    network: "offline",
+                    network: "online",
                     message: Some(
                         "Google Translate (Free) failed (offline or unreachable). Local dictionaries still work."
                             .to_owned(),
@@ -3846,7 +4039,7 @@ fn call_libretranslate_endpoint(
             provider: provider_label.to_owned(),
             provider_id,
             provenance: "translation",
-            network: "offline",
+            network: "online",
             message: Some(
                 "Translation request failed (offline or endpoint unreachable). Local dictionaries still work."
                     .to_owned(),
@@ -4164,22 +4357,29 @@ mod tests {
     #[test]
     fn builds_multi_mirror_argos_urls_with_custom_mirror_priority() {
         let default_urls = build_argos_model_urls("translate-ru_en-1_9.argosmodel", "");
-        assert_eq!(default_urls.len(), 4);
-        assert!(default_urls[0].1.starts_with("https://data.argosopentech.com/"));
-        assert!(default_urls
-            .iter()
-            .any(|(_, u)| u.contains("github.com/argosopentech/argospm-index")));
+        assert_eq!(default_urls.len(), 2);
+        assert_eq!(default_urls[0].1, "https://argos-net.com/v1/translate-ru_en-1_9.argosmodel");
+        assert_eq!(default_urls[1].1, "https://data.argosopentech.com/argospm/v1/translate-ru_en-1_9.argosmodel");
 
         let custom_urls = build_argos_model_urls(
             "translate-ru_en-1_9.argosmodel",
             "https://mirror.example.ru/argos/",
         );
-        assert_eq!(custom_urls.len(), 5);
+        assert_eq!(custom_urls.len(), 3);
         assert_eq!(custom_urls[0].0, "custom mirror");
         assert_eq!(
             custom_urls[0].1,
             "https://mirror.example.ru/argos/translate-ru_en-1_9.argosmodel"
         );
+    }
+
+    #[test]
+    fn cancelled_model_install_stops_before_runtime_or_network() {
+        let flag = Arc::new(AtomicBool::new(true));
+        let result = install_offline_model_pack_with_mirror_cancellable(
+            Path::new("/unused-model-install"), "ru", "", Some(flag), |_| {},
+        );
+        assert_eq!(result.unwrap_err(), crate::http::DOWNLOAD_CANCELLED_ERR);
     }
 
     #[test]
@@ -4227,6 +4427,32 @@ mod tests {
         assert_eq!(res.segments[2].source, "Второй пункт.");
         assert!(res.segments[2].line_break);
         assert!(res.translation.contains("\n\n1. "));
+    }
+
+    #[test]
+    fn ct2_pipeline_normalizes_visible_sentencepiece_boundaries() {
+        let pair = ResolvedLangPair {
+            detected: DetectedLang::En,
+            source_code: "en",
+            target_code: "zh".to_owned(),
+        };
+        let result = run_ct2_pipeline_with("This is a book.", &pair, &[("en", "zh")],
+            |_, _, _| Ok(vec!["▁这是一本书。".to_owned()]))
+            .expect("pipeline should translate");
+        assert_eq!(result.translation, "这是一本书。");
+        assert_eq!(result.segments[0].translation, "这是一本书。");
+    }
+
+    #[test]
+    fn ct2_pipeline_rejects_private_use_gibberish() {
+        let pair = ResolvedLangPair {
+            detected: DetectedLang::En,
+            source_code: "en",
+            target_code: "zh".to_owned(),
+        };
+        let result = run_ct2_pipeline_with("Hey, world.", &pair, &[("en", "zh")],
+            |_, _, _| Ok(vec!["糑".to_owned()]));
+        assert!(result.unwrap_err().contains("invalid text"));
     }
 
     #[test]

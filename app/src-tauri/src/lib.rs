@@ -255,8 +255,9 @@ async fn import_dictionary(
     path: String,
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
+    cancels: tauri::State<'_, PackCancelState>,
 ) -> Result<Vec<SourceDto>, String> {
-    import_dictionary_files(Some(path), None, None, app, state).await
+    import_dictionary_files(Some(path), None, None, app, state, cancels).await
 }
 
 #[tauri::command]
@@ -266,15 +267,36 @@ async fn import_dictionary_files(
     paths: Option<Vec<String>>,
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
+    cancels: tauri::State<'_, PackCancelState>,
 ) -> Result<Vec<SourceDto>, String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let cancel_key = "dictionary-import".to_owned();
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    {
+        let mut map = cancels.0.lock().map_err(|_| "dictionary cancel state poisoned".to_owned())?;
+        if map.contains_key(&cancel_key) {
+            return Err("Dictionary import already in progress.".to_owned());
+        }
+        map.insert(cancel_key.clone(), Arc::clone(&cancel_flag));
+    }
+    let _cancel_guard = PackCancelGuard {
+        map: &cancels.0,
+        pack_id: cancel_key,
+        token: Arc::clone(&cancel_flag),
+    };
     let (index_dir, app_data_dir, existing_snapshot) = {
         let inner = lock(&state)?;
         let snapshot = Catalog::load(&inner.catalog_path).unwrap_or_default();
         (inner.index_dir.clone(), inner.app_data_dir.clone(), snapshot)
     };
     let app_clone = app.clone();
+    let cancel_for_task = Arc::clone(&cancel_flag);
+    let app_data_after = app_data_dir.clone();
 
     let (source, opened, store, use_managed_copy) = tauri::async_runtime::spawn_blocking(move || {
+        if cancel_for_task.load(Ordering::Relaxed) {
+            return Err(http::DOWNLOAD_CANCELLED_ERR.to_owned());
+        }
         let (resolved_mdx, resolved_extras) = if let Some(all_paths) = paths.filter(|v| !v.is_empty()) {
             mobile_import::partition_picked_files_with(&all_paths, &mut |u| {
                 mobile_bridge::resolve_display_name(u)
@@ -291,23 +313,37 @@ async fn import_dictionary_files(
             || resolved_mdx.starts_with("file://");
 
         let source = if use_managed_copy {
-            mobile_import::stage_and_install_managed(
+            mobile_import::stage_and_install_managed_cancellable(
                 &app_data_dir,
                 &existing_snapshot,
                 &resolved_mdx,
                 &resolved_extras,
+                Some(&cancel_for_task),
                 |p| mobile_import::open_picked_file(&app_clone, p),
             )?
         } else {
             let mdx_input = PathBuf::from(&resolved_mdx);
             catalog::inspect(&mdx_input).map_err(|e| describe(&e))?
         };
+        if cancel_for_task.load(Ordering::Relaxed) {
+            if use_managed_copy { mobile_import::cleanup_managed_source_files(&app_data_dir, &source.mdx); }
+            return Err(http::DOWNLOAD_CANCELLED_ERR.to_owned());
+        }
         let opened = open_source(&index_dir, &source.mdx);
+        if cancel_for_task.load(Ordering::Relaxed) {
+            if use_managed_copy { mobile_import::cleanup_managed_source_files(&app_data_dir, &source.mdx); }
+            return Err(http::DOWNLOAD_CANCELLED_ERR.to_owned());
+        }
         let store = ResourceStore::open_for_source(&source.mdx, source.mdd.as_deref());
         Ok::<_, String>((source, opened, store, use_managed_copy))
     })
     .await
     .map_err(|e| format!("import task failed: {e}"))??;
+
+    if cancel_flag.load(Ordering::Relaxed) {
+        if use_managed_copy { mobile_import::cleanup_managed_source_files(&app_data_after, &source.mdx); }
+        return Err(http::DOWNLOAD_CANCELLED_ERR.to_owned());
+    }
 
     let mut inner = lock(&state)?;
     let id = match inner.catalog.add(source.clone()) {
@@ -319,10 +355,27 @@ async fn import_dictionary_files(
             return Err(describe(&e));
         }
     };
+    if cancel_flag.load(Ordering::Relaxed) {
+        inner.catalog.remove(id);
+        if use_managed_copy { mobile_import::cleanup_managed_source_files(&inner.app_data_dir, &source.mdx); }
+        return Err(http::DOWNLOAD_CANCELLED_ERR.to_owned());
+    }
     inner.open.insert(id, opened);
     inner.resources.insert(id, store);
     inner.catalog.save(&inner.catalog_path)?;
     Ok(sources_dto(&inner))
+}
+
+#[tauri::command]
+fn cancel_dictionary_import(cancels: tauri::State<'_, PackCancelState>) -> Result<bool, String> {
+    use std::sync::atomic::Ordering;
+    let map = cancels.0.lock().map_err(|_| "dictionary cancel state poisoned".to_owned())?;
+    if let Some(flag) = map.get("dictionary-import") {
+        flag.store(true, Ordering::Relaxed);
+        Ok(true)
+    } else {
+        Ok(false)
+    }
 }
 
 #[tauri::command]
@@ -826,12 +879,15 @@ async fn analyze_sentence(
     let (tokens, translation_settings, app_data_dir, ai_profiles, active_ai_id, cache_key, cached) = {
         let inner = lock(&state)?;
         let tokens = sentence::tokenize_sentence(&query, |_| false);
+        // An explicit provider selection must not reuse an offline-first result
+        // cached while the same provider happened to be the default fallback.
         let eff_pid = clean_pid
             .as_deref()
-            .unwrap_or(&inner.translation.active_online_profile_id);
+            .map(|id| format!("explicit:{id}"))
+            .unwrap_or_else(|| format!("auto:{}", inner.translation.active_online_profile_id));
         let cache_key = translate::translation_cache_key(
             &inner.translation,
-            eff_pid,
+            &eff_pid,
             &query,
             clean_target.as_deref(),
         );
@@ -1074,7 +1130,9 @@ async fn install_offline_model(
     pack: Option<String>,
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
+    cancels: tauri::State<'_, PackCancelState>,
 ) -> Result<OfflineModelStatus, String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
     let (app_data_dir, custom_mirror) = {
         let inner = lock(&state)?;
         (
@@ -1083,12 +1141,28 @@ async fn install_offline_model(
         )
     };
     let pack_name = pack.unwrap_or_else(|| "en-zh".to_owned());
+    let cancel_key = format!("model:{}", pack_name.trim().to_ascii_lowercase());
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    {
+        let mut map = cancels.0.lock().map_err(|_| "model cancel state poisoned".to_owned())?;
+        if map.contains_key(&cancel_key) {
+            return Err("Model installation already in progress for this pack.".to_owned());
+        }
+        map.insert(cancel_key.clone(), Arc::clone(&cancel_flag));
+    }
+    let _cancel_guard = PackCancelGuard {
+        map: &cancels.0,
+        pack_id: cancel_key,
+        token: Arc::clone(&cancel_flag),
+    };
     let app_clone = app.clone();
+    let cancel_for_task = Arc::clone(&cancel_flag);
     let status = tauri::async_runtime::spawn_blocking(move || {
-        translate::install_offline_model_pack_with_mirror(
+        translate::install_offline_model_pack_with_mirror_cancellable(
             &app_data_dir,
             &pack_name,
             &custom_mirror,
+            Some(cancel_for_task),
             |progress| {
                 let _ = app_clone.emit("offline-model-progress", &progress);
             },
@@ -1096,6 +1170,9 @@ async fn install_offline_model(
     })
     .await
     .map_err(|e| format!("Install task failed: {e}"))??;
+    if cancel_flag.load(Ordering::Relaxed) {
+        return Err(http::DOWNLOAD_CANCELLED_ERR.to_owned());
+    }
     if let Ok(mut inner) = lock(&state) {
         if inner.translation.offline_engine == "none" || inner.translation.offline_engine.trim().is_empty() {
             inner.translation.offline_engine = "argos-local".to_owned();
@@ -1107,6 +1184,23 @@ async fn install_offline_model(
     Ok(status)
 }
 
+#[tauri::command]
+fn cancel_offline_model_install(
+    pack: Option<String>,
+    cancels: tauri::State<'_, PackCancelState>,
+) -> Result<bool, String> {
+    use std::sync::atomic::Ordering;
+    let pack_name = pack.unwrap_or_else(|| "en-zh".to_owned());
+    let key = format!("model:{}", pack_name.trim().to_ascii_lowercase());
+    let map = cancels.0.lock().map_err(|_| "model cancel state poisoned".to_owned())?;
+    if let Some(flag) = map.get(&key) {
+        flag.store(true, Ordering::Relaxed);
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
 /// Imports a local `.argosmodel` archive (local path or Android SAF `content://` URI)
 /// for 100% offline model installation with zero internet access.
 #[tauri::command]
@@ -1114,7 +1208,9 @@ async fn import_offline_model(
     path: String,
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
+    cancels: tauri::State<'_, PackCancelState>,
 ) -> Result<ImportedOfflineModel, String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
     let raw = path.trim().to_owned();
     if raw.is_empty() {
         return Err("No .argosmodel file selected.".to_owned());
@@ -1123,8 +1219,27 @@ async fn import_offline_model(
         let inner = lock(&state)?;
         inner.app_data_dir.clone()
     };
+    let cancel_key = "model-import".to_owned();
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    {
+        let mut map = cancels.0.lock().map_err(|_| "model cancel state poisoned".to_owned())?;
+        if map.contains_key(&cancel_key) {
+            return Err("Model import already in progress.".to_owned());
+        }
+        map.insert(cancel_key.clone(), Arc::clone(&cancel_flag));
+    }
+    let _cancel_guard = PackCancelGuard {
+        map: &cancels.0,
+        pack_id: cancel_key,
+        token: Arc::clone(&cancel_flag),
+    };
     let app_clone = app.clone();
+    let cancel_for_task = Arc::clone(&cancel_flag);
     let imported = tauri::async_runtime::spawn_blocking(move || {
+        use std::io::{Read, Write};
+        if cancel_for_task.load(Ordering::Relaxed) {
+            return Err(http::DOWNLOAD_CANCELLED_ERR.to_owned());
+        }
         std::fs::create_dir_all(&app_data_dir)
             .map_err(|e| format!("Failed to prepare app data dir: {e}"))?;
         let is_uri = raw.starts_with("content://") || raw.starts_with("file://");
@@ -1137,15 +1252,26 @@ async fn import_offline_model(
             let tmp = app_data_dir.join(format!(".import-model-{nonce}.argosmodel"));
             let mut dst = std::fs::File::create(&tmp)
                 .map_err(|e| format!("Failed to stage imported model file: {e}"))?;
-            if let Err(e) = std::io::copy(&mut src, &mut dst) {
+            let copy_result: Result<(), String> = (|| {
+                let mut buffer = [0u8; 64 * 1024];
+                loop {
+                    if cancel_for_task.load(Ordering::Relaxed) {
+                        return Err(http::DOWNLOAD_CANCELLED_ERR.to_owned());
+                    }
+                    let count = src.read(&mut buffer).map_err(|e| format!("Failed reading selected .argosmodel file: {e}"))?;
+                    if count == 0 { return Ok(()); }
+                    dst.write_all(&buffer[..count]).map_err(|e| format!("Failed staging selected .argosmodel file: {e}"))?;
+                }
+            })();
+            if let Err(e) = copy_result {
                 let _ = std::fs::remove_file(&tmp);
-                return Err(format!("Failed reading selected .argosmodel file: {e}"));
+                return Err(e);
             }
             (tmp.clone(), Some(tmp))
         } else {
             (PathBuf::from(&raw), None)
         };
-        let res = translate::import_offline_model_from_file(&app_data_dir, &archive_path);
+        let res = translate::import_offline_model_from_file_cancellable(&app_data_dir, &archive_path, Some(&cancel_for_task));
         if let Some(tmp) = temp_copy {
             let _ = std::fs::remove_file(tmp);
         }
@@ -1162,6 +1288,18 @@ async fn import_offline_model(
         inner.photo_cache.clear();
     }
     Ok(imported)
+}
+
+#[tauri::command]
+fn cancel_offline_model_import(cancels: tauri::State<'_, PackCancelState>) -> Result<bool, String> {
+    use std::sync::atomic::Ordering;
+    let map = cancels.0.lock().map_err(|_| "model cancel state poisoned".to_owned())?;
+    if let Some(flag) = map.get("model-import") {
+        flag.store(true, Ordering::Relaxed);
+        Ok(true)
+    } else {
+        Ok(false)
+    }
 }
 
 #[tauri::command]
@@ -2723,6 +2861,7 @@ pub fn run() {
             list_sources,
             import_dictionary,
             import_dictionary_files,
+            cancel_dictionary_import,
             attach_source_companion,
             rename_source,
             remove_source,
@@ -2745,7 +2884,9 @@ pub fn run() {
             clear_tr_profile_key,
             get_offline_model_status,
             install_offline_model,
+            cancel_offline_model_install,
             import_offline_model,
+            cancel_offline_model_import,
             remove_offline_model,
             has_deepl_key,
             save_deepl_key,

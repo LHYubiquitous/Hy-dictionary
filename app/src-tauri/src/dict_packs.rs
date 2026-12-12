@@ -46,6 +46,8 @@ pub struct PackManifest {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
     #[serde(default)]
+    pub catalog_revision: u64,
+    #[serde(default)]
     pub remote_manifest_url: Option<String>,
     #[serde(default)]
     pub packs: Vec<PackSpec>,
@@ -277,6 +279,7 @@ pub fn is_valid_sha256_hex(s: &str) -> bool {
 pub fn embedded_manifest() -> PackManifest {
     serde_json::from_str(EMBEDDED_MANIFEST_JSON).unwrap_or(PackManifest {
         schema_version: 1,
+        catalog_revision: 0,
         remote_manifest_url: None,
         packs: Vec::new(),
     })
@@ -299,8 +302,18 @@ pub fn load_manifest(app_data_dir: &Path) -> PackManifest {
     if cached.packs.is_empty() {
         return embedded;
     }
-    // Preserve bundled_resource pointers from embedded manifest when IDs match.
+    // An older cached catalog must not reinstate checksums already corrected in
+    // this app build. Still keep extra remote packs absent from the bundle.
     let mut merged = cached;
+    if merged.catalog_revision < embedded.catalog_revision {
+        for pack in &mut merged.packs {
+            if let Some(emb) = embedded.packs.iter().find(|e| e.id == pack.id) {
+                *pack = emb.clone();
+            }
+        }
+        merged.catalog_revision = embedded.catalog_revision;
+    }
+    // Preserve bundled_resource pointers from embedded manifest when IDs match.
     for pack in &mut merged.packs {
         if pack.bundled_resource.is_none() {
             if let Some(emb) = embedded.packs.iter().find(|e| e.id == pack.id) {
@@ -786,6 +799,23 @@ mod tests {
     use hy_core::Dictionary;
     use std::io::Write;
     use std::net::TcpListener;
+
+    #[test]
+    fn older_cached_catalog_cannot_restore_stale_embedded_checksum() {
+        let root = std::env::temp_dir().join(format!("hy-catalog-revision-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut cached = embedded_manifest();
+        cached.catalog_revision = 0;
+        cached.packs.iter_mut().find(|p| p.id == "cc-cedict").unwrap().sha256 = "a".repeat(64);
+        std::fs::write(manifest_cache_path(&root), serde_json::to_vec(&cached).unwrap()).unwrap();
+        let loaded = load_manifest(&root);
+        assert_eq!(loaded.catalog_revision, embedded_manifest().catalog_revision);
+        assert_eq!(
+            loaded.packs.iter().find(|p| p.id == "cc-cedict").unwrap().sha256,
+            embedded_manifest().packs.iter().find(|p| p.id == "cc-cedict").unwrap().sha256,
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn sha256_matches_nist_test_vectors() {

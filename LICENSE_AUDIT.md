@@ -77,7 +77,7 @@ All reported permissive license expressions compatible with redistribution.
 | `law-core` | `app/src-tauri/resources/packs/law-core.hydict.tsv.gz` | 2,500 | 61,423 | MIT | ECDICT `[法]` (`https://github.com/skywind3000/ECDICT`) | `81207d1274d0d17c332de9629b34c03ab6c0693845828209f875129e4591fe60` |
 | `ru-zh-core` | `app/src-tauri/resources/packs/ru-zh-core.hydict.tsv.gz` | 100 | 4,094 | MIT | Hy-dictionary curated RU-ZH vocabulary (`scripts/build_domain_packs.py`) | `2cbe3948fe9f4808c8c66d6f3e790269fbe416ec044a9c055972098c6bb6da2b` |
 | `ecdict-full` | Remote download (`ecdict.csv`) | 770,611 | 66,009,548 | MIT | `https://github.com/skywind3000/ECDICT` | `d1ecbdf9ee2b920afb6f430ca6b6bb9f559588cf0dff86e04bd255f9390843cc` |
-| `cc-cedict` | Remote download (`cedict_1_0_ts_utf-8_mdbg.txt.gz`) | 125,568 | 3,990,591 | CC BY-SA 4.0 | `https://www.mdbg.net/chinese/dictionary?page=cc-cedict` | `9d0a4298c2fb70f2a6b2dcbfa5f9389628be79c42282f9e8511fc4201577b477` |
+| `cc-cedict` | Remote download (`cedict_1_0_ts_utf-8_mdbg.txt.gz`) | 125,571 | 3,990,778 | CC BY-SA 4.0 | `https://www.mdbg.net/chinese/dictionary?page=cc-cedict` | `9ae19d23c0e0012c3657218236d2cad0486a46f5a4b76b23934b0a8cf4402755` |
 
 ## Android on-device offline translation & network failover (`feat/android-offline-ct2`), macOS, 2026-12-11
 
