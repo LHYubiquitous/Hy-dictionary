@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Hy-dictionary Options</title>
   <link rel="stylesheet" href="../ui.css">
 </head>
@@ -16,8 +17,8 @@
       </div>
     </header>
 
-    <!-- Section 1: Desktop Bridge -->
-    <section class="card-group">
+    <!-- Section 1: Desktop Bridge (desktop browsers only; hidden on iOS Safari) -->
+    <section class="card-group" data-desktop-only>
       <div class="card-group-head">
         <h2>Desktop Bridge 桌面桥接</h2>
         <button id="test-bridge" type="button" class="hy-btn hy-btn-primary hy-btn-sm">Test Connection 测试连接</button>

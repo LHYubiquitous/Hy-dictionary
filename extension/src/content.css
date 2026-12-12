@@ -846,3 +846,40 @@
   flex: 1;
 }
 
+
+/* Touch devices (iOS / iPadOS Safari): safe-area insets, 44pt targets, no keyboard-only hints. */
+@media (hover: none) and (pointer: coarse) {
+  .hy-fab-wrap {
+    right: env(safe-area-inset-right, 0px);
+    top: min(62%, calc(100vh - 120px - env(safe-area-inset-bottom, 0px)));
+  }
+
+  .hy-fab {
+    height: 44px;
+    min-width: 44px;
+  }
+
+  .hy-fab-panel {
+    right: calc(52px + env(safe-area-inset-right, 0px));
+    max-width: calc(100vw - 72px);
+  }
+
+  .hy-card {
+    max-width: calc(100vw - 20px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+    max-height: min(520px, calc(100vh - 24px - env(safe-area-inset-bottom, 0px)));
+  }
+
+  .hy-toast {
+    right: max(14px, env(safe-area-inset-right, 0px));
+    bottom: max(18px, calc(env(safe-area-inset-bottom, 0px) + 10px));
+  }
+
+  .hy-btn {
+    min-height: 40px;
+  }
+
+  /* Shortcut cheat-sheet is keyboard-only information. */
+  .hy-fab-shortcuts {
+    display: none;
+  }
+}

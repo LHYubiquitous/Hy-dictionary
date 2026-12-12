@@ -263,6 +263,15 @@
     let dragStartTop = 0;
     let dragged = false;
     let draggingPointerId = null;
+    // Touch has no double-click/right-click: a long press opens the mini settings panel.
+    let fabLongPressTimer = null;
+    let fabLongPressed = false;
+    const clearFabLongPress = () => {
+      if (fabLongPressTimer) {
+        clearTimeout(fabLongPressTimer);
+        fabLongPressTimer = null;
+      }
+    };
     fabBtn.style.touchAction = "none";
     fabBtn.addEventListener("pointerdown", (ev) => {
       if (ev.pointerType !== "touch" && ev.button !== 0) return;
@@ -270,6 +279,16 @@
       dragStartY = ev.clientY;
       dragStartTop = fabWrap.getBoundingClientRect().top;
       dragged = false;
+      fabLongPressed = false;
+      clearFabLongPress();
+      if (ev.pointerType === "touch") {
+        fabLongPressTimer = setTimeout(() => {
+          fabLongPressTimer = null;
+          if (dragged) return;
+          fabLongPressed = true;
+          toggleFabPanel();
+        }, 550);
+      }
       try {
         fabBtn.setPointerCapture?.(ev.pointerId);
       } catch {
@@ -283,12 +302,16 @@
         return;
       }
       const dy = ev.clientY - dragStartY;
-      if (Math.abs(dy) > 5) dragged = true;
+      if (Math.abs(dy) > 5) {
+        dragged = true;
+        clearFabLongPress();
+      }
       if (!dragged) return;
       const nextTop = Math.min(window.innerHeight - 54, Math.max(48, dragStartTop + dy));
       fabWrap.style.top = `${Math.round(nextTop)}px`;
     });
     const endFabDrag = (ev) => {
+      clearFabLongPress();
       if (draggingPointerId === ev.pointerId) {
         draggingPointerId = null;
       }
@@ -297,6 +320,10 @@
     fabBtn.addEventListener("pointercancel", endFabDrag);
     fabBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
+      if (fabLongPressed) {
+        fabLongPressed = false;
+        return;
+      }
       if (dragged) {
         dragged = false;
         return;

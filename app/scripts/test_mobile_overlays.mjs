@@ -36,7 +36,17 @@ try {
   assert.match(patched1, /android\.permission\.CAMERA/);
   assert.match(patched1, /android\.hardware\.camera/);
   assert.match(patched1, /android\.media\.action\.IMAGE_CAPTURE/);
-  assert.match(patched1, /android:usesCleartextTraffic="true"/);
+  assert.doesNotMatch(patched1, /usesCleartextTraffic="true"/);
+  assert.match(patched1, /android:networkSecurityConfig="@xml\/network_security_config"/);
+  const nsc = fs.readFileSync(path.join(path.dirname(a1.filePathsXml), "network_security_config.xml"), "utf8");
+  assert.match(nsc, /<base-config cleartextTrafficPermitted="false">/);
+  assert.match(nsc, /<domain includeSubdomains="true">localhost<\/domain>/);
+  assert.doesNotMatch(nsc, /cleartextTrafficPermitted="true"[\s\S]*(<domain[^>]*>\*|10\.|192\.168)/);
+  assert.doesNotMatch(nsc, /<certificates src="user"/);
+  // A Tauri-generated manifest that already carries a blanket cleartext flag is tightened.
+  const legacy = patchAndroidManifest(sampleManifest.replace("<application", '<application android:usesCleartextTraffic="true"'));
+  assert.doesNotMatch(legacy, /usesCleartextTraffic="true"/);
+  assert.match(legacy, /android:networkSecurityConfig/);
   assert.match(patched1, /android:launchMode="singleTask"/);
   assert.match(patched1, /android\.intent\.action\.PROCESS_TEXT/);
   assert.match(patched1, /android\.intent\.action\.SEND/);
@@ -76,6 +86,8 @@ try {
   assert.match(plist1, /<string>dev\.hy\.dictionary\.mdx<\/string>/);
   assert.match(plist1, /<string>dev\.hy\.dictionary\.mdd<\/string>/);
   assert.match(plist1, /<key>NSAllowsLocalNetworking<\/key>/);
+  // ATS must not be disabled wholesale.
+  assert.doesNotMatch(plist1, /NSAllowsArbitraryLoads/);
 
   const plist2 = patchIosInfoPlist(plist1);
   assert.equal(plist2, plist1);

@@ -23,6 +23,7 @@ import {
   checkBridgeHealth,
   detectScriptLang,
   fetchStandaloneAiModels,
+  isIOSDevice,
   hybridAskAi,
   hybridLookup,
   hybridTranslate,
@@ -1726,4 +1727,71 @@ test("Multi-language dropdown (DE/JA/KO/FR/ZH-TW/...) across api, shared, option
   );
   assert.equal(rDe.ok, true);
   assert.equal(rDe.config.immersiveTargetLang, "de");
+});
+
+// ---------------------------------------------------------------------------
+// iOS Safari: standalone only (no desktop bridge), mobile viewport & touch UI
+// ---------------------------------------------------------------------------
+
+const IPHONE_UA =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
+const IPADOS_DESKTOP_UA =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15";
+const MAC_UA = IPADOS_DESKTOP_UA;
+
+function withNavigator(nav, fn) {
+  const desc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { value: nav, configurable: true, writable: true });
+  return Promise.resolve()
+    .then(fn)
+    .finally(() => {
+      if (desc) Object.defineProperty(globalThis, "navigator", desc);
+      else delete globalThis.navigator;
+    });
+}
+
+test("isIOSDevice detects iPhone and iPadOS desktop-class UA but not macOS", () => {
+  assert.equal(isIOSDevice({ userAgent: IPHONE_UA, maxTouchPoints: 5 }), true);
+  assert.equal(isIOSDevice({ userAgent: IPADOS_DESKTOP_UA, maxTouchPoints: 5 }), true);
+  assert.equal(isIOSDevice({ userAgent: MAC_UA, maxTouchPoints: 0 }), false);
+  assert.equal(isIOSDevice({ userAgent: "Mozilla/5.0 (Windows NT 10.0) Chrome/120", maxTouchPoints: 0 }), false);
+});
+
+test("iOS forces desktop bridge off and never contacts 127.0.0.1; desktop keeps it on", async () => {
+  const saved = { bridgeEnabled: true, bridgeToken: "a".repeat(64), standaloneOnlineEnabled: false };
+  await withNavigator({ userAgent: IPHONE_UA, maxTouchPoints: 5 }, async () => {
+    assert.equal(normalizeSettings(saved).bridgeEnabled, false);
+    assert.equal(normalizeSettings({}).bridgeEnabled, false);
+    const calls = [];
+    const fetchImpl = async (url) => {
+      calls.push(String(url));
+      throw new Error("network must not be used");
+    };
+    const health = await checkBridgeHealth(saved, { fetchImpl });
+    assert.equal(health.online, false);
+    assert.equal(health.reason, "disabled");
+    const opened = await openInDesktop("hello", saved, { fetchImpl });
+    assert.equal(opened.ok, false);
+    assert.deepEqual(calls.filter((u) => u.includes("127.0.0.1")), []);
+  });
+  await withNavigator({ userAgent: MAC_UA, maxTouchPoints: 0 }, async () => {
+    assert.equal(normalizeSettings(saved).bridgeEnabled, true);
+    assert.equal(normalizeSettings({}).bridgeEnabled, true);
+  });
+});
+
+test("extension pages declare a mobile viewport and tag desktop-bridge UI as desktop-only", () => {
+  const read = (rel) => fs.readFileSync(path.join(EXT_ROOT, "src", rel), "utf8");
+  for (const rel of ["popup/popup.html", "options/options.html", "sidepanel/sidepanel.html"]) {
+    assert.match(read(rel), /<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">/, rel);
+  }
+  assert.match(read("popup/popup.html"), /id="bridge-badge" data-desktop-only/);
+  assert.match(read("popup/popup.html"), /id="desktop-bar" data-desktop-only/);
+  assert.match(read("sidepanel/sidepanel.html"), /id="bridge-badge" data-desktop-only/);
+  assert.match(read("sidepanel/sidepanel.html"), /id="open-desktop" data-desktop-only/);
+  assert.match(read("options/options.html"), /<section class="card-group" data-desktop-only>/);
+  const css = read("ui.css");
+  assert.match(css, /\.hy-ios \[data-desktop-only\][^}]*display: none !important/);
+  assert.match(css, /@media \(pointer: coarse\)[\s\S]*min-height: 44px/);
+  assert.match(css, /env\(safe-area-inset-bottom\)/);
 });

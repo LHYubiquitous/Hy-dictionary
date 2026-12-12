@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Hy-dictionary</title>
   <link rel="stylesheet" href="../ui.css">
 </head>
@@ -12,7 +13,7 @@
       <span class="topbar-title">Hy-dictionary</span>
     </div>
     <div class="topbar-actions">
-      <button id="bridge-badge" type="button" class="bridge-badge" title="Refresh status">
+      <button id="bridge-badge" data-desktop-only type="button" class="bridge-badge" title="Refresh status">
         <span id="bridge-dot" class="status-dot"></span>
         <span id="bridge-label">Checking…</span>
       </button>
@@ -41,7 +42,7 @@
 
   <main class="main-scroll">
     <div id="status-line" class="status-banner">Ready 就绪</div>
-    <div id="desktop-bar" class="hy-hidden">
+    <div id="desktop-bar" data-desktop-only class="hy-hidden">
       <button id="open-desktop" type="button" class="hy-btn hy-btn-sm">Open in Desktop ↗</button>
     </div>
     <div id="results" class="results-stack"></div>
