@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v0.3.0)'
+        description: 'Release tag name (e.g. v0.3.1)'
         required: true
-        default: 'v0.3.0'
+        default: 'v0.3.1'
       title:
         description: 'Release title'
         required: true
-        default: 'Hy-dictionary v0.3.0 (Desktop + Browser Extension + Mobile)'
+        default: 'Hy-dictionary v0.3.1 (Desktop + Browser Extension + Mobile)'
       source_run_id:
         description: 'Completed Desktop CI run ID whose 3-OS artifacts will be published'
         required: true
@@ -45,6 +45,13 @@ jobs:
           TAG="${{ inputs.tag }}"
           VERSION="${TAG#v}"
           mkdir -p release-raw release-ext release-mobile release-assets
+          for RUN_ID in "${{ inputs.source_run_id }}" "${{ inputs.extension_run_id }}" "${{ inputs.mobile_run_id }}"; do
+            [ -z "$RUN_ID" ] && continue
+            gh run view "$RUN_ID" --json headBranch,conclusion --jq 'select(.headBranch == "main" and .conclusion == "success") | .headBranch' | grep -qx main || {
+              echo "CI run $RUN_ID must be a successful main run" >&2
+              exit 1
+            }
+          done
           gh run download "${{ inputs.source_run_id }}" --dir release-raw
           find release-raw -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.dmg' \) -exec cp -v {} release-assets/ \;
           if [ -n "${{ inputs.extension_run_id }}" ]; then
@@ -62,6 +69,16 @@ jobs:
               cp -v "$DEBUG_APK" "release-assets/Hy-dictionary-${VERSION}-android-arm64-debug.apk"
             fi
           fi
+          for ASSET in release-assets/*; do
+            case "$(basename "$ASSET")" in
+              *"$VERSION"*) ;;
+              *) echo "Asset has wrong release version: $ASSET" >&2; exit 1 ;;
+            esac
+          done
+          [ -n "$(find release-assets -maxdepth 1 -type f -print -quit)" ] || {
+            echo "No release assets found" >&2
+            exit 1
+          }
           ls -lh release-assets
           (cd release-assets && sha256sum * > SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
@@ -73,31 +90,28 @@ jobs:
           TAG="${{ inputs.tag }}"
           TITLE="${{ inputs.title }}"
           cat > release-notes.md <<'EOF'
-          ## Hy-dictionary v0.3.0 (Desktop + Browser Extension + Mobile)
+          ## Hy-dictionary v0.3.1 (Desktop + Browser Extension + Mobile)
 
-          ### What's New in v0.3.0
+          ### Fix in v0.3.1
 
-          - **ABBYY Lingvo import**: Import `.dsl`, `.dsl.dz`, and `.dsl.gz` dictionaries for offline lookup.
-          - **Android offline translation**: Native CTranslate2 translation with seven-language routing, exercised on Android 13 and Android 16 AVDs.
-          - **German offline dictionary**: HanDeDict German-Chinese pack with 130,001 entries.
-          - **Russian-Chinese translation**: Merged Russian-Chinese translation support into this release.
+          - Repairs repeated CC-CEDICT installs from the mutable official MDBG export through bounded structural and source validation. The other 12 downloadable dictionary packs retain fixed SHA-256 checks.
 
           ### Installation
 
-          - **Windows (x64)**: Run `Hy-dictionary_0.3.0_x64-setup.exe` (per-user installer, no admin required) or `Hy-dictionary_0.3.0_x64_en-US.msi`.
+          - **Windows (x64)**: Run `Hy-dictionary_0.3.1_x64-setup.exe` (per-user installer, no admin required) or `Hy-dictionary_0.3.1_x64_en-US.msi`.
           - **macOS (Apple Silicon / M1–M4)**:
             - **Recommended (one-line installer, avoids browser Gatekeeper quarantine & verifies SHA-256)**:
               ```bash
               curl -fsSL https://raw.githubusercontent.com/LHYubiquitous/Hy-dictionary/main/scripts/install-macos.sh | sh
               ```
-            - **Manual `.dmg` install**: Open `Hy-dictionary_0.3.0_aarch64.dmg` and drag `Hy-dictionary.app` to `Applications`. Because this preview is ad-hoc signed (not Apple-notarized), macOS Sequoia Gatekeeper will report `"Hy-dictionary" is damaged` for browser-downloaded DMGs; run `xattr -cr /Applications/Hy-dictionary.app` in Terminal once, then reopen.
-          - **Linux (x64)**: Install `.deb` (`sudo apt install ./Hy-dictionary_0.3.0_amd64.deb`), `.rpm`, or make `.AppImage` executable (`chmod +x *.AppImage`).
-          - **Browser Extension (Chrome / Edge / Brave)**: Download and unzip `hy-dictionary-chromium-v0.3.0.zip`, open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, and click **Load unpacked** pointing to the extracted folder.
+            - **Manual `.dmg` install**: Open `Hy-dictionary_0.3.1_aarch64.dmg` and drag `Hy-dictionary.app` to `Applications`. Because this preview is ad-hoc signed (not Apple-notarized), macOS Sequoia Gatekeeper will report `"Hy-dictionary" is damaged` for browser-downloaded DMGs; run `xattr -cr /Applications/Hy-dictionary.app` in Terminal once, then reopen.
+          - **Linux (x64)**: Install `.deb` (`sudo apt install ./Hy-dictionary_0.3.1_amd64.deb`), `.rpm`, or make `.AppImage` executable (`chmod +x *.AppImage`).
+          - **Browser Extension (Chrome / Edge / Brave)**: Download and unzip `hy-dictionary-chromium-v0.3.1.zip`, open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, and click **Load unpacked** pointing to the extracted folder.
           - **Browser Extension (Safari on macOS & iOS)**:
             - **macOS**: Download `hy-dictionary-safari-macos-v*.dmg` (or `.zip`), drag **Hy-dictionary for Safari.app** to `Applications`, run `xattr -cr "/Applications/Hy-dictionary for Safari.app"`, launch the app once, enable **Safari → Settings → Advanced → Show features for web developers** + **Develop → Allow Unsigned Extensions** (for ad-hoc signed previews), then enable **Hy-dictionary** in **Safari → Settings → Extensions** and allow website access.
             - **iOS / iPadOS**: Sideload `hy-dictionary-safari-ios-v*-unsigned.ipa` using SideStore or AltServer, then enable **Hy-dictionary** in **Settings → Apps → Safari → Extensions**.
-          - **Android (arm64-v8a)**: Download `Hy-dictionary-0.3.0-android-arm64-debug.apk` (or `-release.apk` when signed) and install on Android.
-          - **iOS (arm64, unsigned)**: Download `Hy-dictionary-0.3.0-ios-arm64-unsigned.ipa` and sideload with **SideStore** or **Sideloadly**.
+          - **Android (arm64-v8a)**: Download `Hy-dictionary-0.3.1-android-arm64-debug.apk` (or `-release.apk` when signed) and install on Android.
+          - **iOS (arm64, unsigned)**: Download `Hy-dictionary-0.3.1-ios-arm64-unsigned.ipa` and sideload with **SideStore** or **Sideloadly**.
 
           No copyrighted dictionaries are bundled. A 45k MIT English-Chinese starter dictionary is built in, and you can import your own `.mdx`/`.mdd`/`.dsl`/StarDict files via **⚙ Settings → Dictionaries → + Import…**.
           EOF
