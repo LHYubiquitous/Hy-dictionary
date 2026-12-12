@@ -2,6 +2,12 @@
 
 Updated: 2026-12-13 (Asia/Shanghai). Current CC-CEDICT repair is below; older milestones follow.
 
+## 2026-12-13: v0.3.1 patch preparation (macOS Apple Silicon)
+
+- Base: GitHub API verified `main` at `b6ce958d8834092384e64772de308f51a19c86b5`; exact-SHA codeload archive downloaded into ignored `.tools/wt-release-031`. Local Git HTTPS transport timed out, so this is a source snapshot, not a Git worktree. Latest 5-hour Codex percentage: **unknown**; the user approved continuing through the coordinator.
+- Bumped app/core Cargo manifests and local lockfile packages, Tauri and extension versions, displayed version, English/Chinese install guides, and release workflow defaults and fixed notes to `0.3.1`. The patch repairs repeat CC-CEDICT installs from the mutable official MDBG export; the other 12 packs retain fixed SHA-256 verification. Release workflow checks successful `main` runs and rejects assets whose filenames lack the requested version.
+- macOS: `node app/scripts/check_ui.mjs` passed (198 DOM bindings); `node app/scripts/test_open_dict_ui.mjs` passed (9/9). `cargo +1.97.1 test --locked --offline --manifest-path core/Cargo.toml` passed (38 unit and 3 regression tests); `cargo +1.97.1 test --locked --offline --manifest-path app/src-tauri/Cargo.toml --lib dict_packs::tests` passed 8/8. Both used repository-local Cargo/Rustup paths. Windows, Linux, Android, and iOS builds and installs: **NOT_RUN**. Release workflow dispatch and asset publishing: **NOT_RUN**. Next: complete local checks, create a GitHub PR from a commit parented to the verified main SHA, and review CI.
+
 ## 2026-12-13: CC-CEDICT mutable export repair (macOS Apple Silicon)
 
 - Fetched the official MDBG gzip with `curl -fsSL --retry 2 --connect-timeout 15 --max-time 120`: HTTP 200, zero redirects, 3,990,912 compressed bytes, SHA-256 `70c9e123cfe25a98d64971d780d65d2a7221f3f2b818282465bc75eefb61081d`. `gzip -t` passed. UTF-8 text has 125,576 non-comment entries, all matching CC-CEDICT headword/Pinyin/definition syntax; its header identifies CC-CEDICT, MDBG, and CC BY-SA 4.0. The previous verified response had 3,990,778 bytes / 125,571 entries / SHA-256 `9ae19d23…`. The same mutable URL changed again.
