@@ -330,6 +330,7 @@
               <div id="sources-hint" class="settings-hint">Drag any row to reorder. Supports .mdx, StarDict (.ifo), .csv / .tsv / .json.</div>
             </div>
             <button id="import" type="button" class="btn-primary">+ Import…</button>
+            <button id="import-cancel" type="button" class="btn-sm pack-cancel-btn hidden">Cancel</button>
           </div>
           <div class="table-wrap desktop-dict-table">
             <table class="dict-table">
@@ -567,19 +568,21 @@
               </div>
               <div class="history-limit-ctrl">
                 <button id="offline-pkg-install" type="button" class="btn-primary hidden">Install</button>
+                <button id="offline-pkg-cancel" type="button" class="btn-sm pack-cancel-btn hidden">Cancel</button>
                 <button id="offline-pkg-remove" type="button" class="hidden">Remove</button>
               </div>
             </div>
             <div id="offline-ru-pkg-row" class="setting-row">
               <div class="setting-label">
                 <div>Russian Pack (RU ↔ EN) <span id="offline-ru-pkg-pill" class="status-pill" style="margin-left:6px;">Checking…</span></div>
-                <div id="offline-ru-pkg-detail" class="settings-hint">Optional (~117 MB RU ↔ EN; pivots RU ↔ ZH offline when EN ↔ ZH is installed)</div>
+                <div id="offline-ru-pkg-detail" class="settings-hint">Optional (~336 MB RU ↔ EN; pivots RU ↔ ZH offline when EN ↔ ZH is installed)</div>
                 <div id="offline-ru-pkg-progress-wrap" class="offline-progress-wrap hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
                   <div id="offline-ru-pkg-progress-bar" class="offline-progress-bar"></div>
                 </div>
               </div>
               <div class="history-limit-ctrl">
                 <button id="offline-ru-pkg-install" type="button" class="btn-primary hidden">Install RU ↔ EN</button>
+                <button id="offline-ru-pkg-cancel" type="button" class="btn-sm pack-cancel-btn hidden">Cancel</button>
                 <button id="offline-ru-pkg-remove" type="button" class="hidden">Remove</button>
               </div>
             </div>
@@ -590,6 +593,7 @@
               </div>
               <div class="history-limit-ctrl">
                 <button id="offline-pkg-import" type="button" class="btn-sm">Import .argosmodel…</button>
+                <button id="offline-pkg-import-cancel" type="button" class="btn-sm pack-cancel-btn hidden">Cancel</button>
               </div>
             </div>
             <div id="tr-model-mirror-row" class="setting-row">

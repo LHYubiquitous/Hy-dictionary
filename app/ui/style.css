@@ -1421,6 +1421,7 @@ body.is-mobile input:not([type="checkbox"]):not([type="radio"]),
 body.is-mobile textarea,
 body.is-mobile select {
   font-size: 16px !important;
+  height: auto;
 }
 
 /* On all touch/mobile platforms (including iPad landscape), prefer touch cards + ↑/↓ over mouse-drag tables */
@@ -1442,10 +1443,27 @@ body.is-mobile .sources-mobile-list {
   gap: 10px;
 }
 .dict-m-top {
-  display: flex;
-  align-items: center;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  align-items: start;
   gap: 8px;
 }
+.dict-m-name {
+  display: block;
+  height: auto;
+  min-width: 0;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: CanvasText;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.dict-m-top .alias-input { min-width: 0; }
 .dict-m-order {
   font-size: 12px;
   font-weight: 700;
@@ -1455,7 +1473,6 @@ body.is-mobile .sources-mobile-list {
 .dict-m-reorder {
   display: inline-flex;
   gap: 6px;
-  margin-left: auto;
 }
 .dict-m-btn {
   min-width: 40px;
@@ -1601,8 +1618,9 @@ body.is-mobile .sources-mobile-list {
     font-size: 12px;
   }
   .tab-add {
-    min-width: 36px;
-    min-height: 36px;
+    min-width: 44px;
+    min-height: 44px;
+    height: auto;
     font-size: 18px;
   }
 
@@ -1791,15 +1809,16 @@ body.is-mobile .sources-mobile-list {
   }
   .settings-nav {
     width: 100%;
+    min-width: 0;
     flex: none;
     border-right: 0;
     border-bottom: 1px solid var(--border);
     padding: 8px 12px 10px;
-    flex-direction: row;
-    align-items: center;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: stretch;
     gap: 6px;
-    overflow-x: auto;
-    scrollbar-width: none;
+    overflow: hidden;
   }
   .popover:not(.hidden),
   .history-popover:not(.hidden) {
@@ -1809,12 +1828,16 @@ body.is-mobile .sources-mobile-list {
   .settings-brand,
   .settings-nav-title { display: none; }
   .settings-tab {
-    width: auto;
-    flex: none;
-    min-height: 40px;
-    padding: 0 13px;
+    width: 100%;
+    min-width: 0;
+    height: auto;
+    min-height: 44px;
+    padding: 6px 10px;
     gap: 6px;
-    white-space: nowrap;
+    justify-content: center;
+    text-align: center;
+    white-space: normal;
+    flex-wrap: wrap;
     font-size: 13.5px;
     border-radius: 999px;
     background: var(--bg);
@@ -1852,8 +1875,75 @@ body.is-mobile .sources-mobile-list {
   }
   .ai-add-bar {
     width: 100%;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
   }
-  .ai-add-bar select { flex: 1; }
+  .ai-add-bar select,
+  .ai-add-bar button {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+  .settings-panel[data-panel="ai"] .ai-card-summary {
+    display: grid;
+    grid-template-columns: 14px minmax(0, 1fr) auto;
+    align-items: center;
+  }
+  .settings-panel[data-panel="ai"] .ai-chev { grid-column: 1; grid-row: 1; }
+  .settings-panel[data-panel="ai"] .ai-summary-title {
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .settings-panel[data-panel="ai"] .ai-summary-model {
+    grid-column: 3;
+    grid-row: 1;
+    margin-left: 0;
+    max-width: 110px;
+  }
+  .settings-panel[data-panel="ai"] .card-reorder-btns {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: start;
+  }
+  .settings-panel[data-panel="ai"] .ai-card-summary > button {
+    grid-column: 3;
+    grid-row: 2;
+    justify-self: end;
+  }
+  .settings-panel[data-panel="translation"] .ai-card-summary {
+    display: grid;
+    grid-template-columns: 14px minmax(0, 1fr) auto auto;
+    align-items: center;
+  }
+  .settings-panel[data-panel="translation"] .ai-chev { grid-column: 1; grid-row: 1; }
+  .settings-panel[data-panel="translation"] .ai-summary-title {
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .settings-panel[data-panel="translation"] .ai-summary-model {
+    grid-column: 3 / 5;
+    grid-row: 1;
+    margin-left: 0;
+    max-width: 110px;
+  }
+  .settings-panel[data-panel="translation"] .ai-card-summary > :nth-child(5) {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: start;
+  }
+  .settings-panel[data-panel="translation"] .card-reorder-btns {
+    grid-column: 3;
+    grid-row: 2;
+  }
+  .settings-panel[data-panel="translation"] .ai-card-summary > :nth-child(7) {
+    grid-column: 4;
+    grid-row: 2;
+  }
 
   /* Replace desktop dictionary table with touch-friendly mobile cards */
   .desktop-dict-table { display: none; }
@@ -1880,7 +1970,7 @@ body.is-mobile .sources-mobile-list {
   }
   .setting-row .font-scale-ctrl {
     width: 100%;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
   }
   .setting-row .font-scale-ctrl button {
     width: auto !important;
@@ -1894,6 +1984,14 @@ body.is-mobile .sources-mobile-list {
     min-width: 80px;
     width: auto;
     min-height: 36px;
+  }
+  .setting-row .font-scale-ctrl #font-scale-reset {
+    flex: 1 1 100%;
+  }
+  .group-footer button {
+    height: auto;
+    min-height: 44px;
+    white-space: normal;
   }
   .history-limit-ctrl {
     flex-wrap: wrap;
@@ -1953,9 +2051,30 @@ body.is-mobile .sources-mobile-list {
 }
 
 @media (max-width: 380px) {
+  .settings-nav { grid-template-columns: minmax(0, 1fr); }
+  #q { grid-column: 1 / 6; grid-row: 1; }
+  #go {
+    grid-column: 1 / 4;
+    grid-row: 2;
+    height: auto;
+    min-height: 44px;
+  }
   #clear {
+    grid-column: 4 / 6;
+    grid-row: 2;
+    height: auto;
+    min-height: 44px;
     padding: 0 8px;
   }
+  #query-mode {
+    grid-column: 1 / 6;
+    grid-row: 3;
+    max-width: none;
+    width: 100%;
+    height: auto;
+    min-height: 44px;
+  }
+  .quick-action-btn { grid-row: 4; }
 }
 
 .mobile-tip-toast {

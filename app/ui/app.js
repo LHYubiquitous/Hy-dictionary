@@ -575,7 +575,7 @@ function closeSettings(fromDrag = false) {
   }
 }
 
-// Swipe down on mobile Settings sheet grab area / nav / header to dismiss smoothly
+// Swipe down on the mobile Settings sheet grab area or header to dismiss smoothly
 if (settingsShell) {
   let swipeStartX = null;
   let swipeStartY = null;
@@ -585,7 +585,7 @@ if (settingsShell) {
   settingsShell.addEventListener('touchstart', (ev) => {
     if (window.innerWidth > 720 || ev.touches.length !== 1) return;
     const inHeaderArea = ev.target === settingsShell
-      || Boolean(ev.target.closest('.settings-nav, .modal-head'));
+      || Boolean(ev.target.closest('.modal-head'));
     if (!inHeaderArea) return;
     swipeStartX = ev.touches[0].clientX;
     swipeStartY = ev.touches[0].clientY;
@@ -599,7 +599,7 @@ if (settingsShell) {
     const dy = ev.touches[0].clientY - swipeStartY;
     if (!swipeActive) {
       if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 8) {
-        // Horizontal scroll on settings tab strip: abort vertical swipe
+        // A horizontal gesture does not dismiss the sheet.
         swipeStartX = null;
         swipeStartY = null;
         return;
@@ -1515,11 +1515,27 @@ function renderSources(list) {
     const ord = document.createElement('span');
     ord.className = 'dict-m-order';
     ord.textContent = `#${idx + 1}`;
+    const mName = document.createElement('button');
+    mName.type = 'button';
+    mName.className = 'dict-m-name';
+    mName.textContent = s.alias || s.name;
+    mName.setAttribute('aria-label', `Rename ${s.alias || s.name}`);
     const mAlias = document.createElement('input');
     mAlias.type = 'text';
-    mAlias.className = 'alias-input';
-    mAlias.value = s.alias || '';
+    mAlias.className = 'alias-input hidden';
+    mAlias.value = s.alias || s.name;
     mAlias.placeholder = s.name;
+    mAlias.setAttribute('aria-label', 'Dictionary alias');
+    mName.addEventListener('click', () => {
+      mName.classList.add('hidden');
+      mAlias.classList.remove('hidden');
+      mAlias.focus();
+      mAlias.select();
+    });
+    mAlias.addEventListener('blur', () => {
+      mAlias.classList.add('hidden');
+      mName.classList.remove('hidden');
+    });
     mAlias.addEventListener('change', async () => {
       try {
         renderSources(await invoke('rename_source', { id: s.id, alias: mAlias.value.trim() || null }));
@@ -1542,7 +1558,7 @@ function renderSources(list) {
     downBtn.disabled = idx === list.length - 1;
     downBtn.addEventListener('click', () => moveSource(idx, 1));
     reorderWrap.append(upBtn, downBtn);
-    topRow.append(ord, mAlias, reorderWrap);
+    topRow.append(ord, mName, mAlias, reorderWrap);
 
     const mMeta = document.createElement('div');
     mMeta.className = 'dict-submeta';
@@ -2293,38 +2309,144 @@ document.getElementById('clear').addEventListener('click', () => {
   q.focus();
 });
 
-document.getElementById('import').addEventListener('click', async () => {
+const dictionaryImportButton = document.getElementById('import');
+const dictionaryImportCancel = document.getElementById('import-cancel');
+
+function renderDictionaryImportJob() {
+  const job = installJob('dictionary-import');
+  dictionaryImportButton.classList.toggle('hidden', Boolean(job));
+  dictionaryImportCancel?.classList.toggle('hidden', !job);
+  if (dictionaryImportCancel) {
+    dictionaryImportCancel.disabled = job?.state === 'cancelling';
+    dictionaryImportCancel.textContent = job?.state === 'cancelling' ? 'Cancelling…' : 'Cancel';
+  }
+  if (job) status.textContent = job.state === 'queued'
+    ? `Dictionary import queued #${job.position}.`
+    : job.state === 'cancelling' ? 'Cancelling dictionary import…' : 'Importing dictionary…';
+}
+
+dictionaryImportButton.addEventListener('click', async () => {
   try {
+    let command;
+    let args;
     if (platformInfo.is_mobile) {
       const picked = await window.__TAURI__.dialog.open({ multiple: true });
       if (!picked) return;
-      const list = Array.isArray(picked) ? picked : [picked];
-      if (!list.length) return;
-      status.textContent = 'Copying dictionary into app storage…';
-      // Pass all picked URIs to Rust so Android ContentResolver resolves opaque content:// display names
-      // across all supported formats (.mdx, StarDict .ifo, .csv/.tsv/.json, .hydict.*.gz).
-      renderSources(await invoke('import_dictionary_files', { paths: list }));
-      status.textContent = 'Imported ✓';
-      return;
+      const paths = Array.isArray(picked) ? picked : [picked];
+      if (!paths.length) return;
+      command = 'import_dictionary_files';
+      args = { paths };
+    } else {
+      const path = await window.__TAURI__.dialog.open({
+        multiple: false,
+        filters: [
+          { name: 'All Supported Dictionaries', extensions: ['mdx', 'ifo', 'csv', 'tsv', 'json', 'gz'] },
+          { name: 'MDict (.mdx)', extensions: ['mdx'] },
+          { name: 'StarDict (.ifo)', extensions: ['ifo'] },
+          { name: 'Glossary (.csv, .tsv, .json)', extensions: ['csv', 'tsv', 'json'] },
+          { name: 'HyDict Pack (.hydict.*.gz)', extensions: ['gz'] },
+        ],
+      });
+      if (!path) return;
+      command = 'import_dictionary';
+      args = { path };
     }
-    const path = await window.__TAURI__.dialog.open({
-      multiple: false,
-      filters: [
-        { name: 'All Supported Dictionaries', extensions: ['mdx', 'ifo', 'csv', 'tsv', 'json', 'gz'] },
-        { name: 'MDict (.mdx)', extensions: ['mdx'] },
-        { name: 'StarDict (.ifo)', extensions: ['ifo'] },
-        { name: 'Glossary (.csv, .tsv, .json)', extensions: ['csv', 'tsv', 'json'] },
-        { name: 'HyDict Pack (.hydict.*.gz)', extensions: ['gz'] },
-      ],
+    queueInstall({
+      key: 'dictionary-import',
+      onChange: renderDictionaryImportJob,
+      run: () => invoke(command, args),
+      cancel: () => invoke('cancel_dictionary_import'),
+      onFinish(error, sources) {
+        if (error) status.textContent = String(error).toLowerCase().includes('cancelled')
+          ? 'Dictionary import cancelled.' : `Import failed: ${error}`;
+        else {
+          renderSources(sources);
+          status.textContent = 'Imported ✓';
+        }
+      },
     });
-    if (!path) return;
-    status.textContent = 'Importing…';
-    renderSources(await invoke('import_dictionary', { path }));
-    status.textContent = 'Imported ✓';
   } catch (e) { status.textContent = `Import failed: ${e}`; }
+});
+dictionaryImportCancel?.addEventListener('click', () => {
+  cancelInstall('dictionary-import').catch((e) => { status.textContent = `Cancel failed: ${e}`; });
 });
 
 // Open Dictionary Pack Center (OD-03)
+// One queue covers both downloadable dictionaries and translation models. A queued
+// item can be removed immediately; the active item asks Rust to stop its download.
+const installQueue = [];
+let activeInstall = null;
+
+function installJob(key) {
+  return activeInstall?.key === key ? activeInstall : installQueue.find((job) => job.key === key);
+}
+
+function refreshInstallQueue() {
+  installQueue.forEach((job, index) => {
+    job.position = index + 1;
+    job.onChange?.();
+  });
+  activeInstall?.onChange?.();
+  renderDictPacks();
+  if (typeof offlineModelStatus !== 'undefined' && offlineModelStatus) renderOfflineModelStatus(offlineModelStatus);
+  if (typeof renderOfflineImportJob === 'function' && typeof offlinePkgImport !== 'undefined') renderOfflineImportJob();
+  if (typeof renderDictionaryImportJob === 'function') renderDictionaryImportJob();
+}
+
+function runNextInstall() {
+  if (activeInstall || !installQueue.length) return;
+  activeInstall = installQueue.shift();
+  activeInstall.state = 'running';
+  refreshInstallQueue();
+  const job = activeInstall;
+  let operation;
+  try { operation = job.run(); } catch (error) { operation = Promise.reject(error); }
+  Promise.resolve(operation).then(
+    (result) => job.onFinish?.(null, result),
+    (error) => job.onFinish?.(error),
+  ).finally(() => {
+    if (activeInstall === job) activeInstall = null;
+    job.state = 'finished';
+    refreshInstallQueue();
+    runNextInstall();
+    job.resolve?.();
+  });
+}
+
+function queueInstall(job) {
+  const existing = installJob(job.key);
+  if (existing) return existing.promise;
+  job.promise = new Promise((resolve) => { job.resolve = resolve; });
+  job.state = 'queued';
+  installQueue.push(job);
+  refreshInstallQueue();
+  runNextInstall();
+  return job.promise;
+}
+
+async function cancelInstall(key) {
+  const job = installJob(key);
+  if (!job || job.state === 'cancelling') return;
+  if (job.state === 'queued') {
+    installQueue.splice(installQueue.indexOf(job), 1);
+    job.state = 'finished';
+    job.onFinish?.(new Error('Cancelled'));
+    refreshInstallQueue();
+    job.resolve?.();
+    return;
+  }
+  job.state = 'cancelling';
+  refreshInstallQueue();
+  try {
+    const accepted = await job.cancel();
+    if (accepted === false && activeInstall === job) throw new Error('Install is still starting; try Cancel again.');
+  } catch (error) {
+    job.state = 'running';
+    refreshInstallQueue();
+    throw error;
+  }
+}
+
 let dictPacks = [];
 let activePackDomain = 'All';
 const packProgressMap = new Map();
@@ -2425,7 +2547,8 @@ function renderDictPacks(list) {
 
     const actions = document.createElement('div');
     actions.className = 'pack-card-actions';
-    const isBusy = packBusySet.has(p.id);
+    const job = installJob(`dict:${p.id}`);
+    const isBusy = packBusySet.has(p.id) || Boolean(job);
 
     if (p.installed) {
       const instPill = document.createElement('span');
@@ -2452,8 +2575,8 @@ function renderDictPacks(list) {
         }
       });
       actions.append(instPill, unBtn);
-    } else if (isBusy) {
-      const isCancelling = packCancellingSet.has(p.id);
+    } else if (job) {
+      const isCancelling = job.state === 'cancelling';
       const cancelBtn = document.createElement('button');
       cancelBtn.type = 'button';
       cancelBtn.className = 'btn-sm pack-cancel-btn';
@@ -2461,11 +2584,11 @@ function renderDictPacks(list) {
       cancelBtn.disabled = isCancelling;
       cancelBtn.addEventListener('click', async () => {
         packCancellingSet.add(p.id);
-        const cur = packProgressMap.get(p.id) || { phase: 'downloading', percent: 10 };
-        packProgressMap.set(p.id, { ...cur, message: 'Cancelling…' });
+        const cur = packProgressMap.get(p.id) || { phase: 'downloading', percent: 0 };
+        packProgressMap.set(p.id, { ...cur, message: job.state === 'queued' ? 'Removing from queue…' : 'Cancelling…' });
         renderDictPacks();
         try {
-          await invoke('cancel_dict_pack_install', { packId: p.id });
+          await cancelInstall(`dict:${p.id}`);
         } catch (e) {
           if (packsStatusHint) packsStatusHint.textContent = `Cancel failed: ${e}`;
         }
@@ -2481,30 +2604,32 @@ function renderDictPacks(list) {
         btn.title = 'Not yet published in the remote release manifest. Click Refresh Catalog to check for updates.';
       } else {
         btn.textContent = p.bundled_available ? 'Install' : 'Download & Install';
-        btn.addEventListener('click', async () => {
+        btn.addEventListener('click', () => {
           packBusySet.add(p.id);
           packCancellingSet.delete(p.id);
-          packProgressMap.set(p.id, { phase: 'downloading', percent: 5, message: 'Starting…' });
-          renderDictPacks();
-          try {
-            const res = await invoke('install_dict_pack', { packId: p.id });
-            packProgressMap.delete(p.id);
-            renderSources(res.sources);
-            renderDictPacks(res.packs);
-            if (packsStatusHint) packsStatusHint.textContent = `Installed ${p.name} ✓`;
-          } catch (e) {
-            packProgressMap.delete(p.id);
-            const msg = String(e || '');
-            if (msg.toLowerCase().includes('cancelled')) {
-              if (packsStatusHint) packsStatusHint.textContent = `Cancelled ${p.name}.`;
-            } else if (packsStatusHint) {
-              packsStatusHint.textContent = `Install failed: ${msg}`;
-            }
-          } finally {
-            packBusySet.delete(p.id);
-            packCancellingSet.delete(p.id);
-            renderDictPacks();
-          }
+          packProgressMap.set(p.id, { phase: 'queued', percent: 0, message: 'Queued…' });
+          return queueInstall({
+            key: `dict:${p.id}`,
+            onChange() {
+              if (this.state === 'queued') packProgressMap.set(p.id, { phase: 'queued', percent: 0, message: `Queued #${this.position}` });
+              else if (this.state === 'running' && packProgressMap.get(p.id)?.phase === 'queued') packProgressMap.set(p.id, { phase: 'starting', percent: 0, message: 'Starting…' });
+            },
+            run: () => invoke('install_dict_pack', { packId: p.id }),
+            cancel: () => invoke('cancel_dict_pack_install', { packId: p.id }),
+            onFinish(error, res) {
+              packProgressMap.delete(p.id);
+              packBusySet.delete(p.id);
+              packCancellingSet.delete(p.id);
+              if (error) {
+                const msg = String(error || '');
+                if (packsStatusHint) packsStatusHint.textContent = msg.toLowerCase().includes('cancelled') ? `Cancelled ${p.name}.` : `Install failed: ${msg}`;
+              } else {
+                renderSources(res.sources);
+                renderDictPacks(res.packs);
+                if (packsStatusHint) packsStatusHint.textContent = `Installed ${p.name} ✓`;
+              }
+            },
+          });
         });
       }
       actions.append(btn);
@@ -2514,7 +2639,7 @@ function renderDictPacks(list) {
     card.append(head);
 
     const prog = packProgressMap.get(p.id);
-    if (prog && isBusy) {
+    if (prog && job) {
       const pWrap = document.createElement('div');
       pWrap.className = 'pack-progress-wrap';
       const pBar = document.createElement('div');
@@ -3228,8 +3353,14 @@ function renderAiProfileCards(expandAndFocusId = null) {
     keyClear.addEventListener('click', async () => {
       try {
         aiConfig = await invoke('clear_ai_profile_key', { profileId: p.id });
-        keyIn.placeholder = 'Enter API key';
-        msg.textContent = 'Key cleared.';
+        const cleared = aiConfig.profiles.find((item) => item.id === p.id);
+        if (cleared?.has_api_key) throw new Error('Keychain still reports a saved key.');
+        p.has_api_key = false;
+        keyIn.value = '';
+        keyIn.placeholder = isLocalUrl(urlIn.value) ? 'Optional for local endpoint' : 'Enter API key';
+        msg.textContent = 'Key cleared from secure storage.';
+        syncActiveProfileDropdown();
+        window.__hyPhotoDoc?.syncAiProfiles?.(aiConfig);
       } catch (e) { msg.textContent = String(e); }
     });
 
@@ -3374,6 +3505,7 @@ const offlinePkgDetail = document.getElementById('offline-pkg-detail');
 const offlinePkgProgressWrap = document.getElementById('offline-pkg-progress-wrap');
 const offlinePkgProgressBar = document.getElementById('offline-pkg-progress-bar');
 const offlinePkgInstall = document.getElementById('offline-pkg-install');
+const offlinePkgCancel = document.getElementById('offline-pkg-cancel');
 const offlinePkgRemove = document.getElementById('offline-pkg-remove');
 const offlineRuPkgRow = document.getElementById('offline-ru-pkg-row');
 const offlineRuPkgPill = document.getElementById('offline-ru-pkg-pill');
@@ -3381,10 +3513,15 @@ const offlineRuPkgDetail = document.getElementById('offline-ru-pkg-detail');
 const offlineRuPkgProgressWrap = document.getElementById('offline-ru-pkg-progress-wrap');
 const offlineRuPkgProgressBar = document.getElementById('offline-ru-pkg-progress-bar');
 const offlineRuPkgInstall = document.getElementById('offline-ru-pkg-install');
+const offlineRuPkgCancel = document.getElementById('offline-ru-pkg-cancel');
 const offlineRuPkgRemove = document.getElementById('offline-ru-pkg-remove');
 const offlinePkgImport = document.getElementById('offline-pkg-import');
+const offlinePkgImportCancel = document.getElementById('offline-pkg-import-cancel');
 const offlinePkgImportMsg = document.getElementById('offline-pkg-import-msg');
 let offlineInstallTarget = 'en-zh';
+let offlineModelStatus = null;
+const offlineModelProgress = new Map();
+const offlineModelErrors = new Map();
 
 function setOfflineProgressUi(pack, percent, stage) {
   const isRu = pack === 'ru';
@@ -3419,8 +3556,7 @@ function setOfflineProgressUi(pack, percent, stage) {
 
 function renderOfflineModelStatus(st) {
   if (!st) return;
-  setOfflineProgressUi('en-zh', null, 'idle');
-  setOfflineProgressUi('ru', null, 'idle');
+  offlineModelStatus = st;
   offlinePkgDetail.textContent = st.detail || '';
   if (st.state === 'installed_appdata') {
     offlinePkgPill.textContent = 'Installed ✓';
@@ -3469,12 +3605,55 @@ function renderOfflineModelStatus(st) {
       offlineRuPkgRemove.classList.add('hidden');
     }
   }
+  renderOfflineInstallJobs();
+}
+
+function renderOfflineInstallJobs() {
+  for (const [pack, pill, detail, install, cancel, remove] of [
+    ['en-zh', offlinePkgPill, offlinePkgDetail, offlinePkgInstall, offlinePkgCancel, offlinePkgRemove],
+    ['ru', offlineRuPkgPill, offlineRuPkgDetail, offlineRuPkgInstall, offlineRuPkgCancel, offlineRuPkgRemove],
+  ]) {
+    if (!pill || !detail || !install || !cancel || !remove) continue;
+    const job = installJob(`model:${pack}`);
+    cancel.classList.toggle('hidden', !job);
+    cancel.disabled = job?.state === 'cancelling';
+    cancel.textContent = job?.state === 'cancelling' ? 'Cancelling…' : 'Cancel';
+    if (job) {
+      install.classList.add('hidden');
+      remove.classList.add('hidden');
+      if (job.state === 'queued') {
+        pill.textContent = `Queued #${job.position}`;
+        detail.textContent = 'Waiting for earlier installs…';
+        setOfflineProgressUi(pack, null, 'idle');
+      } else if (job.state === 'cancelling') {
+        pill.textContent = 'Cancelling…';
+        detail.textContent = 'Stopping download and cleaning up…';
+      } else {
+        const progress = offlineModelProgress.get(pack);
+        if (progress) {
+          detail.textContent = progress.message;
+          setOfflineProgressUi(pack, progress.percent, progress.stage);
+        } else {
+          pill.textContent = 'Installing…';
+          detail.textContent = 'Preparing offline model package…';
+          setOfflineProgressUi(pack, null, 'runtime');
+        }
+      }
+    } else {
+      setOfflineProgressUi(pack, null, 'idle');
+      const error = offlineModelErrors.get(pack);
+      if (error) {
+        pill.textContent = error.toLowerCase().includes('cancelled') ? 'Cancelled' : 'Failed';
+        detail.textContent = error;
+      }
+    }
+  }
 }
 
 if (window.__TAURI__?.event?.listen) {
   window.__TAURI__.event.listen('offline-model-progress', ({ payload }) => {
     if (!payload) return;
-    let pack = offlineInstallTarget;
+    let pack = activeInstall?.key?.startsWith('model:') ? activeInstall.key.slice(6) : offlineInstallTarget;
     let message = '';
     let percent = null;
     let stage = 'runtime';
@@ -3487,12 +3666,8 @@ if (window.__TAURI__?.event?.listen) {
       if (payload.stage) stage = String(payload.stage);
     }
     if (!message) return;
-    if (pack === 'ru' && offlineRuPkgDetail) {
-      offlineRuPkgDetail.textContent = message;
-    } else {
-      offlinePkgDetail.textContent = message;
-    }
-    setOfflineProgressUi(pack, percent, stage);
+    offlineModelProgress.set(pack, { message, percent, stage });
+    renderOfflineInstallJobs();
   });
   window.__TAURI__.event.listen('bridge-open-query', ({ payload }) => {
     const query = String(payload || '').trim();
@@ -3567,26 +3742,33 @@ bridgeTokenRegen.addEventListener('click', async () => {
   }
 });
 
-offlinePkgInstall.addEventListener('click', async () => {
-  offlineInstallTarget = 'en-zh';
-  offlinePkgInstall.disabled = true;
-  if (offlineRuPkgInstall) offlineRuPkgInstall.disabled = true;
-  offlinePkgPill.textContent = 'Installing 1%';
-  offlinePkgDetail.textContent = 'Preparing offline EN ↔ ZH package…';
-  setOfflineProgressUi('en-zh', null, 'runtime');
-  try {
-    renderOfflineModelStatus(await invoke('install_offline_model', { pack: 'en-zh' }));
-  } catch (e) {
-    setOfflineProgressUi('en-zh', null, 'idle');
-    offlinePkgPill.textContent = 'Failed';
-    offlinePkgDetail.textContent = String(e);
-  } finally {
-    offlinePkgInstall.disabled = false;
-    if (offlineRuPkgInstall) offlineRuPkgInstall.disabled = false;
-  }
+function queueOfflineModel(pack) {
+  offlineInstallTarget = pack;
+  offlineModelErrors.delete(pack);
+  offlineModelProgress.delete(pack);
+  queueInstall({
+    key: `model:${pack}`,
+    onChange: renderOfflineInstallJobs,
+    run: () => invoke('install_offline_model', { pack }),
+    cancel: () => invoke('cancel_offline_model_install', { pack }),
+    onFinish(error, result) {
+      offlineModelProgress.delete(pack);
+      if (error) offlineModelErrors.set(pack, String(error));
+      else {
+        offlineModelErrors.delete(pack);
+        offlineModelStatus = result;
+      }
+    },
+  });
+}
+
+offlinePkgInstall.addEventListener('click', () => queueOfflineModel('en-zh'));
+offlinePkgCancel?.addEventListener('click', () => {
+  cancelInstall('model:en-zh').catch((e) => { offlineModelErrors.set('en-zh', `Cancel failed: ${e}`); renderOfflineInstallJobs(); });
 });
 
 offlinePkgRemove.addEventListener('click', async () => {
+  if (installJob('model:en-zh')) return;
   offlinePkgRemove.disabled = true;
   try {
     renderOfflineModelStatus(await invoke('remove_offline_model', { pack: null }));
@@ -3597,26 +3779,13 @@ offlinePkgRemove.addEventListener('click', async () => {
   }
 });
 
-offlineRuPkgInstall?.addEventListener('click', async () => {
-  offlineInstallTarget = 'ru';
-  offlineRuPkgInstall.disabled = true;
-  offlinePkgInstall.disabled = true;
-  offlineRuPkgPill.textContent = 'Installing 1%';
-  offlineRuPkgDetail.textContent = 'Preparing offline RU ↔ EN package…';
-  setOfflineProgressUi('ru', null, 'runtime');
-  try {
-    renderOfflineModelStatus(await invoke('install_offline_model', { pack: 'ru' }));
-  } catch (e) {
-    setOfflineProgressUi('ru', null, 'idle');
-    offlineRuPkgPill.textContent = 'Failed';
-    offlineRuPkgDetail.textContent = String(e);
-  } finally {
-    offlineRuPkgInstall.disabled = false;
-    offlinePkgInstall.disabled = false;
-  }
+offlineRuPkgInstall?.addEventListener('click', () => queueOfflineModel('ru'));
+offlineRuPkgCancel?.addEventListener('click', () => {
+  cancelInstall('model:ru').catch((e) => { offlineModelErrors.set('ru', `Cancel failed: ${e}`); renderOfflineInstallJobs(); });
 });
 
 offlineRuPkgRemove?.addEventListener('click', async () => {
+  if (installJob('model:ru')) return;
   offlineRuPkgRemove.disabled = true;
   try {
     renderOfflineModelStatus(await invoke('remove_offline_model', { pack: 'ru' }));
@@ -3626,6 +3795,22 @@ offlineRuPkgRemove?.addEventListener('click', async () => {
     offlineRuPkgRemove.disabled = false;
   }
 });
+
+function renderOfflineImportJob() {
+  const job = installJob('model-import');
+  offlinePkgImport?.classList.toggle('hidden', Boolean(job));
+  offlinePkgImportCancel?.classList.toggle('hidden', !job);
+  if (offlinePkgImportCancel) {
+    offlinePkgImportCancel.disabled = job?.state === 'cancelling';
+    offlinePkgImportCancel.textContent = job?.state === 'cancelling' ? 'Cancelling…' : 'Cancel';
+  }
+  if (job && offlinePkgImportMsg) {
+    offlinePkgImportMsg.textContent = job.state === 'queued'
+      ? `Queued #${job.position}: ${job.fileName}`
+      : job.state === 'cancelling' ? 'Cancelling import and cleaning up…'
+        : `Importing & verifying ${job.fileName}…`;
+  }
+}
 
 offlinePkgImport?.addEventListener('click', async () => {
   const openDialog = window.__TAURI__?.dialog?.open;
@@ -3649,20 +3834,29 @@ offlinePkgImport?.addEventListener('click', async () => {
   }
   const path = Array.isArray(picked) ? picked[0] : picked;
   if (!path) return;
-  offlinePkgImport.disabled = true;
-  if (offlinePkgImportMsg) offlinePkgImportMsg.textContent = 'Importing & verifying .argosmodel offline…';
-  try {
-    const res = await invoke('import_offline_model', { path: String(path) });
-    if (res?.status) renderOfflineModelStatus(res.status);
-    const pairLabel = `${String(res?.from_code || '').toUpperCase()} → ${String(res?.to_code || '').toUpperCase()}`;
-    if (offlinePkgImportMsg) {
-      offlinePkgImportMsg.textContent = `Imported ${pairLabel} offline ✓ (transfer additional pairs to enable 2-hop RU ↔ ZH)`;
-    }
-  } catch (e) {
-    if (offlinePkgImportMsg) offlinePkgImportMsg.textContent = `Import failed: ${e}`;
-  } finally {
-    offlinePkgImport.disabled = false;
-  }
+  const fileName = String(path).split(/[\\/]/).pop() || '.argosmodel';
+  queueInstall({
+    key: 'model-import',
+    fileName,
+    onChange: renderOfflineImportJob,
+    run: () => invoke('import_offline_model', { path: String(path) }),
+    cancel: () => invoke('cancel_offline_model_import'),
+    onFinish(error, res) {
+      if (error) {
+        if (offlinePkgImportMsg) offlinePkgImportMsg.textContent = String(error).toLowerCase().includes('cancelled')
+          ? 'Import cancelled.' : `Import failed: ${error}`;
+      } else {
+        if (res?.status) renderOfflineModelStatus(res.status);
+        const pairLabel = `${String(res?.from_code || '').toUpperCase()} → ${String(res?.to_code || '').toUpperCase()}`;
+        if (offlinePkgImportMsg) offlinePkgImportMsg.textContent = `Imported ${pairLabel} offline ✓`;
+      }
+    },
+  });
+});
+offlinePkgImportCancel?.addEventListener('click', () => {
+  cancelInstall('model-import').catch((e) => {
+    if (offlinePkgImportMsg) offlinePkgImportMsg.textContent = `Cancel failed: ${e}`;
+  });
 });
 
 if (window.__TAURI__?.event?.listen) {

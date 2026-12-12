@@ -7,7 +7,8 @@
  *  4. Install & Uninstall round-trip updating both installed sources and pack cards
  *  5. Install failure recovery (clears busy state and surfaces error hint)
  *  6. Refresh Catalog fallback handling
- *  7. Zero innerHTML usage in Open Dictionary Pack Center code
+ *  7. Queued installs and cancellation before a download starts
+ *  8. Zero innerHTML usage in Open Dictionary Pack Center code
  */
 
 import assert from "node:assert/strict";
@@ -392,4 +393,19 @@ assert.equal(
   "pack button must reset to Install after cancel"
 );
 
-console.log("Open Dictionary Pack Center UI VM tests passed (8/8 scenarios + zero-innerHTML audit).");
+// 9. A second pack waits its turn and can be removed from the queue without invoking Rust.
+mockPacks.push({ ...mockPacks[1], id: "cs-terms-extra", name: "Second CS Pack", source_id: null });
+api.renderDictPacks(mockPacks);
+holdInstallReject = "PENDING";
+const firstInstall = byId.get("packs-list").findAll((el) => el.tagName === "BUTTON" && el.textContent === "Install")[0].click();
+const secondInstall = byId.get("packs-list").findAll((el) => el.tagName === "BUTTON" && el.textContent === "Install")[0].click();
+assert.ok(byId.get("packs-list").allText().includes("Queued #1"), "second install should show its queue position");
+const queuedCancel = byId.get("packs-list").findAll((el) => el.tagName === "BUTTON" && el.textContent === "Cancel")[1];
+await queuedCancel.click();
+await secondInstall;
+assert.equal(invokeCalls.filter((c) => c.cmd === "install_dict_pack" && c.args.packId === "cs-terms-extra").length, 0, "cancelled queued pack must not start");
+await byId.get("packs-list").findAll((el) => el.tagName === "BUTTON" && el.textContent === "Cancel")[0].click();
+await firstInstall;
+assert.equal(byId.get("packs-list").findAll((el) => el.tagName === "BUTTON" && el.textContent === "Install").length, 2);
+
+console.log("Open Dictionary Pack Center UI VM tests passed (9/9 scenarios + zero-innerHTML audit).");
