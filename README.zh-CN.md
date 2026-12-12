@@ -34,12 +34,12 @@ English: [README.md](README.md) | **简体中文**
 
 ---
 
-## 一、快速下载与安装（`v0.2.0`）
+## 一、快速下载与安装（`v0.3.0`）
 
-前往 **[GitHub Releases（v0.2.0）](https://github.com/LHYubiquitous/Hy-dictionary/releases/tag/v0.2.0)** 下载对应平台安装包（含 `SHA256SUMS.txt` 校验文件）：
+前往 **[GitHub Releases（v0.3.0）](https://github.com/LHYubiquitous/Hy-dictionary/releases/tag/v0.3.0)** 下载对应平台安装包（含 `SHA256SUMS.txt` 校验文件）：
 
 ### Windows（x64）
-1. 下载 **`Hy-dictionary_0.2.0_x64-setup.exe`**（推荐，用户级安装，无需管理员权限）或 `Hy-dictionary_0.2.0_x64_en-US.msi`。
+1. 下载 **`Hy-dictionary_0.3.0_x64-setup.exe`**（推荐，用户级安装，无需管理员权限）或 `Hy-dictionary_0.3.0_x64_en-US.msi`。
 2. 双击运行安装。如 Windows SmartScreen 弹出未签名提示，点击 **「更多信息」→「仍要运行」**。
 3. 需系统已具备 WebView2 Runtime（Windows 10/11 默认自带，缺失时安装器会自动引导安装）。
 
@@ -51,7 +51,7 @@ English: [README.md](README.md) | **简体中文**
   curl -fsSL https://raw.githubusercontent.com/LHYubiquitous/Hy-dictionary/main/scripts/install-macos.sh | sh
   ```
 - **方式 2（手动下载 `.dmg` 安装）**：
-  1. 下载 **`Hy-dictionary_0.2.0_aarch64.dmg`**，双击挂载后将 `Hy-dictionary.app` 拖入 `Applications`（应用程序）。
+  1. 下载 **`Hy-dictionary_0.3.0_aarch64.dmg`**，双击挂载后将 `Hy-dictionary.app` 拖入 `Applications`（应用程序）。
   2. 当前版本为 ad-hoc 自签名（未经过 Apple 公证）。在 Apple Silicon + macOS Sequoia（15.x）上，通过浏览器下载的应用会因 `com.apple.quarantine` 隔离属性弹出「已损坏，无法打开」；在终端执行一次清除隔离属性命令后重新打开即可：
      ```bash
      xattr -cr /Applications/Hy-dictionary.app
@@ -61,16 +61,16 @@ English: [README.md](README.md) | **简体中文**
 按发行版任选一种格式：
 - **Ubuntu / Debian（`.deb`）**：
   ```bash
-  sudo apt install ./Hy-dictionary_0.2.0_amd64.deb
+  sudo apt install ./Hy-dictionary_0.3.0_amd64.deb
   ```
 - **Fedora / RHEL / openSUSE（`.rpm`）**：
   ```bash
-  sudo dnf install ./Hy-dictionary-0.2.0-1.x86_64.rpm
+  sudo dnf install ./Hy-dictionary-0.3.0-1.x86_64.rpm
   ```
 - **通用便携版（`.AppImage`）**：
   ```bash
-  chmod +x Hy-dictionary_0.2.0_amd64.AppImage
-  ./Hy-dictionary_0.2.0_amd64.AppImage
+  chmod +x Hy-dictionary_0.3.0_amd64.AppImage
+  ./Hy-dictionary_0.3.0_amd64.AppImage
   ```
 - **推荐安装的可选运行依赖**（用于系统密钥库保存 API Key 及剪贴板监听）：
   ```bash
@@ -79,12 +79,12 @@ English: [README.md](README.md) | **简体中文**
   ```
 
 ### 浏览器插件（Chrome / Edge / Brave / Safari）
-- **Chromium 内核浏览器**：下载 **`hy-dictionary-chromium-v0.2.0.zip`** 并解压，打开 `chrome://extensions`（或 `edge://extensions`），开启右上角 **「开发者模式」**，点击 **「加载已解压的扩展程序」** 并选择解压目录。
+- **Chromium 内核浏览器**：下载 **`hy-dictionary-chromium-v0.3.0.zip`** 并解压，打开 `chrome://extensions`（或 `edge://extensions`），开启右上角 **「开发者模式」**，点击 **「加载已解压的扩展程序」** 并选择解压目录。
 - **Safari**：按 [extension/safari/README.md](extension/safari/README.md) 使用 `node extension/scripts/build_safari.mjs` 生成 Xcode 工程构建。
 
 ### 移动端（Android & iOS）
-- **Android（`arm64-v8a`）**：从 Releases 下载 **`Hy-dictionary-0.2.0-android-arm64-debug.apk`**（或已签名 `-release.apk`）直接安装；支持系统文件选择器导入词库、拍照翻译、系统划词菜单 `Look up in Hy-dictionary` 与双语导出分享。
-- **iOS（`arm64` 未签名）**：从 Releases 下载 **`Hy-dictionary-0.2.0-ios-arm64-unsigned.ipa`**，使用 **SideStore** 或 **Sideloadly** 自签侧载安装；内置 Apple Vision 离线 OCR、iOS Keychain 安全存储与「文件」App 导入导出。
+- **Android（`arm64-v8a`）**：从 Releases 下载 **`Hy-dictionary-0.3.0-android-arm64-debug.apk`**（或已签名 `-release.apk`）直接安装；支持系统文件选择器导入词库、拍照翻译、系统划词菜单 `Look up in Hy-dictionary` 与双语导出分享。
+- **iOS（`arm64` 未签名）**：从 Releases 下载 **`Hy-dictionary-0.3.0-ios-arm64-unsigned.ipa`**，使用 **SideStore** 或 **Sideloadly** 自签侧载安装；内置 Apple Vision 离线 OCR、iOS Keychain 安全存储与「文件」App 导入导出。
 
 ### 微信小程序（免域名云开发版）
 - 源码位于 `miniprogram/`，支持不配置备案域名通过微信云开发（CloudBase）部署，具体导入与云函数配置步骤见 [miniprogram/README.md](miniprogram/README.md)。
@@ -276,7 +276,7 @@ node --test miniprogram/tests/*.test.mjs
 - macOS：`app/src-tauri/target/release/bundle/{macos,dmg}/`
 - Windows：`app/src-tauri/target/release/bundle/{nsis,msi}/`
 - Linux：`app/src-tauri/target/release/bundle/{deb,rpm,appimage}/`
-- 浏览器插件：`extension/dist/{chromium,safari-webext,hy-dictionary-chromium-v0.2.0.zip}`
+- 浏览器插件：`extension/dist/{chromium,safari-webext,hy-dictionary-chromium-v0.3.0.zip}`
 
 ---
 

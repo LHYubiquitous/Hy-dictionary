@@ -16,21 +16,21 @@ It was created for focused language learning: looking up **words, inflections, p
 - **Offline-First & Manual-Only AI**: local dictionaries and local translation (Argos offline `EN ↔ ZH`, `RU ↔ EN`, `DE ↔ EN`, or local Ollama / LM Studio) run first; desktop online translation starts disabled; streaming **Ask AI** runs only after explicit user action, with API keys stored in native OS secret storage.
 - **Desktop Productivity & Hybrid Browser Extension**: Copy Popup (`2× Copy` or `Single Copy`), System Tray residency, dual global shortcuts (`⌥⇧C` / `⌥⇧D`), Clipboard Watch (`📋`), Search History (`🕒`), plus a Chrome/Edge/Brave/Safari extension with loopback desktop bridge, immersive bilingual page translation (`Aa` floating ball), and Side Panel photo translation.
 
-## Downloads (`v0.2.0`)
+## Downloads (`v0.3.0`)
 
 Download prebuilt packages and `SHA256SUMS.txt` from **[GitHub Releases](https://github.com/LHYubiquitous/Hy-dictionary/releases)** (or see [README.zh-CN.md](README.zh-CN.md) for a step-by-step Chinese setup guide):
 
-- **Windows (x64)**: `Hy-dictionary_0.2.0_x64-setup.exe` (per-user NSIS installer) or `Hy-dictionary_0.2.0_x64_en-US.msi`.
+- **Windows (x64)**: `Hy-dictionary_0.3.0_x64-setup.exe` (per-user NSIS installer) or `Hy-dictionary_0.3.0_x64_en-US.msi`.
 - **macOS (Apple Silicon M1–M4, recommended one-line install — verifies SHA-256 and avoids browser Gatekeeper quarantine):**
   ```bash
   curl -fsSL https://raw.githubusercontent.com/LHYubiquitous/Hy-dictionary/main/scripts/install-macos.sh | sh
   ```
-  If you download `Hy-dictionary_0.2.0_aarch64.dmg` via a browser instead, drag `Hy-dictionary.app` to `Applications` and run `xattr -cr /Applications/Hy-dictionary.app` once (unnotarized preview builds trigger macOS Sequoia's `"is damaged"` Gatekeeper prompt when quarantined by a browser).
-- **Linux (x64)**: `Hy-dictionary_0.2.0_amd64.deb`, `Hy-dictionary-0.2.0-1.x86_64.rpm`, or `Hy-dictionary_0.2.0_amd64.AppImage`.
-- **Browser Extension (Chrome / Edge / Brave)**: download and unzip `hy-dictionary-chromium-v0.2.0.zip` and load via `chrome://extensions` → **Developer mode** → **Load unpacked** (Safari wrapper guide: [extension/safari/README.md](extension/safari/README.md)).
+  If you download `Hy-dictionary_0.3.0_aarch64.dmg` via a browser instead, drag `Hy-dictionary.app` to `Applications` and run `xattr -cr /Applications/Hy-dictionary.app` once (unnotarized preview builds trigger macOS Sequoia's `"is damaged"` Gatekeeper prompt when quarantined by a browser).
+- **Linux (x64)**: `Hy-dictionary_0.3.0_amd64.deb`, `Hy-dictionary-0.3.0-1.x86_64.rpm`, or `Hy-dictionary_0.3.0_amd64.AppImage`.
+- **Browser Extension (Chrome / Edge / Brave)**: download and unzip `hy-dictionary-chromium-v0.3.0.zip` and load via `chrome://extensions` → **Developer mode** → **Load unpacked** (Safari wrapper guide: [extension/safari/README.md](extension/safari/README.md)).
 - **Mobile**:
-  - **Android (`arm64-v8a`)**: `Hy-dictionary-0.2.0-android-arm64-*.apk` (SAF file import, camera capture, Share Sheet export, Android Keystore, system text selection lookup).
-  - **iOS (`arm64`, unsigned)**: `Hy-dictionary-0.2.0-ios-arm64-unsigned.ipa` (install via SideStore or Sideloadly; Apple Vision OCR, iOS Keychain, Files import).
+  - **Android (`arm64-v8a`)**: `Hy-dictionary-0.3.0-android-arm64-*.apk` (SAF file import, camera capture, Share Sheet export, Android Keystore, system text selection lookup).
+  - **iOS (`arm64`, unsigned)**: `Hy-dictionary-0.3.0-ios-arm64-unsigned.ipa` (install via SideStore or Sideloadly; Apple Vision OCR, iOS Keychain, Files import).
 - **WeChat Mini Program**: CloudBase (no-domain) edition in [miniprogram/README.md](miniprogram/README.md).
 
 Project docs: [PRD.md](PRD.md) · [STATUS.md](STATUS.md) · [DECISIONS.md](DECISIONS.md) · [ROADMAP.md](ROADMAP.md) · [LICENSE_AUDIT.md](LICENSE_AUDIT.md) · [Extension Plan](docs/PLAN_BROWSER_EXTENSION.md) · [Mobile Plan](docs/PLAN_MOBILE.md) · [Mini Program](miniprogram/README.md).
