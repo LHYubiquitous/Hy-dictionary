@@ -1,6 +1,13 @@
 # Project status
 
-Updated: 2026-12-01 (Australia/Sydney). Phase 0 in progress. No Desktop MVP exists.
+Updated: 2026-12-12 (Asia/Shanghai). Current integration milestone is below; earlier milestones follow.
+
+## 2026-12-12: German main push and Android routing integration
+
+- Fetched `origin` before pushing. Remote `main` was `3876145`, local `main` was `38cd600`, and `git push origin main` advanced remote `main` to `38cd600` without a force push. The Android fix worktree remained on `8cb6391`.
+- Cherry-picked `8cb6391` onto `38cd600` in isolated branch `codex/android-ct2-integration` as `9e54706`. Resolved `translate.rs` conflicts by retaining German lexical detection before French/Japanese/Korean routing, keeping German provider mappings, and using an explicit MyMemory error for unknown source languages. Earlier APK and IPA tests do not verify this integration commit.
+- **macOS host checks for integration source:** `cargo +1.97.1 test --locked --offline --manifest-path core/Cargo.toml -- --quiet` passed 47/47 (37 unit, 2 DSL, 5 open dictionary, 3 P1); `cargo +1.97.1 test --locked --offline --manifest-path app/src-tauri/Cargo.toml --lib -- --quiet` passed 70/70; `node app/scripts/check_ui.mjs` passed 193 DOM IDs; `node app/scripts/test_open_dict_ui.mjs` passed 8/8; `node app/scripts/test_mobile_overlays.mjs` passed; `git diff --check` passed.
+- **Next exact tasks:** Push this branch after remote fetch/reconciliation, run Desktop and Mobile CI at its exact head, confirm Android CI rebuilds `libhy_ct2.so`, then build/install and test a new integration APK on Android 13 and 16 AVDs. German offline sentence translation on Android 16, iOS physical device, Windows desktop runtime, and Android HyperOS hardware remain `NOT_RUN` for this integration commit.
 
 ## Completed
 
