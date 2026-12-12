@@ -14,10 +14,12 @@ import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
 import java.security.KeyStore
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -41,6 +43,14 @@ class ShareExportArgs {
     var filename: String = ""
     var content: String = ""
     var mime: String = "text/plain"
+}
+
+@InvokeArg
+class Ct2TranslateArgs {
+    var modelDir: String = ""
+    var spmPath: String = ""
+    var targetPrefix: String = ""
+    var sentences: Array<String> = emptyArray()
 }
 
 /**
@@ -81,6 +91,9 @@ class HyMobilePlugin(private val activity: Activity) : Plugin(activity) {
         private const val CIPHER_TRANSFORM = "AES/GCM/NoPadding"
         private const val GCM_TAG_BITS = 128
         private const val MAX_CACHED_EXPORTS = 10
+        private val ct2Executor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "hy-ct2-worker").apply { isDaemon = true }
+        }
     }
 
     init {
@@ -274,6 +287,53 @@ class HyMobilePlugin(private val activity: Activity) : Plugin(activity) {
             invoke.resolve(res)
         } catch (e: Exception) {
             invoke.reject("Android file share failed: ${e.message}")
+        }
+    }
+
+    @Command
+    fun ct2Status(invoke: Invoke) {
+        val res = JSObject()
+        res.put("available", HyCt2Engine.isAvailable())
+        invoke.resolve(res)
+    }
+
+    @Command
+    fun ct2TranslateBatch(invoke: Invoke) {
+        val args = try {
+            invoke.parseArgs(Ct2TranslateArgs::class.java)
+        } catch (e: Exception) {
+            invoke.reject("Invalid CTranslate2 arguments: ${e.message}")
+            return
+        }
+        val modelDir = args.modelDir.trim()
+        val spmPath = args.spmPath.trim()
+        val targetPrefix = args.targetPrefix
+        val sentences = args.sentences.toList()
+        if (modelDir.isEmpty() || spmPath.isEmpty()) {
+            invoke.reject("Missing modelDir or spmPath")
+            return
+        }
+        ct2Executor.execute {
+            try {
+                val translated = HyCt2Engine.translateBatch(modelDir, spmPath, targetPrefix, sentences)
+                val arr = JSArray()
+                translated.forEach { arr.put(it) }
+                val res = JSObject()
+                res.put("translations", arr)
+                invoke.resolve(res)
+            } catch (e: Throwable) {
+                invoke.reject("Offline CTranslate2 failed: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    @Command
+    fun ct2ClearCache(invoke: Invoke) {
+        ct2Executor.execute {
+            HyCt2Engine.clearCache()
+            val res = JSObject()
+            res.put("ok", true)
+            invoke.resolve(res)
         }
     }
 }

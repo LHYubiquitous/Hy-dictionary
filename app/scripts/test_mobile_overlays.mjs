@@ -41,6 +41,7 @@ try {
   assert.match(patched1, /android\.intent\.action\.PROCESS_TEXT/);
   assert.match(patched1, /android\.intent\.action\.SEND/);
   assert.match(patched1, /android:scheme="hydict"/);
+  assert.ok(fs.existsSync(path.join(a1.pkgDir, "HyCt2Engine.kt")));
   assert.ok(fs.existsSync(path.join(a1.pkgDir, "HyMobilePlugin.kt")));
   assert.ok(fs.existsSync(path.join(a1.pkgDir, "MainActivity.kt")));
   const fp1 = fs.readFileSync(a1.filePathsXml, "utf8");

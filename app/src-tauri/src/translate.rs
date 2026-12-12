@@ -13,13 +13,16 @@ const DEEPL_KEYCHAIN_ACCOUNT: &str = "deepl_api_key";
 pub struct OnlineTranslationProfile {
     pub id: String,
     pub name: String,
-    /// `"mymemory"` | `"deepl"` | `"ai-profile"` | `"custom"`
+    /// `"mymemory"` | `"google-free"` | `"yandex"` | `"deepl"` | `"ai-profile"` | `"custom"`
     pub kind: String,
     #[serde(default)]
     pub endpoint: String,
     /// Optional AI profile ID when `kind == "ai-profile"` (empty = active AI profile).
     #[serde(default)]
     pub ai_profile_id: String,
+    /// Optional Yandex Cloud `folderId` when `kind == "yandex"` (only required for IAM tokens / multi-folder keys).
+    #[serde(default)]
+    pub folder_id: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -29,6 +32,7 @@ pub struct OnlineTranslationProfileView {
     pub kind: String,
     pub endpoint: String,
     pub ai_profile_id: String,
+    pub folder_id: String,
     pub has_api_key: bool,
 }
 
@@ -43,6 +47,9 @@ pub struct TranslationSettings {
     /// Local model ID when `offline_engine == "ollama-local"` (e.g. `qwen2.5:7b`).
     #[serde(default)]
     pub offline_model: String,
+    /// Optional custom HTTP(S) mirror base URL for downloading `.argosmodel` offline packs.
+    #[serde(default)]
+    pub model_mirror_url: String,
     /// Default target language: `"auto"` (smart routing) or explicit `"zh"|"en"|"ru"|"ja"|"ko"|"fr"|"de"|"es"`.
     #[serde(default = "default_target_lang")]
     pub default_target_lang: String,
@@ -54,7 +61,7 @@ pub struct TranslationSettings {
     /// Active online translation profile ID (points into `online_profiles`).
     #[serde(default)]
     pub active_online_profile_id: String,
-    /// Ordered list of online translation providers (drag / ↑↓ reorderable).
+    /// Ordered list of online translation providers (drag / ↑↓ reorderable; auto-failover in order).
     #[serde(default)]
     pub online_profiles: Vec<OnlineTranslationProfile>,
     /// Legacy single-provider fields retained for backward-compatible deserialization.
@@ -71,6 +78,7 @@ pub struct TranslationSettingsView {
     pub offline_engine: String,
     pub offline_endpoint: String,
     pub offline_model: String,
+    pub model_mirror_url: String,
     pub default_target_lang: String,
     pub foreign_target_lang: String,
     pub online_enabled: bool,
@@ -82,11 +90,11 @@ pub struct TranslationSettingsView {
 }
 
 fn default_offline_engine() -> String {
-    #[cfg(mobile)]
+    #[cfg(target_os = "ios")]
     {
         "none".to_owned()
     }
-    #[cfg(desktop)]
+    #[cfg(not(target_os = "ios"))]
     {
         "argos-local".to_owned()
     }
@@ -143,6 +151,7 @@ pub fn default_online_profiles() -> Vec<OnlineTranslationProfile> {
             kind: "mymemory".to_owned(),
             endpoint: String::new(),
             ai_profile_id: String::new(),
+            folder_id: String::new(),
         },
         OnlineTranslationProfile {
             id: "google-free".to_owned(),
@@ -150,6 +159,15 @@ pub fn default_online_profiles() -> Vec<OnlineTranslationProfile> {
             kind: "google-free".to_owned(),
             endpoint: String::new(),
             ai_profile_id: String::new(),
+            folder_id: String::new(),
+        },
+        OnlineTranslationProfile {
+            id: "yandex".to_owned(),
+            name: "Yandex Cloud Translate".to_owned(),
+            kind: "yandex".to_owned(),
+            endpoint: String::new(),
+            ai_profile_id: String::new(),
+            folder_id: String::new(),
         },
         OnlineTranslationProfile {
             id: "deepl".to_owned(),
@@ -157,6 +175,7 @@ pub fn default_online_profiles() -> Vec<OnlineTranslationProfile> {
             kind: "deepl".to_owned(),
             endpoint: String::new(),
             ai_profile_id: String::new(),
+            folder_id: String::new(),
         },
         OnlineTranslationProfile {
             id: "ai-profile".to_owned(),
@@ -164,6 +183,7 @@ pub fn default_online_profiles() -> Vec<OnlineTranslationProfile> {
             kind: "ai-profile".to_owned(),
             endpoint: String::new(),
             ai_profile_id: String::new(),
+            folder_id: String::new(),
         },
     ]
 }
@@ -174,6 +194,7 @@ impl Default for TranslationSettings {
             offline_engine: default_offline_engine(),
             offline_endpoint: String::new(),
             offline_model: String::new(),
+            model_mirror_url: String::new(),
             default_target_lang: default_target_lang(),
             foreign_target_lang: default_foreign_target_lang(),
             online_enabled: default_online_enabled(),
@@ -192,6 +213,11 @@ impl TranslationSettings {
     pub fn normalize(&mut self) {
         self.default_target_lang = normalize_target_lang(&self.default_target_lang);
         self.foreign_target_lang = normalize_foreign_target_lang(&self.foreign_target_lang);
+        self.model_mirror_url = self.model_mirror_url.trim().to_owned();
+        #[cfg(target_os = "android")]
+        if self.offline_engine.trim().is_empty() || self.offline_engine == "none" {
+            self.offline_engine = "argos-local".to_owned();
+        }
         if self.online_profiles.is_empty() {
             let mut profiles = default_online_profiles();
             if let Some(ai_p) = profiles.iter_mut().find(|p| p.id == "ai-profile") {
@@ -204,6 +230,7 @@ impl TranslationSettings {
                     kind: "custom".to_owned(),
                     endpoint: self.online_endpoint.clone(),
                     ai_profile_id: String::new(),
+                    folder_id: String::new(),
                 });
             }
             self.online_profiles = profiles;
@@ -247,6 +274,7 @@ impl TranslationSettings {
             offline_engine: self.offline_engine.clone(),
             offline_endpoint: self.offline_endpoint.clone(),
             offline_model: self.offline_model.clone(),
+            model_mirror_url: self.model_mirror_url.clone(),
             default_target_lang: normalize_target_lang(&self.default_target_lang),
             foreign_target_lang: normalize_foreign_target_lang(&self.foreign_target_lang),
             online_enabled: self.online_enabled,
@@ -260,6 +288,7 @@ impl TranslationSettings {
                     kind: p.kind.clone(),
                     endpoint: p.endpoint.clone(),
                     ai_profile_id: p.ai_profile_id.clone(),
+                    folder_id: p.folder_id.clone(),
                     has_api_key: read_profile_key(&p.id).is_some(),
                 })
                 .collect(),
@@ -802,6 +831,367 @@ pub fn parse_google_gtx_response(body: &[u8]) -> Result<String, String> {
     Ok(trimmed.to_owned())
 }
 
+pub fn yandex_lang_code(code: &str) -> &'static str {
+    match code.trim().to_ascii_lowercase().as_str() {
+        "zh" | "zh-cn" | "zh-hans" => "zh",
+        "en" => "en",
+        "ru" => "ru",
+        "ja" => "ja",
+        "ko" => "ko",
+        "fr" => "fr",
+        "de" => "de",
+        "es" => "es",
+        _ => "zh",
+    }
+}
+
+/// Parses a Yandex Cloud Translate API v2 JSON response:
+/// `{"translations": [{"text": "...", "detectedLanguageCode": "ru"}]}`.
+pub fn parse_yandex_response(body: &[u8]) -> Result<Vec<String>, String> {
+    let json: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|_| "Unexpected response from Yandex Cloud Translate API.".to_owned())?;
+    if let Some(arr) = json.get("translations").and_then(|v| v.as_array()) {
+        let mut out = Vec::with_capacity(arr.len());
+        for item in arr {
+            let text = item
+                .get("text")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            if !text.is_empty() {
+                out.push(text.to_owned());
+            }
+        }
+        if !out.is_empty() {
+            return Ok(out);
+        }
+    }
+    if let Some(msg) = json.get("message").and_then(|v| v.as_str()) {
+        return Err(format!("Yandex Translate error: {}", msg.trim()));
+    }
+    Err("Yandex Cloud Translate returned an unexpected payload.".to_owned())
+}
+
+/// Builds the ordered list of download URLs for an `.argosmodel` pack.
+/// When `custom_mirror` is configured (e.g. a mirror accessible inside Russia/China), it is tried first,
+/// followed by official Argos CDN hosts and GitHub release fallback.
+pub fn build_argos_model_urls(filename: &str, custom_mirror: &str) -> Vec<(String, String)> {
+    let mut urls = Vec::new();
+    let trimmed = custom_mirror.trim().trim_end_matches('/');
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        let url = if trimmed.ends_with(".argosmodel") {
+            trimmed.to_owned()
+        } else {
+            format!("{trimmed}/{filename}")
+        };
+        urls.push(("custom mirror".to_owned(), url));
+    }
+    urls.push((
+        "data.argosopentech.com".to_owned(),
+        format!("https://data.argosopentech.com/argospm/v1/{filename}"),
+    ));
+    urls.push((
+        "argosopentech.com".to_owned(),
+        format!("https://www.argosopentech.com/argospm/v1/{filename}"),
+    ));
+    urls.push((
+        "argos-net.com".to_owned(),
+        format!("https://argos-net.com/v1/{filename}"),
+    ));
+    urls.push((
+        "github.com/argosopentech".to_owned(),
+        format!("https://github.com/argosopentech/argospm-index/releases/download/v1/{filename}"),
+    ));
+    urls
+}
+
+const OFFLINE_ABBREVS: &[&str] = &[
+    "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "vs.", "etc.", "e.g.", "i.e.", "fig.",
+    "no.", "inc.", "ltd.", "st.", "u.s.", "u.k.", "jan.", "feb.", "mar.", "apr.", "aug.", "sep.",
+    "sept.", "oct.", "nov.", "dec.", "г.", "гг.", "т.д.", "т.п.", "т.е.", "др.", "ул.", "стр.",
+    "руб.", "см.", "н.э.",
+];
+
+fn split_line_prefix(raw_line: &str) -> (&str, &str) {
+    let leading_len = raw_line.len() - raw_line.trim_start_matches([' ', '\t']).len();
+    let after_ws = &raw_line[leading_len..];
+    // Bullet markers: "-", "*", "•", "–", "—" followed by whitespace
+    for bullet in ["-", "*", "•", "–", "—"] {
+        if let Some(rest) = after_ws.strip_prefix(bullet) {
+            let ws_len = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+            if ws_len > 0 {
+                let prefix_len = leading_len + bullet.len() + ws_len;
+                return (&raw_line[..prefix_len], raw_line[prefix_len..].trim());
+            }
+        }
+    }
+    // Numbered / lettered list markers: "1. ", "12) ", "a. ", "a) "
+    let bytes = after_ws.as_bytes();
+    let mut digits = 0usize;
+    while digits < bytes.len() && bytes[digits].is_ascii_digit() {
+        digits += 1;
+    }
+    if digits > 0 && digits < bytes.len() && matches!(bytes[digits], b'.' | b')') {
+        let rest = &after_ws[digits + 1..];
+        let ws_len = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+        if ws_len > 0 {
+            let prefix_len = leading_len + digits + 1 + ws_len;
+            return (&raw_line[..prefix_len], raw_line[prefix_len..].trim());
+        }
+    }
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && matches!(bytes[1], b'.' | b')')
+        && matches!(bytes[2], b' ' | b'\t')
+    {
+        let rest = &after_ws[2..];
+        let ws_len = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+        let prefix_len = leading_len + 2 + ws_len;
+        return (&raw_line[..prefix_len], raw_line[prefix_len..].trim());
+    }
+    (&raw_line[..leading_len], raw_line.trim())
+}
+
+/// Offline, abbreviation-aware sentence splitter (ZH / EN / RU) used by native Android CTranslate2.
+pub fn split_sentences_offline(line: &str, from_code: &str) -> Vec<String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if from_code == "zh" {
+        let mut sents = Vec::new();
+        let mut start = 0usize;
+        let chars: Vec<(usize, char)> = trimmed.char_indices().collect();
+        let mut i = 0usize;
+        while i < chars.len() {
+            let (_, ch) = chars[i];
+            if matches!(ch, '。' | '！' | '？' | '!' | '?') {
+                let mut end_idx = i + 1;
+                while end_idx < chars.len()
+                    && matches!(
+                        chars[end_idx].1,
+                        '"' | '\'' | '”' | '’' | ')' | ']' | '」' | '』' | '》'
+                    )
+                {
+                    end_idx += 1;
+                }
+                let cut_byte = if end_idx < chars.len() {
+                    chars[end_idx].0
+                } else {
+                    trimmed.len()
+                };
+                let seg = trimmed[start..cut_byte].trim();
+                if !seg.is_empty() {
+                    sents.push(seg.to_owned());
+                }
+                start = cut_byte;
+                i = end_idx;
+                continue;
+            }
+            i += 1;
+        }
+        if start < trimmed.len() {
+            let tail = trimmed[start..].trim();
+            if !tail.is_empty() {
+                sents.push(tail.to_owned());
+            }
+        }
+        return if sents.is_empty() {
+            vec![trimmed.to_owned()]
+        } else {
+            sents
+        };
+    }
+
+    let mut sents = Vec::new();
+    let mut buf = String::new();
+    for tok in trimmed.split_whitespace() {
+        if !buf.is_empty() {
+            buf.push(' ');
+        }
+        buf.push_str(tok);
+        let stripped_close = tok.trim_end_matches(['"', '\'', '”', '’', '»', ')', ']']);
+        let low = stripped_close.to_lowercase();
+        if OFFLINE_ABBREVS.contains(&low.as_str()) {
+            continue;
+        }
+        // Ignore single-letter initials (e.g. "J.", "А.")
+        let mut low_chars = low.chars();
+        if let (Some(c0), Some('.'), None) =
+            (low_chars.next(), low_chars.next(), low_chars.next())
+        {
+            if c0.is_alphabetic() {
+                continue;
+            }
+        }
+        // Ignore decimal / version tokens like "v1.2" or "3.14"
+        let has_decimal = stripped_close
+            .as_bytes()
+            .windows(3)
+            .any(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit());
+        if !has_decimal
+            && stripped_close
+                .chars()
+                .last()
+                .is_some_and(|c| matches!(c, '.' | '!' | '?' | '。' | '！' | '？'))
+        {
+            let sent = buf.trim();
+            if !sent.is_empty() {
+                sents.push(sent.to_owned());
+            }
+            buf.clear();
+        }
+    }
+    let tail = buf.trim();
+    if !tail.is_empty() {
+        sents.push(tail.to_owned());
+    }
+    if sents.is_empty() {
+        vec![trimmed.to_owned()]
+    } else {
+        sents
+    }
+}
+
+/// Executes a 1-hop or 2-hop (e.g. `ru -> en -> zh`) batched offline CTranslate2 pipeline while
+/// preserving line breaks, list prefixes, and sentence-aligned bilingual segments.
+pub fn run_ct2_pipeline_with<F>(
+    text: &str,
+    pair: &ResolvedLangPair,
+    steps: &[(&'static str, &'static str)],
+    mut translate_hop: F,
+) -> Result<TranslationResult, String>
+where
+    F: FnMut(&str, &str, &[String]) -> Result<Vec<String>, String>,
+{
+    if steps.is_empty() {
+        return Err("No offline translation route available for this language pair.".to_owned());
+    }
+
+    enum LineItem {
+        Blank,
+        Literal(String),
+        Sentences {
+            prefix: String,
+            indices: Vec<usize>,
+        },
+    }
+
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut line_items: Vec<LineItem> = Vec::new();
+    let mut flat_sources: Vec<String> = Vec::new();
+    let mut meta: Vec<(String, bool)> = Vec::new(); // (prefix, line_break)
+
+    for raw_line in normalized.split('\n') {
+        if raw_line.trim().is_empty() {
+            line_items.push(LineItem::Blank);
+            continue;
+        }
+        let (prefix, body) = split_line_prefix(raw_line);
+        if body.is_empty() {
+            line_items.push(LineItem::Literal(raw_line.to_owned()));
+            continue;
+        }
+        let sents = split_sentences_offline(body, pair.source_code);
+        let mut indices = Vec::with_capacity(sents.len());
+        for (idx, sent) in sents.into_iter().enumerate() {
+            let flat_idx = flat_sources.len();
+            flat_sources.push(sent);
+            meta.push((if idx == 0 { prefix.to_owned() } else { String::new() }, idx == 0));
+            indices.push(flat_idx);
+        }
+        line_items.push(LineItem::Sentences {
+            prefix: prefix.to_owned(),
+            indices,
+        });
+    }
+
+    if flat_sources.is_empty() {
+        return Err("Nothing to translate.".to_owned());
+    }
+
+    let mut current = flat_sources.clone();
+    for &(src, tgt) in steps {
+        let next = translate_hop(src, tgt, &current)?;
+        if next.len() != current.len() {
+            return Err(format!(
+                "Offline engine returned {} results for {} sentences on {src}->{tgt}.",
+                next.len(),
+                current.len()
+            ));
+        }
+        current = next.into_iter().map(|s| s.trim().to_owned()).collect();
+    }
+
+    let joiner = if pair.target_code == "zh" { "" } else { " " };
+    let mut formatted_lines = Vec::with_capacity(line_items.len());
+    for item in line_items {
+        match item {
+            LineItem::Blank => formatted_lines.push(String::new()),
+            LineItem::Literal(s) => formatted_lines.push(s),
+            LineItem::Sentences { prefix, indices } => {
+                let parts: Vec<&str> = indices.iter().map(|&i| current[i].as_str()).collect();
+                formatted_lines.push(format!("{prefix}{}", parts.join(joiner)));
+            }
+        }
+    }
+
+    let full_tr = formatted_lines.join("\n").trim().to_owned();
+    if full_tr.is_empty() {
+        return Err("Offline CTranslate2 engine returned empty translation.".to_owned());
+    }
+
+    let segments: Vec<TranslatedSegment> = flat_sources
+        .into_iter()
+        .zip(current)
+        .zip(meta)
+        .map(|((source, translation), (prefix, line_break))| TranslatedSegment {
+            prefix,
+            source,
+            translation,
+            line_break,
+        })
+        .collect();
+
+    Ok(TranslationResult {
+        source: text.to_owned(),
+        translation: full_tr,
+        segments,
+        source_lang: pair.source_code.to_owned(),
+        target_lang: pair.target_code.clone(),
+        status: "translated",
+        provider: "argos-ct2-android".to_owned(),
+        provider_id: None,
+        provenance: "translation",
+        network: "offline",
+        message: None,
+    })
+}
+
+#[cfg(target_os = "android")]
+fn run_android_ct2_argos(
+    app_data_dir: &Path,
+    text: &str,
+    pair: &ResolvedLangPair,
+) -> Result<TranslationResult, String> {
+    if !crate::mobile_bridge::android_ct2_available() {
+        return Err("Native CTranslate2 engine is not available in this APK.".to_owned());
+    }
+    let packs = installed_argos_packs(app_data_dir);
+    let steps = argos_pivot_steps(packs, pair.source_code, &pair.target_code)
+        .ok_or_else(|| "Required offline language pack is not installed.".to_owned())?;
+    run_ct2_pipeline_with(text, pair, &steps, |src, tgt, batch| {
+        let model = crate::argos_zip::find_installed_ct2_model(app_data_dir, src, tgt)
+            .ok_or_else(|| format!("Offline model {src}->{tgt} not found on disk."))?;
+        crate::mobile_bridge::android_ct2_translate_batch(
+            &model.model_dir.to_string_lossy(),
+            &model.spm_path.to_string_lossy(),
+            &model.target_prefix,
+            batch,
+        )
+    })
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct ArgosInstalledPacks {
     pub en_zh: bool,
@@ -982,7 +1372,13 @@ pub fn translate_sentence_with_profiles(
                         }
                     }
                 }
-                #[cfg(mobile)]
+                #[cfg(target_os = "android")]
+                {
+                    if let Ok(out) = run_android_ct2_argos(app_data_dir, trimmed, &pair) {
+                        return out;
+                    }
+                }
+                #[cfg(target_os = "ios")]
                 {
                     let _ = app_data_dir;
                 }
@@ -992,15 +1388,15 @@ pub fn translate_sentence_with_profiles(
 
     // 2. Online translation requires online_enabled (defaults ON on mobile, OFF on desktop).
     if !settings.online_enabled {
-        #[cfg(mobile)]
-        let msg = "Enable online translation in Settings → Translation (MyMemory, DeepL, AI Profile, or Custom).".to_owned();
-        #[cfg(desktop)]
+        #[cfg(target_os = "ios")]
+        let msg = "Enable online translation in Settings → Translation (MyMemory, Yandex, DeepL, AI Profile, or Custom).".to_owned();
+        #[cfg(not(target_os = "ios"))]
         let msg = if pair.source_code == "ru" || pair.target_code == "ru" {
-            "Offline Russian pack unavailable; install the Russian offline pack (RU ↔ EN) or enable online fallback in Settings → Translation.".to_owned()
+            "Offline Russian pack unavailable; install or import the Russian offline pack (RU ↔ EN) or enable online fallback in Settings → Translation.".to_owned()
         } else if pair.source_code == "de" || pair.target_code == "de" {
-            "Offline German pack unavailable; install the German offline pack (DE ↔ EN) or enable online fallback in Settings → Translation.".to_owned()
+            "Offline German pack unavailable; install or import the German offline pack (DE ↔ EN) or enable online fallback in Settings → Translation.".to_owned()
         } else {
-            "Offline engine unavailable; install offline model or enable online fallback in Settings → Translation.".to_owned()
+            "Offline engine unavailable; install/import offline model or enable online fallback in Settings → Translation.".to_owned()
         };
         return TranslationResult {
             source: text.to_owned(),
@@ -1017,9 +1413,34 @@ pub fn translate_sentence_with_profiles(
         };
     }
 
-    let resolved: OnlineTranslationProfile = override_online_profile_id
-        .and_then(|pid| settings.online_profiles.iter().find(|p| p.id == pid))
-        .or_else(|| settings.active_online_profile())
+    let candidates = build_online_candidate_order(settings, override_online_profile_id);
+    run_online_failover(
+        &candidates,
+        |p| is_online_profile_ready(p, ai_profiles, active_ai_profile_id),
+        |p| {
+            call_single_online_profile(
+                p,
+                text,
+                trimmed,
+                &pair,
+                ai_profiles,
+                active_ai_profile_id,
+            )
+        },
+    )
+}
+
+pub fn build_online_candidate_order(
+    settings: &TranslationSettings,
+    override_online_profile_id: Option<&str>,
+) -> Vec<OnlineTranslationProfile> {
+    if let Some(pid) = override_online_profile_id {
+        if let Some(found) = settings.online_profiles.iter().find(|p| p.id == pid) {
+            return vec![found.clone()];
+        }
+    }
+    let primary = settings
+        .active_online_profile()
         .cloned()
         .unwrap_or_else(|| OnlineTranslationProfile {
             id: settings.online_provider.clone(),
@@ -1027,8 +1448,106 @@ pub fn translate_sentence_with_profiles(
             kind: settings.online_provider.clone(),
             endpoint: settings.online_endpoint.clone(),
             ai_profile_id: settings.online_ai_profile_id.clone(),
+            folder_id: String::new(),
         });
+    let mut order = Vec::with_capacity(settings.online_profiles.len().max(1));
+    let primary_id = primary.id.clone();
+    order.push(primary);
+    for p in &settings.online_profiles {
+        if p.id != primary_id {
+            order.push(p.clone());
+        }
+    }
+    order
+}
 
+fn is_online_profile_ready(
+    profile: &OnlineTranslationProfile,
+    ai_profiles: &[crate::ai::AiProfile],
+    active_ai_profile_id: &str,
+) -> bool {
+    match profile.kind.as_str() {
+        "mymemory" | "google-free" => true,
+        "deepl" | "yandex" => read_profile_key(&profile.id).is_some(),
+        "ai-profile" => {
+            let target_ai_id = if profile.ai_profile_id.trim().is_empty() {
+                active_ai_profile_id
+            } else {
+                profile.ai_profile_id.trim()
+            };
+            ai_profiles
+                .iter()
+                .find(|p| p.id == target_ai_id)
+                .or_else(|| ai_profiles.first())
+                .is_some_and(|p| !p.model.trim().is_empty() && !p.base_url.trim().is_empty())
+        }
+        "custom" => {
+            let ep = profile.endpoint.trim();
+            ep.starts_with("https://") || ep.starts_with("http://")
+        }
+        _ => true,
+    }
+}
+
+/// Runs online translation with automatic failover across `candidates`.
+/// Always tries `candidates[0]` first; if it fails (e.g. geo-block, timeout, 403/429, quota),
+/// skips unconfigured backups and tries remaining ready providers in list order.
+pub fn run_online_failover<R, F>(
+    candidates: &[OnlineTranslationProfile],
+    is_ready: R,
+    mut invoke: F,
+) -> TranslationResult
+where
+    R: Fn(&OnlineTranslationProfile) -> bool,
+    F: FnMut(&OnlineTranslationProfile) -> TranslationResult,
+{
+    debug_assert!(!candidates.is_empty());
+    let mut primary_res = invoke(&candidates[0]);
+    if primary_res.status == "translated" || candidates.len() <= 1 {
+        return primary_res;
+    }
+
+    let mut tried_backups: Vec<String> = Vec::new();
+    for backup in &candidates[1..] {
+        if !is_ready(backup) {
+            continue;
+        }
+        let mut res = invoke(backup);
+        if res.status == "translated" {
+            if !res.provider.contains("fallback") {
+                res.provider = format!("{} · fallback", res.provider);
+            }
+            return res;
+        }
+        let label = if backup.name.trim().is_empty() {
+            backup.kind.clone()
+        } else {
+            backup.name.clone()
+        };
+        tried_backups.push(label);
+    }
+
+    if !tried_backups.is_empty() {
+        let base = primary_res
+            .message
+            .take()
+            .unwrap_or_else(|| "Primary online translation provider failed.".to_owned());
+        primary_res.message = Some(format!(
+            "{base} (Fallbacks tried: {})",
+            tried_backups.join(", ")
+        ));
+    }
+    primary_res
+}
+
+fn call_single_online_profile(
+    resolved: &OnlineTranslationProfile,
+    text: &str,
+    trimmed: &str,
+    pair: &ResolvedLangPair,
+    ai_profiles: &[crate::ai::AiProfile],
+    active_ai_profile_id: &str,
+) -> TranslationResult {
     let label = if resolved.name.trim().is_empty() {
         resolved.kind.clone()
     } else {
@@ -1036,8 +1555,16 @@ pub fn translate_sentence_with_profiles(
     };
 
     match resolved.kind.as_str() {
-        "google-free" => call_google_free(trimmed, &pair, &label, Some(resolved.id)),
-        "deepl" => call_deepl(trimmed, &pair, &resolved.id, &label),
+        "google-free" => call_google_free(trimmed, pair, &label, Some(resolved.id.clone())),
+        "yandex" => call_yandex_translate(
+            trimmed,
+            pair,
+            &resolved.id,
+            &label,
+            resolved.endpoint.trim(),
+            resolved.folder_id.trim(),
+        ),
+        "deepl" => call_deepl(trimmed, pair, &resolved.id, &label),
         "ai-profile" => {
             let target_ai_id = if resolved.ai_profile_id.trim().is_empty() {
                 active_ai_profile_id
@@ -1054,10 +1581,10 @@ pub fn translate_sentence_with_profiles(
                     translation: String::new(),
                     segments: Vec::new(),
                     source_lang: pair.source_code.to_owned(),
-                    target_lang: pair.target_code,
+                    target_lang: pair.target_code.clone(),
                     status: "not_configured",
                     provider: label,
-                    provider_id: Some(resolved.id),
+                    provider_id: Some(resolved.id.clone()),
                     provenance: "translation",
                     network: "offline",
                     message: Some("No AI profile configured for translation.".to_owned()),
@@ -1069,10 +1596,10 @@ pub fn translate_sentence_with_profiles(
                     translation: String::new(),
                     segments: Vec::new(),
                     source_lang: pair.source_code.to_owned(),
-                    target_lang: pair.target_code,
+                    target_lang: pair.target_code.clone(),
                     status: "not_configured",
                     provider: label,
-                    provider_id: Some(resolved.id),
+                    provider_id: Some(resolved.id.clone()),
                     provenance: "translation",
                     network: "offline",
                     message: Some("Selected AI profile has no model set.".to_owned()),
@@ -1084,10 +1611,10 @@ pub fn translate_sentence_with_profiles(
                 profile.model.trim(),
                 key.as_deref(),
                 trimmed,
-                &pair,
+                pair,
                 false,
                 &label,
-                Some(resolved.id),
+                Some(resolved.id.clone()),
             )
         }
         "custom" => {
@@ -1100,10 +1627,10 @@ pub fn translate_sentence_with_profiles(
                     translation: String::new(),
                     segments: Vec::new(),
                     source_lang: pair.source_code.to_owned(),
-                    target_lang: pair.target_code,
+                    target_lang: pair.target_code.clone(),
                     status: "endpoint_not_configured",
                     provider: label,
-                    provider_id: Some(resolved.id),
+                    provider_id: Some(resolved.id.clone()),
                     provenance: "translation",
                     network: "offline",
                     message: Some(
@@ -1117,12 +1644,12 @@ pub fn translate_sentence_with_profiles(
                 endpoint,
                 key.as_deref(),
                 trimmed,
-                &pair,
+                pair,
                 &label,
-                Some(resolved.id),
+                Some(resolved.id.clone()),
             )
         }
-        _ => call_mymemory(trimmed, &pair, &label, Some(resolved.id)),
+        _ => call_mymemory(trimmed, pair, &label, Some(resolved.id.clone())),
     }
 }
 
@@ -1167,7 +1694,7 @@ fn prune_broken_argos_pkg_dirs(root: &Path) {
     }
 }
 
-#[cfg_attr(mobile, allow(dead_code))]
+#[cfg_attr(target_os = "ios", allow(dead_code))]
 pub fn installed_argos_packs(root: &Path) -> ArgosInstalledPacks {
     let pkg_dir = root.join("argos-packages");
     if !pkg_dir.is_dir() {
@@ -1209,7 +1736,7 @@ fn installed_argos_directions(root: &Path) -> (bool, bool) {
     (p.en_zh, p.zh_en)
 }
 
-#[cfg(desktop)]
+#[cfg(not(target_os = "ios"))]
 fn ru_pack_status(packs: ArgosInstalledPacks) -> (&'static str, String) {
     if packs.ru_en && packs.en_ru {
         if packs.en_zh && packs.zh_en {
@@ -1240,7 +1767,7 @@ fn ru_pack_status(packs: ArgosInstalledPacks) -> (&'static str, String) {
     }
 }
 
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 fn de_pack_status(packs: ArgosInstalledPacks) -> (&'static str, String) {
     if packs.de_en && packs.en_de {
         if packs.en_zh && packs.zh_en {
@@ -1388,18 +1915,63 @@ pub fn offline_model_status(app_data_dir: &Path) -> OfflineModelStatus {
     }
 }
 
-#[cfg(mobile)]
+#[cfg(target_os = "android")]
+pub fn offline_model_status(app_data_dir: &Path) -> OfflineModelStatus {
+    let packs = installed_argos_packs(app_data_dir);
+    let engine_available = crate::mobile_bridge::android_ct2_available();
+    let (ru_state, ru_detail) = if engine_available {
+        ru_pack_status(packs)
+    } else {
+        ("unsupported_mobile", "Requires native CTranslate2 Android APK.".to_owned())
+    };
+    let (de_state, de_detail) = if engine_available {
+        de_pack_status(packs)
+    } else {
+        ("unsupported_mobile", "Requires native CTranslate2 Android APK.".to_owned())
+    };
+    let (state, detail) = if !engine_available {
+        (
+            "unsupported_mobile",
+            "Native CTranslate2 library (libhy_ct2.so) is not bundled in this APK.".to_owned(),
+        )
+    } else if packs.en_zh && packs.zh_en {
+        ("installed_appdata", "Installed on-device (Native CTranslate2 EN ↔ ZH)".to_owned())
+    } else if packs.en_zh || packs.zh_en {
+        let missing = if packs.en_zh { "ZH → EN (~71 MB)" } else { "EN → ZH (~67 MB)" };
+        ("installed_partial", format!("Partial EN ↔ ZH pack; missing {missing}"))
+    } else {
+        ("not_installed", "EN ↔ ZH not installed (~138 MB); optional RU and DE packs can be installed separately.".to_owned())
+    };
+    let any_installed = packs.en_zh || packs.zh_en || packs.ru_en || packs.en_ru || packs.de_en || packs.en_de;
+    OfflineModelStatus {
+        state,
+        path: any_installed.then(|| app_data_dir.display().to_string()),
+        detail,
+        en_zh_installed: packs.en_zh,
+        zh_en_installed: packs.zh_en,
+        ru_en_installed: packs.ru_en,
+        en_ru_installed: packs.en_ru,
+        ru_state,
+        ru_detail,
+        de_en_installed: packs.de_en,
+        en_de_installed: packs.en_de,
+        de_state,
+        de_detail,
+    }
+}
+
+#[cfg(target_os = "ios")]
 pub fn offline_model_status(_app_data_dir: &Path) -> OfflineModelStatus {
     OfflineModelStatus {
         state: "unsupported_mobile",
         path: None,
-        detail: "Python Argos runtime is desktop-only. Use a LAN Ollama/LM Studio server or Online Fallback on mobile.".to_owned(),
+        detail: "On-device Argos offline models are available on Desktop and Android. Use a LAN Ollama/LM Studio server or Online Fallback on iOS.".to_owned(),
         en_zh_installed: false,
         zh_en_installed: false,
         ru_en_installed: false,
         en_ru_installed: false,
         ru_state: "unsupported_mobile",
-        ru_detail: "Desktop-only offline pack.".to_owned(),
+        ru_detail: "Desktop & Android offline pack.".to_owned(),
         de_en_installed: false,
         en_de_installed: false,
         de_state: "unsupported_mobile",
@@ -1567,7 +2139,63 @@ where
     }
 }
 
-#[cfg(mobile)]
+#[derive(Debug, Clone, Serialize)]
+pub struct ImportedOfflineModel {
+    pub status: OfflineModelStatus,
+    pub from_code: String,
+    pub to_code: String,
+    pub package_version: String,
+}
+
+/// Installs a locally provided `.argosmodel` archive (e.g. transferred offline via USB/AirDrop/WeChat)
+/// into `app_data_dir/argos-packages/` with zero network access.
+#[cfg(not(target_os = "ios"))]
+pub fn import_offline_model_from_file(
+    app_data_dir: &Path,
+    archive_path: &Path,
+) -> Result<ImportedOfflineModel, String> {
+    let skip_stanza = cfg!(target_os = "android");
+    let meta = crate::argos_zip::install_argosmodel_archive(app_data_dir, archive_path, skip_stanza)?;
+    #[cfg(target_os = "android")]
+    {
+        crate::mobile_bridge::android_ct2_clear_cache();
+        if crate::mobile_bridge::android_ct2_available() {
+            if let Some(model) =
+                crate::argos_zip::find_installed_ct2_model(app_data_dir, &meta.from_code, &meta.to_code)
+            {
+                let smoke = match meta.from_code.as_str() {
+                    "zh" => "你好",
+                    "ru" => "привет",
+                    _ => "hello",
+                };
+                crate::mobile_bridge::android_ct2_translate_batch(
+                    &model.model_dir.to_string_lossy(),
+                    &model.spm_path.to_string_lossy(),
+                    &model.target_prefix,
+                    &[smoke.to_owned()],
+                )
+                .map_err(|e| format!("Imported model failed native CTranslate2 verification: {e}"))?;
+            }
+        }
+    }
+    Ok(ImportedOfflineModel {
+        status: offline_model_status(app_data_dir),
+        from_code: meta.from_code,
+        to_code: meta.to_code,
+        package_version: meta.package_version,
+    })
+}
+
+#[cfg(target_os = "ios")]
+pub fn import_offline_model_from_file(
+    _app_data_dir: &Path,
+    _archive_path: &Path,
+) -> Result<ImportedOfflineModel, String> {
+    Err("Offline .argosmodel import is supported on Desktop and Android.".to_owned())
+}
+
+#[cfg(target_os = "android")]
+#[allow(dead_code)]
 pub fn install_offline_model<F>(
     app_data_dir: &Path,
     on_progress: F,
@@ -1575,27 +2203,364 @@ pub fn install_offline_model<F>(
 where
     F: FnMut(OfflineModelProgress),
 {
-    install_offline_model_pack(app_data_dir, "en-zh", on_progress)
+    install_offline_model_pack_with_mirror(app_data_dir, "en-zh", "", on_progress)
 }
 
-#[cfg(mobile)]
+#[cfg(target_os = "android")]
+#[allow(dead_code)]
 pub fn install_offline_model_pack<F>(
+    app_data_dir: &Path,
+    pack: &str,
+    on_progress: F,
+) -> Result<OfflineModelStatus, String>
+where
+    F: FnMut(OfflineModelProgress),
+{
+    install_offline_model_pack_with_mirror(app_data_dir, pack, "", on_progress)
+}
+
+#[cfg(target_os = "android")]
+pub fn install_offline_model_pack_with_mirror<F>(
+    app_data_dir: &Path,
+    pack: &str,
+    custom_mirror: &str,
+    mut on_progress: F,
+) -> Result<OfflineModelStatus, String>
+where
+    F: FnMut(OfflineModelProgress),
+{
+    if !crate::mobile_bridge::android_ct2_available() {
+        return Err("Native CTranslate2 engine (libhy_ct2.so) is not bundled in this APK. Use a CI arm64-v8a build or Online Fallback.".to_owned());
+    }
+
+    let pack_norm = pack.trim().to_ascii_lowercase();
+    let want_en_zh = matches!(pack_norm.as_str(), "" | "en-zh" | "en_zh" | "default" | "all");
+    let want_ru = matches!(pack_norm.as_str(), "ru" | "ru-en" | "ru_en" | "ru-zh" | "all");
+    let want_de = matches!(pack_norm.as_str(), "de" | "de-en" | "de_en" | "de-zh" | "all");
+    let pack_id = if want_de && !want_en_zh && !want_ru {
+        "de"
+    } else if want_ru && !want_en_zh && !want_de {
+        "ru"
+    } else {
+        "en-zh"
+    }.to_owned();
+
+    let mut emit = |stage: &str, percent: Option<u8>, message: String| {
+        on_progress(OfflineModelProgress {
+            pack: pack_id.clone(),
+            message,
+            percent,
+            stage: stage.to_owned(),
+        });
+    };
+
+    std::fs::create_dir_all(app_data_dir)
+        .map_err(|e| format!("Failed to create app data dir: {e}"))?;
+    let packs = installed_argos_packs(app_data_dir);
+
+    struct AndroidModelSpec {
+        label: &'static str,
+        filename: &'static str,
+        size_hint: &'static str,
+        already_installed: bool,
+        smoke_text: &'static str,
+        from_code: &'static str,
+        to_code: &'static str,
+    }
+
+    let mut models: Vec<AndroidModelSpec> = Vec::new();
+    if want_en_zh {
+        models.push(AndroidModelSpec {
+            label: "EN → ZH",
+            filename: "translate-en_zh-1_9.argosmodel",
+            size_hint: "~67 MB",
+            already_installed: packs.en_zh,
+            smoke_text: "hello",
+            from_code: "en",
+            to_code: "zh",
+        });
+        models.push(AndroidModelSpec {
+            label: "ZH → EN",
+            filename: "translate-zh_en-1_9.argosmodel",
+            size_hint: "~71 MB",
+            already_installed: packs.zh_en,
+            smoke_text: "你好",
+            from_code: "zh",
+            to_code: "en",
+        });
+    }
+    if want_ru {
+        models.push(AndroidModelSpec {
+            label: "RU → EN",
+            filename: "translate-ru_en-1_9.argosmodel",
+            size_hint: "~57 MB",
+            already_installed: packs.ru_en,
+            smoke_text: "привет",
+            from_code: "ru",
+            to_code: "en",
+        });
+        models.push(AndroidModelSpec {
+            label: "EN → RU",
+            filename: "translate-en_ru-1_9.argosmodel",
+            size_hint: "~60 MB",
+            already_installed: packs.en_ru,
+            smoke_text: "hello",
+            from_code: "en",
+            to_code: "ru",
+        });
+    }
+    if want_de {
+        models.push(AndroidModelSpec {
+            label: "DE → EN",
+            filename: "translate-de_en-1_3.argosmodel",
+            size_hint: "~144 MB",
+            already_installed: packs.de_en,
+            smoke_text: "Hallo",
+            from_code: "de",
+            to_code: "en",
+        });
+        models.push(AndroidModelSpec {
+            label: "EN → DE",
+            filename: "translate-en_de-1_3.argosmodel",
+            size_hint: "~144 MB",
+            already_installed: packs.en_de,
+            smoke_text: "hello",
+            from_code: "en",
+            to_code: "de",
+        });
+    }
+
+    let total_models = models.len().max(1);
+    let model_base_pct: u32 = 2;
+    let span: u32 = 96;
+
+    for (model_idx, spec) in models.into_iter().enumerate() {
+        let step_num = model_idx + 1;
+        let slice_start = model_base_pct + (span * model_idx as u32) / total_models as u32;
+        let slice_end = model_base_pct + (span * step_num as u32) / total_models as u32;
+        let slice_len = slice_end.saturating_sub(slice_start).max(1);
+
+        if spec.already_installed {
+            emit(
+                "downloading",
+                Some(slice_end.min(99) as u8),
+                format!("Keeping existing {} model ({step_num}/{total_models})…", spec.label),
+            );
+            continue;
+        }
+
+        emit(
+            "downloading",
+            Some(slice_start.min(99) as u8),
+            format!(
+                "Downloading {} ({step_num}/{total_models}, {})…",
+                spec.label, spec.size_hint
+            ),
+        );
+        let model_file = app_data_dir.join(format!(".dl-{}", spec.filename));
+        let model_urls = build_argos_model_urls(spec.filename, custom_mirror);
+        let mut downloaded = false;
+        let mut last_dl_err = String::new();
+
+        for (idx, (host, model_url)) in model_urls.iter().enumerate() {
+            if idx > 0 {
+                emit(
+                    "downloading",
+                    Some(slice_start.min(99) as u8),
+                    format!(
+                        "Host failed, retrying {} ({step_num}/{total_models}) via {host}…",
+                        spec.label
+                    ),
+                );
+            }
+            let mut last_emitted_bytes: u64 = 0;
+            match crate::http::download_to_file_with_progress(
+                model_url,
+                &model_file,
+                180,
+                180 * 1024 * 1024,
+                false,
+                None,
+                |dl, total| {
+                    if dl > 0 && dl.saturating_sub(last_emitted_bytes) < 256 * 1024 && total.is_none_or(|t| dl < t) {
+                        return;
+                    }
+                    last_emitted_bytes = dl;
+                    let dl_mb = dl as f64 / (1024.0 * 1024.0);
+                    let (pct_in_file, detail) = if let Some(t) = total.filter(|&v| v > 0) {
+                        let p = ((dl.saturating_mul(100)) / t).min(100) as u32;
+                        let tot_mb = t as f64 / (1024.0 * 1024.0);
+                        (
+                            p,
+                            format!(
+                                "Downloading {} ({step_num}/{total_models}): {dl_mb:.1}M / {tot_mb:.1}M ({p}%)",
+                                spec.label
+                            ),
+                        )
+                    } else {
+                        (
+                            0,
+                            format!(
+                                "Downloading {} ({step_num}/{total_models}): {dl_mb:.1}M",
+                                spec.label
+                            ),
+                        )
+                    };
+                    let overall = slice_start + (slice_len * 86 * pct_in_file) / 10000;
+                    emit("downloading", Some(overall.min(98) as u8), detail);
+                },
+            ) {
+                Ok(_) => {
+                    downloaded = true;
+                    break;
+                }
+                Err(err) => {
+                    let _ = std::fs::remove_file(&model_file);
+                    last_dl_err = format!("{host}: {err}");
+                }
+            }
+        }
+
+        if !downloaded {
+            let suffix = if last_dl_err.is_empty() {
+                String::new()
+            } else {
+                format!(" ({last_dl_err})")
+            };
+            return Err(format!(
+                "Failed to download {} model{suffix}. Tip: set a Custom Model Mirror URL or use 'Import .argosmodel' for 100% offline installation.",
+                spec.label
+            ));
+        }
+
+        let unpack_pct = (slice_start + (slice_len * 90) / 100).min(98) as u8;
+        emit(
+            "verifying",
+            Some(unpack_pct),
+            format!("Unpacking & verifying {} ({step_num}/{total_models})…", spec.label),
+        );
+        let install_res = crate::argos_zip::install_argosmodel_archive(app_data_dir, &model_file, true);
+        let _ = std::fs::remove_file(&model_file);
+        install_res?;
+
+        crate::mobile_bridge::android_ct2_clear_cache();
+        let installed_model =
+            crate::argos_zip::find_installed_ct2_model(app_data_dir, spec.from_code, spec.to_code)
+                .ok_or_else(|| format!("Extracted {} model is missing CTranslate2 files.", spec.label))?;
+        let smoke_out = crate::mobile_bridge::android_ct2_translate_batch(
+            &installed_model.model_dir.to_string_lossy(),
+            &installed_model.spm_path.to_string_lossy(),
+            &installed_model.target_prefix,
+            &[spec.smoke_text.to_owned()],
+        )?;
+        if smoke_out.first().is_none_or(|s| s.trim().is_empty()) {
+            return Err(format!("Native CTranslate2 verification returned empty output for {}.", spec.label));
+        }
+
+        emit(
+            "verifying",
+            Some(slice_end.min(99) as u8),
+            format!("Verified {} ({step_num}/{total_models}) ✓", spec.label),
+        );
+    }
+
+    if want_de && !want_en_zh && !want_ru {
+        emit("done", Some(100), "German offline pack (DE ↔ EN) ready on-device ✓".into());
+    } else if want_ru && !want_en_zh && !want_de {
+        emit("done", Some(100), "Russian offline pack (RU ↔ EN) ready on-device ✓".into());
+    } else if want_ru && want_en_zh {
+        emit("done", Some(100), "Offline EN ↔ ZH and RU ↔ EN models ready on-device ✓".into());
+    } else {
+        emit("done", Some(100), "Bidirectional EN ↔ ZH offline models ready on-device ✓".into());
+    }
+    Ok(offline_model_status(app_data_dir))
+}
+
+#[cfg(target_os = "android")]
+#[allow(dead_code)]
+pub fn remove_offline_model(app_data_dir: &Path) -> Result<OfflineModelStatus, String> {
+    remove_offline_model_pack(app_data_dir, None)
+}
+
+#[cfg(target_os = "android")]
+pub fn remove_offline_model_pack(
+    app_data_dir: &Path,
+    pack: Option<&str>,
+) -> Result<OfflineModelStatus, String> {
+    let pack_norm = pack.unwrap_or("").trim().to_ascii_lowercase();
+    let pkg_dir = app_data_dir.join("argos-packages");
+    if matches!(pack_norm.as_str(), "ru" | "ru-en" | "ru_en" | "ru-zh" | "de" | "de-en" | "de_en" | "de-zh") {
+        let german = matches!(pack_norm.as_str(), "de" | "de-en" | "de_en" | "de-zh");
+        if let Ok(rd) = std::fs::read_dir(&pkg_dir) {
+            for entry in rd.flatten() {
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                let selected = if german {
+                    name.contains("de_en") || name.contains("en_de")
+                } else {
+                    name.contains("ru_en") || name.contains("en_ru")
+                };
+                if selected {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        let _ = std::fs::remove_dir_all(&path);
+                    } else {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+            }
+        }
+    } else {
+        let _ = std::fs::remove_dir_all(&pkg_dir);
+    }
+    crate::mobile_bridge::android_ct2_clear_cache();
+    Ok(offline_model_status(app_data_dir))
+}
+
+#[cfg(target_os = "ios")]
+#[allow(dead_code)]
+pub fn install_offline_model<F>(
+    app_data_dir: &Path,
+    on_progress: F,
+) -> Result<OfflineModelStatus, String>
+where
+    F: FnMut(OfflineModelProgress),
+{
+    install_offline_model_pack_with_mirror(app_data_dir, "en-zh", "", on_progress)
+}
+
+#[cfg(target_os = "ios")]
+#[allow(dead_code)]
+pub fn install_offline_model_pack<F>(
+    app_data_dir: &Path,
+    pack: &str,
+    on_progress: F,
+) -> Result<OfflineModelStatus, String>
+where
+    F: FnMut(OfflineModelProgress),
+{
+    install_offline_model_pack_with_mirror(app_data_dir, pack, "", on_progress)
+}
+
+#[cfg(target_os = "ios")]
+pub fn install_offline_model_pack_with_mirror<F>(
     _app_data_dir: &Path,
     _pack: &str,
+    _custom_mirror: &str,
     _on_progress: F,
 ) -> Result<OfflineModelStatus, String>
 where
     F: FnMut(OfflineModelProgress),
 {
-    Err("Argos Python offline runtime is not supported on iOS/Android. Configure a LAN LLM or Online Fallback in Settings → Translation.".to_owned())
+    Err("On-device Argos offline runtime is not supported on iOS. Configure a LAN LLM or Online Fallback in Settings → Translation.".to_owned())
 }
 
-#[cfg(mobile)]
+#[cfg(target_os = "ios")]
+#[allow(dead_code)]
 pub fn remove_offline_model(app_data_dir: &Path) -> Result<OfflineModelStatus, String> {
     Ok(offline_model_status(app_data_dir))
 }
 
-#[cfg(mobile)]
+#[cfg(target_os = "ios")]
 pub fn remove_offline_model_pack(
     app_data_dir: &Path,
     _pack: Option<&str>,
@@ -1847,9 +2812,23 @@ where
 }
 
 #[cfg(desktop)]
+#[allow(dead_code)]
 pub fn install_offline_model_pack<F>(
     app_data_dir: &Path,
     pack: &str,
+    on_progress: F,
+) -> Result<OfflineModelStatus, String>
+where
+    F: FnMut(OfflineModelProgress),
+{
+    install_offline_model_pack_with_mirror(app_data_dir, pack, "", on_progress)
+}
+
+#[cfg(desktop)]
+pub fn install_offline_model_pack_with_mirror<F>(
+    app_data_dir: &Path,
+    pack: &str,
+    custom_mirror: &str,
     mut on_progress: F,
 ) -> Result<OfflineModelStatus, String>
 where
@@ -2084,20 +3063,7 @@ where
             ),
         );
         let model_file = app_data_dir.join(spec.filename);
-        let model_urls = [
-            (
-                "argos-net.com",
-                format!("https://argos-net.com/v1/{}", spec.filename),
-            ),
-            (
-                "argosopentech.com",
-                format!("https://www.argosopentech.com/argospm/v1/{}", spec.filename),
-            ),
-            (
-                "data.argosopentech.com",
-                format!("https://data.argosopentech.com/argospm/v1/{}", spec.filename),
-            ),
-        ];
+        let model_urls = build_argos_model_urls(spec.filename, custom_mirror);
         let mut downloaded = false;
         let mut last_dl_err = String::new();
         for (idx, (host, model_url)) in model_urls.iter().enumerate() {
@@ -2507,6 +3473,158 @@ fn percent_encode_utf8(input: &str) -> String {
         }
     }
     out
+}
+
+fn call_yandex_translate(
+    text: &str,
+    pair: &ResolvedLangPair,
+    profile_id: &str,
+    provider_label: &str,
+    custom_endpoint: &str,
+    folder_id: &str,
+) -> TranslationResult {
+    let Some(key) = read_profile_key(profile_id) else {
+        return TranslationResult {
+            source: text.to_owned(),
+            translation: String::new(),
+            segments: Vec::new(),
+            source_lang: pair.source_code.to_owned(),
+            target_lang: pair.target_code.clone(),
+            status: "not_configured",
+            provider: provider_label.to_owned(),
+            provider_id: Some(profile_id.to_owned()),
+            provenance: "translation",
+            network: "offline",
+            message: Some(format!(
+                "No Yandex Cloud API key saved in {}.",
+                crate::secrets::storage_label()
+            )),
+        };
+    };
+
+    let url = if custom_endpoint.starts_with("https://") || custom_endpoint.starts_with("http://") {
+        custom_endpoint
+    } else {
+        "https://translate.api.cloud.yandex.net/translate/v2/translate"
+    };
+    let auth = if key.trim().starts_with("t1.") {
+        format!("Bearer {}", key.trim())
+    } else {
+        format!("Api-Key {}", key.trim())
+    };
+    let target_lang = yandex_lang_code(&pair.target_code);
+    let chunks = split_text_chunks(text, 7500);
+    let mut translated_chunks = Vec::with_capacity(chunks.len());
+
+    for chunk in &chunks {
+        let mut payload = serde_json::json!({
+            "targetLanguageCode": target_lang,
+            "texts": [chunk],
+        });
+        if pair.source_code != "auto" {
+            let src = yandex_lang_code(pair.source_code);
+            if src != target_lang {
+                payload["sourceLanguageCode"] = serde_json::Value::String(src.to_owned());
+            }
+        }
+        if !folder_id.is_empty() {
+            payload["folderId"] = serde_json::Value::String(folder_id.to_owned());
+        }
+        let payload_bytes = payload.to_string().into_bytes();
+        match crate::http::post_json(
+            url,
+            &[("Authorization", auth.as_str())],
+            &payload_bytes,
+            15,
+            crate::http::is_local_or_lan_endpoint(url),
+        ) {
+            Ok(res) if res.is_success() => match parse_yandex_response(&res.body) {
+                Ok(mut items) if !items.is_empty() => {
+                    translated_chunks.push(items.remove(0));
+                }
+                Ok(_) => {
+                    return TranslationResult {
+                        source: text.to_owned(),
+                        translation: String::new(),
+                        segments: Vec::new(),
+                        source_lang: pair.source_code.to_owned(),
+                        target_lang: pair.target_code.clone(),
+                        status: "provider_error",
+                        provider: provider_label.to_owned(),
+                        provider_id: Some(profile_id.to_owned()),
+                        provenance: "translation",
+                        network: "online",
+                        message: Some("Yandex Cloud Translate returned an empty translation.".to_owned()),
+                    };
+                }
+                Err(msg) => {
+                    return TranslationResult {
+                        source: text.to_owned(),
+                        translation: String::new(),
+                        segments: Vec::new(),
+                        source_lang: pair.source_code.to_owned(),
+                        target_lang: pair.target_code.clone(),
+                        status: "provider_error",
+                        provider: provider_label.to_owned(),
+                        provider_id: Some(profile_id.to_owned()),
+                        provenance: "translation",
+                        network: "online",
+                        message: Some(msg),
+                    };
+                }
+            },
+            Ok(res) => {
+                let msg = serde_json::from_slice::<serde_json::Value>(&res.body)
+                    .ok()
+                    .and_then(|j| j.get("message").and_then(|v| v.as_str()).map(str::to_owned))
+                    .unwrap_or_else(|| format!("HTTP {}", res.status));
+                return TranslationResult {
+                    source: text.to_owned(),
+                    translation: String::new(),
+                    segments: Vec::new(),
+                    source_lang: pair.source_code.to_owned(),
+                    target_lang: pair.target_code.clone(),
+                    status: "provider_error",
+                    provider: provider_label.to_owned(),
+                    provider_id: Some(profile_id.to_owned()),
+                    provenance: "translation",
+                    network: "online",
+                    message: Some(format!("Yandex Translate error: {msg}")),
+                };
+            }
+            Err(_) => {
+                return TranslationResult {
+                    source: text.to_owned(),
+                    translation: String::new(),
+                    segments: Vec::new(),
+                    source_lang: pair.source_code.to_owned(),
+                    target_lang: pair.target_code.clone(),
+                    status: "network_error",
+                    provider: provider_label.to_owned(),
+                    provider_id: Some(profile_id.to_owned()),
+                    provenance: "translation",
+                    network: "offline",
+                    message: Some("Yandex Cloud Translate failed (offline or unreachable).".to_owned()),
+                };
+            }
+        }
+    }
+
+    let combined = translated_chunks.join("\n");
+    let segments = build_line_segments(text, &combined);
+    TranslationResult {
+        source: text.to_owned(),
+        translation: combined,
+        segments,
+        source_lang: pair.source_code.to_owned(),
+        target_lang: pair.target_code.clone(),
+        status: "translated",
+        provider: provider_label.to_owned(),
+        provider_id: Some(profile_id.to_owned()),
+        provenance: "translation",
+        network: "online",
+        message: None,
+    }
 }
 
 fn call_deepl(
@@ -3069,6 +4187,7 @@ mod tests {
                 kind: "custom".to_owned(),
                 endpoint: String::new(),
                 ai_profile_id: String::new(),
+                folder_id: String::new(),
             }],
             ..TranslationSettings::default()
         };
@@ -3497,5 +4616,170 @@ mod tests {
         let p2 = parse_curl_progress_line(done).expect("should parse 100% line");
         assert_eq!(p2.percent, 100);
         assert_eq!(p2.eta, "");
+    }
+
+    #[test]
+    fn builds_multi_mirror_argos_urls_with_custom_mirror_priority() {
+        let default_urls = build_argos_model_urls("translate-ru_en-1_9.argosmodel", "");
+        assert_eq!(default_urls.len(), 4);
+        assert!(default_urls[0].1.starts_with("https://data.argosopentech.com/"));
+        assert!(default_urls
+            .iter()
+            .any(|(_, u)| u.contains("github.com/argosopentech/argospm-index")));
+
+        let custom_urls = build_argos_model_urls(
+            "translate-ru_en-1_9.argosmodel",
+            "https://mirror.example.ru/argos/",
+        );
+        assert_eq!(custom_urls.len(), 5);
+        assert_eq!(custom_urls[0].0, "custom mirror");
+        assert_eq!(
+            custom_urls[0].1,
+            "https://mirror.example.ru/argos/translate-ru_en-1_9.argosmodel"
+        );
+    }
+
+    #[test]
+    fn ct2_pipeline_handles_two_hop_ru_en_zh_with_list_prefixes_and_abbrevs() {
+        let pair = ResolvedLangPair {
+            detected: DetectedLang::Ru,
+            source_code: "ru",
+            target_code: "zh".to_owned(),
+        };
+        let input = "- Привет, т.е. мир! Как дела?\n\n1. Второй пункт.";
+        let steps = [("ru", "en"), ("en", "zh")];
+        let mut hops_seen = Vec::new();
+        let res = run_ct2_pipeline_with(input, &pair, &steps, |src, tgt, batch| {
+            hops_seen.push((src.to_owned(), tgt.to_owned(), batch.len()));
+            Ok(batch
+                .iter()
+                .map(|s| match (src, tgt) {
+                    ("ru", "en") => format!("[en:{s}]"),
+                    ("en", "zh") => format!("[zh:{s}]"),
+                    _ => s.clone(),
+                })
+                .collect())
+        })
+        .expect("pipeline should succeed");
+
+        assert_eq!(res.status, "translated");
+        assert_eq!(res.provider, "argos-ct2-android");
+        assert_eq!(res.network, "offline");
+        assert_eq!(
+            hops_seen,
+            vec![
+                ("ru".to_owned(), "en".to_owned(), 3),
+                ("en".to_owned(), "zh".to_owned(), 3)
+            ]
+        );
+        // "т.е." must NOT cause a premature sentence split
+        assert_eq!(res.segments.len(), 3);
+        assert_eq!(res.segments[0].prefix, "- ");
+        assert_eq!(res.segments[0].source, "Привет, т.е. мир!");
+        assert!(res.segments[0].line_break);
+        assert_eq!(res.segments[1].prefix, "");
+        assert_eq!(res.segments[1].source, "Как дела?");
+        assert!(!res.segments[1].line_break);
+        assert_eq!(res.segments[2].prefix, "1. ");
+        assert_eq!(res.segments[2].source, "Второй пункт.");
+        assert!(res.segments[2].line_break);
+        assert!(res.translation.contains("\n\n1. "));
+    }
+
+    #[test]
+    fn parses_yandex_cloud_translate_responses_and_errors() {
+        assert_eq!(yandex_lang_code("zh-CN"), "zh");
+        assert_eq!(yandex_lang_code("ru"), "ru");
+        assert_eq!(yandex_lang_code("en"), "en");
+
+        let ok_body = r#"{"translations":[{"text":"Привет, мир!","detectedLanguageCode":"zh"}]}"#.as_bytes();
+        assert_eq!(
+            parse_yandex_response(ok_body).unwrap(),
+            vec!["Привет, мир!".to_owned()]
+        );
+
+        let err_body = br#"{"code":16,"message":"Unknown api key"}"#;
+        let err = parse_yandex_response(err_body).unwrap_err();
+        assert!(err.contains("Unknown api key"));
+    }
+
+    #[test]
+    fn online_failover_skips_unconfigured_backups_and_respects_override() {
+        let make_profile = |id: &str, name: &str, kind: &str| OnlineTranslationProfile {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            kind: kind.to_owned(),
+            endpoint: String::new(),
+            ai_profile_id: String::new(),
+            folder_id: String::new(),
+        };
+        let mut settings = TranslationSettings {
+            online_enabled: true,
+            active_online_profile_id: "google-free".to_owned(),
+            online_profiles: vec![
+                make_profile("google-free", "Google Translate (Free)", "google-free"),
+                make_profile("deepl", "DeepL API", "deepl"),
+                make_profile("yandex", "Yandex Cloud Translate", "yandex"),
+                make_profile("mymemory", "MyMemory (Free)", "mymemory"),
+            ],
+            ..TranslationSettings::default()
+        };
+        settings.normalize();
+
+        // No override: candidate order starts with active profile, followed by remaining list
+        let order = build_online_candidate_order(&settings, None);
+        assert_eq!(
+            order.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["google-free", "deepl", "yandex", "mymemory"]
+        );
+
+        let mut called = Vec::new();
+        let res = run_online_failover(
+            &order,
+            // Pretend DeepL has no key, Yandex has a key, MyMemory is keyless
+            |p| matches!(p.id.as_str(), "google-free" | "yandex" | "mymemory"),
+            |p| {
+                called.push(p.id.clone());
+                if p.id == "yandex" {
+                    TranslationResult {
+                        source: "Привет".to_owned(),
+                        translation: "你好".to_owned(),
+                        segments: Vec::new(),
+                        source_lang: "ru".to_owned(),
+                        target_lang: "zh".to_owned(),
+                        status: "translated",
+                        provider: p.name.clone(),
+                        provider_id: Some(p.id.clone()),
+                        provenance: "translation",
+                        network: "online",
+                        message: None,
+                    }
+                } else {
+                    TranslationResult {
+                        source: "Привет".to_owned(),
+                        translation: String::new(),
+                        segments: Vec::new(),
+                        source_lang: "ru".to_owned(),
+                        target_lang: "zh".to_owned(),
+                        status: "network_error",
+                        provider: p.name.clone(),
+                        provider_id: Some(p.id.clone()),
+                        provenance: "translation",
+                        network: "offline",
+                        message: Some("Blocked".to_owned()),
+                    }
+                }
+            },
+        );
+        // Must skip unconfigured deepl and succeed on yandex without touching mymemory
+        assert_eq!(called, vec!["google-free".to_owned(), "yandex".to_owned()]);
+        assert_eq!(res.status, "translated");
+        assert_eq!(res.translation, "你好");
+        assert_eq!(res.provider, "Yandex Cloud Translate · fallback");
+
+        // Explicit override must ONLY try the requested provider (no silent failover)
+        let override_order = build_online_candidate_order(&settings, Some("google-free"));
+        assert_eq!(override_order.len(), 1);
+        assert_eq!(override_order[0].id, "google-free");
     }
 }

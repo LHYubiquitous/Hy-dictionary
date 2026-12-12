@@ -1440,6 +1440,7 @@ dependencies = [
 name = "hy-dictionary-app"
 version = "0.2.0"
 dependencies = [
+ "flate2",
  "hy-core",
  "objc2-app-kit",
  "objc2-foundation",

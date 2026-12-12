@@ -222,7 +222,7 @@ export function applyAndroidOverlay(genAndroidDir, mobileSrcDir = path.join(appR
 
   const pkgDir = path.join(genAndroidDir, "app", "src", "main", "java", "dev", "hy", "dictionary");
   fs.mkdirSync(pkgDir, { recursive: true });
-  for (const kt of ["HyMobilePlugin.kt", "MainActivity.kt"]) {
+  for (const kt of ["HyCt2Engine.kt", "HyMobilePlugin.kt", "MainActivity.kt"]) {
     fs.copyFileSync(path.join(mobileSrcDir, kt), path.join(pkgDir, kt));
   }
   return { manifestPath, filePathsXml, pkgDir };
