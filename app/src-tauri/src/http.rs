@@ -484,6 +484,7 @@ pub fn download_to_file_with_progress<F>(
     timeout_secs: u64,
     max_bytes: u64,
     no_proxy: bool,
+    required_final_url: Option<&str>,
     cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     mut on_progress: F,
 ) -> Result<(u64, String), String>
@@ -499,6 +500,7 @@ where
 
     let c = client(no_proxy)?;
     let url = url.to_owned();
+    let required_final_url = required_final_url.map(str::to_owned);
     let dest = dest.to_path_buf();
     let timeout = Duration::from_secs(timeout_secs.max(5));
 
@@ -512,6 +514,12 @@ where
         let status = resp.status();
         if !status.is_success() {
             return Err(format!("Download failed with HTTP {}", status.as_u16()));
+        }
+        if required_final_url
+            .as_deref()
+            .is_some_and(|expected| resp.url().as_str() != expected)
+        {
+            return Err("Dictionary download redirected away from its official source".to_owned());
         }
         let total = resp.content_length();
         if let Some(len) = total {

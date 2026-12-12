@@ -1,6 +1,15 @@
 # Project status
 
-Updated: 2026-12-12 (Asia/Shanghai). Current mobile verification is below; older milestones follow.
+Updated: 2026-12-13 (Asia/Shanghai). Current CC-CEDICT repair is below; older milestones follow.
+
+## 2026-12-13: CC-CEDICT mutable export repair (macOS Apple Silicon)
+
+- Fetched the official MDBG gzip with `curl -fsSL --retry 2 --connect-timeout 15 --max-time 120`: HTTP 200, zero redirects, 3,990,912 compressed bytes, SHA-256 `70c9e123cfe25a98d64971d780d65d2a7221f3f2b818282465bc75eefb61081d`. `gzip -t` passed. UTF-8 text has 125,576 non-comment entries, all matching CC-CEDICT headword/Pinyin/definition syntax; its header identifies CC-CEDICT, MDBG, and CC BY-SA 4.0. The previous verified response had 3,990,778 bytes / 125,571 entries / SHA-256 `9ae19d23…`. The same mutable URL changed again.
+- Audited every `open_packs_manifest.json` URL with streaming HTTP GET and SHA-256. `hy-starter-en-zh`, `ecdict-full`, `handedict-zh-de`, `cs-terms`, `math-stats`, `ml-ai`, `medicine-core`, `finance-core`, `law-core`, `ru-zh-core`, `de-zh-core`, and `de-zh-full`: HTTP 200 and exact pinned digest match (12/12). `cc-cedict`: HTTP 200 and digest drift (1/13). No other manifest SHA or URL changed. Repository-hosted URLs use mutable `main`, but their pins reject altered bytes; HanDeDict uses a commit URL.
+- Installation now treats only the exact official MDBG CC-CEDICT URL, ID, format, filename, and license as mutable. It requires the final HTTPS URL to remain exact, bounds compressed/expanded size and entry count, checks gzip/UTF-8, source/license header and every entry, and checks the parser's entry count before atomic activation. Streamed SHA-256 remains computed; all other packs remain SHA-256 pinned. Catalog revision 3 prevents cached revision-2 manifests from restoring the stale pin. Regression covers two valid content revisions with different hashes plus malformed/wrong-source rejection.
+- Existing v0.3.0 assets contain the old pin and are affected until a later replacement build; this branch changes source and manifest only. Windows, iOS, Android installation and GUI smoke: **NOT_RUN**.
+- Verification on macOS: `HY_CEDICT_VERIFY_FILE=$PWD/.tools/cedict-current.gz cargo +1.97.1 test --locked --offline --manifest-path app/src-tauri/Cargo.toml --lib dict_packs::tests -- --nocapture` passed 8/8, including the actual downloaded gzip and the pinned-pack mismatch rollback test. `node app/scripts/test_open_dict_ui.mjs` passed 9/9; `node app/scripts/check_ui.mjs` passed 198 DOM IDs; `git diff --check` passed. `cargo +1.97.1 fmt --check`: **NOT_RUN** because rustfmt is absent from the repository-local toolchain; no toolchain component was installed.
+- After the final digest-policy change, `HY_CEDICT_VERIFY_FILE=$PWD/.tools/cedict-current.gz cargo +1.97.1 test --locked --offline --manifest-path app/src-tauri/Cargo.toml --lib -- --skip apple_vision` passed 77/77 on macOS; 2 Apple Vision tests were filtered. `PYTHONPYCACHEPREFIX=$PWD/.tools/pycache python3 -m py_compile scripts/build_domain_packs.py` passed.
 
 ## 2026-12-12: v0.3.0 release preparation (macOS Apple Silicon)
 

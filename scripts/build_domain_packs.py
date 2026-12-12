@@ -909,7 +909,9 @@ def main() -> None:
                 "license": "CC BY-SA 4.0",
                 "attribution_url": "https://www.mdbg.net/chinese/dictionary?page=cc-cedict",
                 "download_url": "https://www.mdbg.net/chinese/export/cedict/cedict_1_0_ts_utf-8_mdbg.txt.gz",
-                "sha256": "9ae19d23c0e0012c3657218236d2cad0486a46f5a4b76b23934b0a8cf4402755",
+                # MDBG regenerates this URL; the app validates its exact HTTPS origin,
+                # gzip, CC-CEDICT header, every entry, and bounded entry count.
+                "sha256": "",
             },
             {
                 "id": "handedict-zh-de",
@@ -956,7 +958,7 @@ def main() -> None:
 
     manifest = {
         "schema_version": 1,
-        "catalog_revision": 2,
+        "catalog_revision": 3,
         "remote_manifest_url": f"{REPO_RELEASES_BASE}/open_packs_manifest.json",
         "packs": manifest_packs,
     }
