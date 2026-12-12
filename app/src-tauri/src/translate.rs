@@ -1055,6 +1055,27 @@ pub fn split_sentences_offline(line: &str, from_code: &str) -> Vec<String> {
     }
 }
 
+/// Strips residual SentencePiece word-boundary markers (`▁`, U+2581) that some Argos models
+/// (notably `translate-en_zh-1_9`) retain after C++ `SentencePieceProcessor::Decode`, matching
+/// `argostranslate`'s `SentencePieceTokenizer.decode()` without altering ASCII underscores.
+fn sanitize_ct2_hop_output(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_space = false;
+    for ch in raw.chars() {
+        let mapped = if ch == '\u{2581}' { ' ' } else { ch };
+        if mapped == ' ' {
+            if !prev_space && !out.is_empty() {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(mapped);
+            prev_space = false;
+        }
+    }
+    out.trim().to_owned()
+}
+
 /// Executes a 1-hop or 2-hop (e.g. `ru -> en -> zh`) batched offline CTranslate2 pipeline while
 /// preserving line breaks, list prefixes, and sentence-aligned bilingual segments.
 pub fn run_ct2_pipeline_with<F>(
@@ -1122,7 +1143,10 @@ where
                 current.len()
             ));
         }
-        current = next.into_iter().map(|s| s.trim().to_owned()).collect();
+        current = next
+            .into_iter()
+            .map(|s| sanitize_ct2_hop_output(&s))
+            .collect();
     }
 
     let joiner = if pair.target_code == "zh" { "" } else { " " };
@@ -4754,6 +4778,43 @@ mod tests {
         assert_eq!(res.segments[2].source, "Второй пункт.");
         assert!(res.segments[2].line_break);
         assert!(res.translation.contains("\n\n1. "));
+    }
+
+    #[test]
+    fn ct2_pipeline_strips_sentencepiece_space_markers_on_de_zh_two_hop() {
+        assert_eq!(sanitize_ct2_hop_output("▁早上好▁我想点杯咖啡"), "早上好 我想点杯咖啡");
+        assert_eq!(
+            sanitize_ct2_hop_output("▁我错过了火车,因为雨下得很大。"),
+            "我错过了火车,因为雨下得很大。"
+        );
+        assert_eq!(
+            sanitize_ct2_hop_output("  ▁▁foo_bar▁▁baz▁ "),
+            "foo_bar baz"
+        );
+
+        let pair = ResolvedLangPair {
+            detected: DetectedLang::De,
+            source_code: "de",
+            target_code: "zh".to_owned(),
+        };
+        let steps = [("de", "en"), ("en", "zh")];
+        let res = run_ct2_pipeline_with(
+            "Guten Morgen, ich möchte einen Kaffee bestellen.",
+            &pair,
+            &steps,
+            |src, tgt, batch| match (src, tgt) {
+                ("de", "en") => Ok(vec!["▁Good▁morning,▁I▁want▁to▁order▁a▁coffee.".to_owned()]),
+                ("en", "zh") => {
+                    assert_eq!(batch, &["Good morning, I want to order a coffee.".to_owned()]);
+                    Ok(vec!["▁早上好▁我想点杯咖啡".to_owned()])
+                }
+                _ => unreachable!(),
+            },
+        )
+        .expect("de->en->zh pipeline should succeed");
+        assert!(!res.translation.contains('\u{2581}'));
+        assert_eq!(res.translation, "早上好 我想点杯咖啡");
+        assert_eq!(res.segments[0].translation, "早上好 我想点杯咖啡");
     }
 
     #[test]

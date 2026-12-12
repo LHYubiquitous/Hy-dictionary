@@ -214,8 +214,20 @@ Java_dev_hy_dictionary_HyCt2Engine_nativeTranslateBatch(
         if (!target_prefix.empty() && decoded.rfind(target_prefix, 0) == 0) {
           decoded.erase(0, target_prefix.size());
         }
-        if (!decoded.empty() && decoded.front() == ' ') {
-          decoded.erase(0, 1);
+        // Replace residual SentencePiece word-boundary marker U+2581 ("▁") with ASCII space,
+        // matching argostranslate's SentencePieceTokenizer.decode().
+        const std::string spm_space = "\xE2\x96\x81";
+        size_t pos = 0;
+        while ((pos = decoded.find(spm_space, pos)) != std::string::npos) {
+          decoded.replace(pos, spm_space.size(), " ");
+          pos += 1;
+        }
+        const size_t first = decoded.find_first_not_of(' ');
+        if (first == std::string::npos) {
+          decoded.clear();
+        } else {
+          const size_t last = decoded.find_last_not_of(' ');
+          decoded = decoded.substr(first, last - first + 1);
         }
         outputs[dst_idx] = std::move(decoded);
       }
