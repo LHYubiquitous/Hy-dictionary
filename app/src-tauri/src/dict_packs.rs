@@ -4,7 +4,7 @@
 //! - Auto-registration of the bundled MIT starter dictionary (`Hy-Core Open English-Chinese · MIT`)
 //!   on first launch at lowest default priority so user-imported MDX dictionaries rank higher.
 //! - Curated Open Dictionary Pack manifest (embedded fallback + optional remote refresh).
-//! - Streaming downloads with progress reporting, strict SHA-256 verification, atomic staging
+//! - Streaming downloads with progress reporting, pinned SHA-256 or constrained upstream validation, atomic staging
 //!   under `app_data_dir/dictionaries/packs/<id>/`, clean rollback on error, and clean uninstall.
 
 use hy_core::catalog::{self, Catalog, Source};
@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 pub const STARTER_PACK_ID: &str = "hy-starter-en-zh";
 const MAX_PACK_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
+const CEDICT_URL: &str =
+    "https://www.mdbg.net/chinese/export/cedict/cedict_1_0_ts_utf-8_mdbg.txt.gz";
 const EMBEDDED_MANIFEST_JSON: &str = include_str!("../resources/open_packs_manifest.json");
 
 // Android bundle resources live inside the APK. They are not filesystem paths, and
@@ -77,6 +79,85 @@ pub struct PackSpec {
     pub attribution_url: String,
     pub download_url: String,
     pub sha256: String,
+}
+
+// Only the official, mutable MDBG export may use structural validation instead of a
+// byte pin. A remote manifest cannot grant this exception to another URL or pack.
+fn is_mutable_cedict(pack: &PackSpec) -> bool {
+    pack.id == "cc-cedict"
+        && pack.download_url == CEDICT_URL
+        && pack.format == "cedict"
+        && pack.filename == "cedict_ts.u8.gz"
+        && pack.license == "CC BY-SA 4.0"
+        && pack.bundled_resource.is_none()
+}
+
+fn verify_pack_digest(pack: &PackSpec, actual_sha: &str) -> Result<(), String> {
+    if is_mutable_cedict(pack) {
+        // The official export is checked structurally below, including gzip integrity.
+        return Ok(());
+    }
+    let expected_sha = pack.sha256.trim().to_ascii_lowercase();
+    if !is_valid_sha256_hex(&expected_sha) {
+        return Err("Pack manifest is missing a valid SHA-256 checksum".to_owned());
+    }
+    if actual_sha != expected_sha {
+        return Err(format!(
+            "SHA-256 verification failed for `{}` (expected {expected_sha}, got {actual_sha})",
+            pack.id
+        ));
+    }
+    Ok(())
+}
+
+fn validate_mutable_cedict(path: &Path) -> Result<u64, String> {
+    use std::io::Read;
+    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if !(3_000_000..=8_000_000).contains(&size) {
+        return Err(format!("CC-CEDICT compressed size outside expected range: {size}"));
+    }
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(file)
+        .take(96 * 1024 * 1024 + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("CC-CEDICT gzip or UTF-8 validation failed: {e}"))?;
+    if text.len() > 96 * 1024 * 1024 {
+        return Err("CC-CEDICT uncompressed size exceeds 96 MiB".to_owned());
+    }
+    validate_mutable_cedict_text(&text)
+}
+
+fn validate_mutable_cedict_text(text: &str) -> Result<u64, String> {
+    let header = text.lines().take(32).collect::<Vec<_>>().join("\n");
+    if !header.contains("# CC-CEDICT")
+        || !header.contains("Published by MDBG")
+        || !header.contains("Creative Commons Attribution-ShareAlike 4.0")
+    {
+        return Err("CC-CEDICT source or license header is missing".to_owned());
+    }
+    let mut count = 0u64;
+    for line in text
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+    {
+        let (heads, rest) = line.split_once(" [").ok_or("Invalid CC-CEDICT entry head")?;
+        let mut words = heads.split_whitespace();
+        if words.next().is_none() || words.next().is_none() || words.next().is_some() {
+            return Err("Invalid CC-CEDICT traditional/simplified headwords".to_owned());
+        }
+        let (pinyin, definition) = rest
+            .split_once("] /")
+            .ok_or("Invalid CC-CEDICT entry syntax")?;
+        if pinyin.is_empty() || !definition.ends_with('/') || definition.len() < 2 {
+            return Err("Invalid CC-CEDICT pinyin or definition".to_owned());
+        }
+        count += 1;
+    }
+    if !(120_000..=160_000).contains(&count) {
+        return Err(format!("CC-CEDICT entry count outside expected range: {count}"));
+    }
+    Ok(count)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -397,8 +478,8 @@ pub fn list_pack_statuses(
                 .as_deref()
                 .and_then(|rel| resolve_bundled_resource(resource_dir, rel))
                 .is_some();
-            let has_verified_remote =
-                !p.download_url.trim().is_empty() && is_valid_sha256_hex(p.sha256.trim());
+            let has_verified_remote = !p.download_url.trim().is_empty()
+                && (is_valid_sha256_hex(p.sha256.trim()) || is_mutable_cedict(&p));
             PackStatusDto {
                 id: p.id,
                 name: p.name,
@@ -421,7 +502,8 @@ pub fn list_pack_statuses(
 }
 
 /// Atomically installs a pack (from bundled resource when available, or via verified HTTPS download)
-/// into `app_data_dir/dictionaries/packs/<pack.id>/`, verifies SHA-256 and dictionary integrity,
+/// into `app_data_dir/dictionaries/packs/<pack.id>/`, verifies pinned SHA-256 or the
+/// constrained mutable CC-CEDICT source, then dictionary integrity,
 /// and returns a validated `Source` ready to add to the catalog.
 pub fn install_pack_to_storage<F>(
     app_data_dir: &Path,
@@ -539,7 +621,7 @@ where
             cleanup(&staging_dir);
             return Err("Pack has no download URL".to_owned());
         }
-        if !is_valid_sha256_hex(&expected_sha) {
+        if !is_valid_sha256_hex(&expected_sha) && !is_mutable_cedict(pack) {
             cleanup(&staging_dir);
             return Err("Pack manifest is missing a valid SHA-256 checksum; refusing unverified download.".to_owned());
         }
@@ -553,6 +635,7 @@ where
             900,
             MAX_PACK_DOWNLOAD_BYTES,
             no_proxy,
+            is_mutable_cedict(pack).then_some(CEDICT_URL),
             cancel.clone(),
             |downloaded, total| {
                 let eff_total = total.or(fallback_total);
@@ -592,7 +675,11 @@ where
                     downloaded_bytes: pack.size_bytes,
                     total_bytes: Some(pack.size_bytes),
                     percent: Some(95),
-                    message: "Verifying SHA-256 checksum…".to_owned(),
+                    message: if is_mutable_cedict(pack) {
+                        "Verifying official CC-CEDICT export…".to_owned()
+                    } else {
+                        "Verifying SHA-256 checksum…".to_owned()
+                    },
                 });
                 hash
             }
@@ -626,13 +713,22 @@ where
         return Err(crate::http::DOWNLOAD_CANCELLED_ERR.to_owned());
     }
 
-    if is_valid_sha256_hex(&expected_sha) && actual_sha != expected_sha {
+    if let Err(e) = verify_pack_digest(pack, &actual_sha) {
         cleanup(&staging_dir);
-        return Err(format!(
-            "SHA-256 verification failed for `{}` (expected {expected_sha}, got {actual_sha})",
-            pack.id
-        ));
+        return Err(e);
     }
+
+    let validated_cedict_count = if is_mutable_cedict(pack) {
+        match validate_mutable_cedict(&staged_file) {
+            Ok(count) => Some(count),
+            Err(e) => {
+                cleanup(&staging_dir);
+                return Err(format!("CC-CEDICT validation failed: {e}"));
+            }
+        }
+    } else {
+        None
+    };
 
     on_progress(PackProgressEvent {
         pack_id: pack.id.clone(),
@@ -643,9 +739,16 @@ where
         message: "Validating dictionary structure…".to_owned(),
     });
 
-    if let Err(e) = catalog::inspect(&staged_file) {
-        cleanup(&staging_dir);
-        return Err(format!("Pack validation failed: {e}"));
+    match catalog::inspect(&staged_file) {
+        Ok(source) if validated_cedict_count.is_none_or(|count| count == source.entry_count) => {}
+        Ok(_) => {
+            cleanup(&staging_dir);
+            return Err("CC-CEDICT parser entry count does not match validated source".to_owned());
+        }
+        Err(e) => {
+            cleanup(&staging_dir);
+            return Err(format!("Pack validation failed: {e}"));
+        }
     }
 
     if is_cancelled() {
@@ -842,6 +945,50 @@ mod tests {
     use hy_core::Dictionary;
     use std::io::Write;
     use std::net::TcpListener;
+
+    #[test]
+    fn mutable_cedict_accepts_valid_new_revision_but_rejects_wrong_source_and_structure() {
+        let spec = embedded_manifest()
+            .packs
+            .into_iter()
+            .find(|p| p.id == "cc-cedict")
+            .unwrap();
+        assert!(spec.sha256.is_empty());
+        assert!(is_mutable_cedict(&spec));
+        let mut wrong_url = spec.clone();
+        wrong_url.download_url = "https://example.org/cedict.gz".into();
+        assert!(!is_mutable_cedict(&wrong_url));
+        let mut wrong_pack = spec.clone();
+        wrong_pack.id = "other-pack".into();
+        assert!(!is_mutable_cedict(&wrong_pack));
+
+        let header = "# CC-CEDICT\n# Published by MDBG\n# Creative Commons Attribution-ShareAlike 4.0 International License\n";
+        let mut first = String::from(header);
+        for _ in 0..125_575 {
+            first.push_str("傳 传 [chuan2] /to pass on/\n");
+        }
+        let mut revised = first.clone();
+        revised.push_str("新 新 [xin1] /new/\n");
+        assert_ne!(
+            Sha256::hash_bytes(first.as_bytes()),
+            Sha256::hash_bytes(revised.as_bytes())
+        );
+        let mut stale_pin = spec.clone();
+        stale_pin.sha256 = "9ae19d23c0e0012c3657218236d2cad0486a46f5a4b76b23934b0a8cf4402755".into();
+        let current_digest = "70c9e123cfe25a98d64971d780d65d2a7221f3f2b818282465bc75eefb61081d";
+        assert!(verify_pack_digest(&stale_pin, current_digest).is_ok());
+        assert!(verify_pack_digest(&wrong_url, current_digest).is_err());
+        assert_eq!(validate_mutable_cedict_text(&first).unwrap(), 125_575);
+        assert_eq!(validate_mutable_cedict_text(&revised).unwrap(), 125_576);
+        revised.push_str("malformed entry\n");
+        assert!(validate_mutable_cedict_text(&revised).is_err());
+        assert!(validate_mutable_cedict_text("# CC-CEDICT\n傳 传 [chuan2] /to pass on/\n").is_err());
+        if let Ok(path) = std::env::var("HY_CEDICT_VERIFY_FILE") {
+            assert!(
+                (120_000..=160_000).contains(&validate_mutable_cedict(Path::new(&path)).unwrap())
+            );
+        }
+    }
 
     #[test]
     fn sha256_matches_nist_test_vectors() {

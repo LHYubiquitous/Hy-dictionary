@@ -2578,6 +2578,7 @@ where
                 180,
                 256 * 1024 * 1024,
                 false,
+                None,
                 cancel.clone(),
                 |dl, total| {
                     if dl > 0 && dl.saturating_sub(last_emitted_bytes) < 256 * 1024 && total.is_none_or(|t| dl < t) {
@@ -3393,6 +3394,7 @@ where
                     600,
                     256 * 1024 * 1024,
                     false,
+                    None,
                     cancel.clone(),
                     |received, total| {
                         let file_pct = total.filter(|&n| n > 0)
