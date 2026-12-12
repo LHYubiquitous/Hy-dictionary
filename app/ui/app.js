@@ -3812,10 +3812,10 @@ function applyPlatformInfo(info) {
   if (platformInfo.is_mobile) {
     if (document.activeElement === q) q.blur();
     if (!platformInfo.supports_argos_local) {
-      // iOS: hide local Argos engine; keep clean online providers.
+      // iOS uses system language packs; Argos controls do not apply.
       if (trOfflineGroup) trOfflineGroup.classList.add('hidden');
-      if (trOnlineTitle) trOnlineTitle.textContent = 'Sentence Translation';
-      if (trOnlineHint) trOnlineHint.textContent = 'Enabled by default on iOS; configured providers auto-failover in order.';
+      if (trOnlineTitle) trOnlineTitle.textContent = 'Online Fallback';
+      if (trOnlineHint) trOnlineHint.textContent = 'On iOS 26+, download German and your target language in iOS Translate settings for offline translation. Online providers handle other cases.';
       const argosOpt = trOfflineEngine.querySelector('option[value="argos-local"]');
       if (argosOpt) argosOpt.remove();
     } else {

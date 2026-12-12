@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+#[cfg(target_os = "ios")]
+use std::ffi::{CStr, CString, c_char};
 #[cfg(desktop)]
 use std::path::PathBuf;
 #[cfg(desktop)]
@@ -1258,6 +1260,63 @@ pub struct TranslationResult {
     pub message: Option<String>,
 }
 
+#[cfg(target_os = "ios")]
+unsafe extern "C" {
+    fn hy_ios_translate_json(
+        text: *const c_char,
+        source: *const c_char,
+        target: *const c_char,
+    ) -> *mut c_char;
+    fn hy_ios_translate_free(value: *mut c_char);
+}
+
+#[cfg(target_os = "ios")]
+fn run_ios_system_translation(
+    text: &str,
+    pair: &ResolvedLangPair,
+) -> Result<TranslationResult, String> {
+    let input = CString::new(text).map_err(|_| "Text contains an unsupported null byte.")?;
+    let source = CString::new(pair.source_code).map_err(|_| "Invalid source language.")?;
+    let target = CString::new(pair.target_code.as_str()).map_err(|_| "Invalid target language.")?;
+    // The Swift bridge returns an owned JSON C string and supplies its matching free function.
+    let response = unsafe {
+        hy_ios_translate_json(input.as_ptr(), source.as_ptr(), target.as_ptr())
+    };
+    if response.is_null() {
+        return Err("System translation returned no result.".to_owned());
+    }
+    let json = unsafe { CStr::from_ptr(response).to_string_lossy().into_owned() };
+    unsafe { hy_ios_translate_free(response) };
+    let value: serde_json::Value = serde_json::from_str(&json)
+        .map_err(|_| "System translation returned an invalid result.".to_owned())?;
+    if value.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        return Err(value
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Download German and the target language in iOS Translate settings.")
+            .to_owned());
+    }
+    let translated = value
+        .get("text")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "System translation returned empty text.".to_owned())?;
+    Ok(TranslationResult {
+        source: text.to_owned(),
+        translation: translated.to_owned(),
+        segments: build_line_segments(text, translated),
+        source_lang: pair.source_code.to_owned(),
+        target_lang: pair.target_code.clone(),
+        status: "translated",
+        provider: "apple-translation".to_owned(),
+        provider_id: None,
+        provenance: "translation",
+        network: "offline",
+        message: None,
+    })
+}
+
 #[allow(dead_code)]
 pub fn translate_sentence(
     text: &str,
@@ -1325,6 +1384,17 @@ pub fn translate_sentence_with_profiles(
     }
 
     // 1. Offline-first (unless user explicitly requested a specific online provider override).
+    #[cfg(target_os = "ios")]
+    let ios_offline_error = if override_online_profile_id.is_none()
+        && (pair.source_code == "de" || pair.target_code == "de")
+    {
+        match run_ios_system_translation(trimmed, &pair) {
+            Ok(result) => return result,
+            Err(error) => Some(error),
+        }
+    } else {
+        None
+    };
     if override_online_profile_id.is_none() {
         match settings.offline_engine.as_str() {
             "ollama-local" => {
@@ -1389,7 +1459,7 @@ pub fn translate_sentence_with_profiles(
     // 2. Online translation requires online_enabled (defaults ON on mobile, OFF on desktop).
     if !settings.online_enabled {
         #[cfg(target_os = "ios")]
-        let msg = "Enable online translation in Settings → Translation (MyMemory, Yandex, DeepL, AI Profile, or Custom).".to_owned();
+        let msg = ios_offline_error.unwrap_or_else(|| "Enable online translation in Settings → Translation.".to_owned());
         #[cfg(not(target_os = "ios"))]
         let msg = if pair.source_code == "ru" || pair.target_code == "ru" {
             "Offline Russian pack unavailable; install or import the Russian offline pack (RU ↔ EN) or enable online fallback in Settings → Translation.".to_owned()
@@ -1965,7 +2035,7 @@ pub fn offline_model_status(_app_data_dir: &Path) -> OfflineModelStatus {
     OfflineModelStatus {
         state: "unsupported_mobile",
         path: None,
-        detail: "On-device Argos offline models are available on Desktop and Android. Use a LAN Ollama/LM Studio server or Online Fallback on iOS.".to_owned(),
+        detail: "iOS 26+ translates German offline with downloaded system languages. Argos packs are available on Desktop and Android.".to_owned(),
         en_zh_installed: false,
         zh_en_installed: false,
         ru_en_installed: false,
@@ -1974,8 +2044,8 @@ pub fn offline_model_status(_app_data_dir: &Path) -> OfflineModelStatus {
         ru_detail: "Desktop & Android offline pack.".to_owned(),
         de_en_installed: false,
         en_de_installed: false,
-        de_state: "unsupported_mobile",
-        de_detail: "Desktop-only offline pack.".to_owned(),
+        de_state: "system_managed",
+        de_detail: "iOS 26+: download German and the target language in iOS Translate settings.".to_owned(),
     }
 }
 
