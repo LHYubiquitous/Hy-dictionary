@@ -49,6 +49,8 @@ pub struct PackManifest {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
     #[serde(default)]
+    pub catalog_revision: u64,
+    #[serde(default)]
     pub remote_manifest_url: Option<String>,
     #[serde(default)]
     pub packs: Vec<PackSpec>,
@@ -280,6 +282,7 @@ pub fn is_valid_sha256_hex(s: &str) -> bool {
 pub fn embedded_manifest() -> PackManifest {
     serde_json::from_str(EMBEDDED_MANIFEST_JSON).unwrap_or(PackManifest {
         schema_version: 1,
+        catalog_revision: 0,
         remote_manifest_url: None,
         packs: Vec::new(),
     })
@@ -300,6 +303,9 @@ pub fn load_manifest(app_data_dir: &Path) -> PackManifest {
         return embedded;
     };
     if cached.packs.is_empty() {
+        return embedded;
+    }
+    if cached.catalog_revision < embedded.catalog_revision {
         return embedded;
     }
     // Preserve bundled_resource pointers from embedded manifest when IDs match.
@@ -1079,6 +1085,34 @@ mod tests {
         server_stop.store(true, Ordering::Relaxed);
         trigger_thread.join().unwrap();
         server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn older_remote_catalog_cannot_revert_embedded_pack_checksums() {
+        let root = std::env::temp_dir().join(format!("hy-catalog-revision-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let embedded = embedded_manifest();
+        assert!(embedded.catalog_revision > 0);
+        let current_cc = embedded.packs.iter().find(|p| p.id == "cc-cedict").unwrap();
+
+        let mut stale = embedded.clone();
+        stale.catalog_revision = embedded.catalog_revision - 1;
+        stale.packs.retain(|p| p.id != "de-zh-full");
+        stale.packs.iter_mut().find(|p| p.id == "cc-cedict").unwrap().sha256 =
+            "9d0a4298c2fb70f2a6b2dcbfa5f9389628be79c42282f9e8511fc4201577b477".into();
+        std::fs::write(manifest_cache_path(&root), serde_json::to_vec(&stale).unwrap()).unwrap();
+        let loaded = load_manifest(&root);
+        assert_eq!(loaded.packs.iter().find(|p| p.id == "cc-cedict").unwrap().sha256, current_cc.sha256);
+        assert!(loaded.packs.iter().any(|p| p.id == "de-zh-full"));
+
+        stale.catalog_revision = embedded.catalog_revision;
+        std::fs::write(manifest_cache_path(&root), serde_json::to_vec(&stale).unwrap()).unwrap();
+        let current_remote = load_manifest(&root);
+        assert_eq!(current_remote.packs.iter().find(|p| p.id == "cc-cedict").unwrap().sha256,
+            "9d0a4298c2fb70f2a6b2dcbfa5f9389628be79c42282f9e8511fc4201577b477");
+        assert!(current_remote.packs.iter().any(|p| p.id == "de-zh-full"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

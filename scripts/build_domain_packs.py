@@ -956,6 +956,7 @@ def main() -> None:
 
     manifest = {
         "schema_version": 1,
+        "catalog_revision": 2,
         "remote_manifest_url": f"{REPO_RELEASES_BASE}/open_packs_manifest.json",
         "packs": manifest_packs,
     }
