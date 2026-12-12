@@ -101,7 +101,7 @@ where
     }
     let Some(found) = primary_idx else {
         return Err(
-            "Please select an .mdx, StarDict .ifo (with .idx/.dict.dz), or .csv/.tsv/.json/.hydict glossary file."
+            "Please select an .mdx, StarDict .ifo (with .idx/.dict.dz), Lingvo .dsl/.dsl.dz/.dsl.gz, or .csv/.tsv/.json/.hydict glossary file."
                 .to_owned(),
         );
     };
@@ -519,5 +519,95 @@ mod tests {
             "content://com.android.providers.downloads.documents/document/1001"
         );
         assert_eq!(extras.len(), 2);
+    }
+
+    #[test]
+    fn imports_dsl_and_dsl_dz_via_managed_storage_and_saf_uris() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let uris = vec![
+            "content://com.android.providers.downloads.documents/document/2002".to_owned(),
+            "content://com.android.providers.downloads.documents/document/2001".to_owned(),
+        ];
+        let mut resolver = |u: &str| match u {
+            "content://com.android.providers.downloads.documents/document/2001" => {
+                Some("RussianChinese.dsl.dz".to_owned())
+            }
+            "content://com.android.providers.downloads.documents/document/2002" => {
+                Some("notes.txt".to_owned())
+            }
+            _ => None,
+        };
+        let (primary, extras) = partition_picked_files_with(&uris, &mut resolver).unwrap();
+        assert_eq!(
+            primary,
+            "content://com.android.providers.downloads.documents/document/2001"
+        );
+        assert_eq!(extras.len(), 1);
+
+        let root = std::env::temp_dir().join(format!("hy-mob-dsl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let src_dir = root.join("picked");
+        let app_dir = root.join("appdata");
+        std::fs::create_dir_all(&src_dir).unwrap();
+
+        let dsl_body = "#NAME \"RU-ZH Mobile DSL\"\nприве́т\n\t[m1][p]сущ.[/p] [trn]你好[/trn][/m]\n";
+        let dsl_gz = src_dir.join("ru-zh.dsl.dz");
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(dsl_body.as_bytes()).unwrap();
+        std::fs::write(&dsl_gz, enc.finish().unwrap()).unwrap();
+
+        let mut catalog = Catalog::default();
+        let installed = stage_and_install_managed(
+            &app_dir,
+            &catalog,
+            dsl_gz.to_str().unwrap(),
+            &[],
+            |p| std::fs::File::open(p).map_err(|e| e.to_string()),
+        )
+        .unwrap();
+        assert_eq!(installed.format, hy_core::catalog::SourceFormat::Dsl);
+        assert_eq!(installed.name, "RU-ZH Mobile DSL");
+        assert_eq!(installed.entry_count, 1);
+
+        let dict = hy_core::Dictionary::open(&installed.mdx).unwrap();
+        assert_eq!(dict.lookup("Привет").unwrap()[0].headword, "приве́т");
+
+        catalog.add(installed).unwrap();
+
+        // Duplicate managed import must be rejected.
+        let dup_err = stage_and_install_managed(
+            &app_dir,
+            &catalog,
+            dsl_gz.to_str().unwrap(),
+            &[],
+            |p| std::fs::File::open(p).map_err(|e| e.to_string()),
+        )
+        .unwrap_err();
+        assert!(dup_err.contains("already imported"), "got: {dup_err}");
+
+        // Corrupt `.dsl.gz` must fail and leave no staging folder behind.
+        let bad_gz = src_dir.join("broken.dsl.gz");
+        std::fs::write(&bad_gz, b"\x1f\x8b\x08\x00corrupt").unwrap();
+        let bad_err = stage_and_install_managed(
+            &app_dir,
+            &catalog,
+            bad_gz.to_str().unwrap(),
+            &[],
+            |p| std::fs::File::open(p).map_err(|e| e.to_string()),
+        )
+        .unwrap_err();
+        assert!(bad_err.contains("damaged or unsupported"), "got: {bad_err}");
+
+        let staging_left: Vec<_> = std::fs::read_dir(app_dir.join("dictionaries"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".staging-"))
+            .collect();
+        assert!(staging_left.is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
