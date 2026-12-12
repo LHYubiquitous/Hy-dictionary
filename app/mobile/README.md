@@ -33,7 +33,7 @@ Included native integrations:
   - `ACTION_PROCESS_TEXT` ("Look up in Hy-dictionary" directly from any Android app's text selection menu).
   - `ACTION_SEND` (`text/plain` share sheet lookup, including `text/plain; charset=utf-8`).
   - `hydict://lookup?q=...` deep link (`singleTask` launch mode).
-  - `usesCleartextTraffic="true"` for Android WebView `http://hyres.localhost/<source_id>/...` custom protocol and optional LAN Ollama/LM Studio endpoints.
+  - A scoped `network_security_config.xml` (cleartext only for `localhost`/`127.0.0.1`, which covers the `http://hyres.localhost/<source_id>/...` WebView protocol; system CAs only). LAN Ollama/LM Studio endpoints are reached by the pure-Rust client, which is not subject to the platform cleartext policy.
 
 ### Offline Translation & Russia-Region Network Resilience (Android)
 

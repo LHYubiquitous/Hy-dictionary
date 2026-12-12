@@ -15,6 +15,24 @@ const ANDROID_CAMERA_PERMISSIONS = `
         </intent>
     </queries>`;
 
+// Cleartext HTTP is limited to loopback names used by the WebView custom protocols
+// (`http://hyres.localhost`, `http://tauri.localhost`). Everything else, including every
+// dictionary/AI/translation endpoint reached by the pure-Rust client, is HTTPS-only for the
+// platform stack, and user-installed CAs are not trusted.
+export const ANDROID_NETWORK_SECURITY_CONFIG = `<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">localhost</domain>
+        <domain>127.0.0.1</domain>
+    </domain-config>
+</network-security-config>
+`;
+
 const ANDROID_EXPORT_CACHE_PATH = `    <cache-path name="hy_exports" path="exports/" />`;
 
 const ANDROID_PROCESS_TEXT_FILTER = `
@@ -148,9 +166,13 @@ export function patchAndroidManifest(xml) {
     out = `${out.slice(0, appIdx)}${ANDROID_CAMERA_PERMISSIONS}\n    ${out.slice(appIdx)}`;
   }
 
-  // Ensure cleartext traffic is allowed for `http://hyres.localhost` & LAN Ollama endpoints.
-  if (!out.includes("android:usesCleartextTraffic")) {
-    out = out.replace(/<application\b/, '<application\n        android:usesCleartextTraffic="true"');
+  // Replace blanket `usesCleartextTraffic="true"` with a scoped network-security-config.
+  out = out.replace(/\s*android:usesCleartextTraffic="true"/g, "");
+  if (!out.includes("android:networkSecurityConfig")) {
+    out = out.replace(
+      /<application\b/,
+      '<application\n        android:networkSecurityConfig="@xml/network_security_config"'
+    );
   }
 
   // Ensure singleTask launchMode on MainActivity so ACTION_PROCESS_TEXT / deep links reuse the running app.
@@ -216,6 +238,7 @@ export function applyAndroidOverlay(genAndroidDir, mobileSrcDir = path.join(appR
 
   const xmlDir = path.join(genAndroidDir, "app", "src", "main", "res", "xml");
   fs.mkdirSync(xmlDir, { recursive: true });
+  fs.writeFileSync(path.join(xmlDir, "network_security_config.xml"), ANDROID_NETWORK_SECURITY_CONFIG, "utf8");
   const filePathsXml = path.join(xmlDir, "file_paths.xml");
   const existingFilePaths = fs.existsSync(filePathsXml) ? fs.readFileSync(filePathsXml, "utf8") : "";
   fs.writeFileSync(filePathsXml, patchAndroidFilePaths(existingFilePaths), "utf8");
