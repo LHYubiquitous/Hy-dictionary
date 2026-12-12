@@ -2053,7 +2053,24 @@ body.is-mobile .sources-mobile-list {
 @media (max-width: 480px) {
   .tr-top-bar { flex-wrap: wrap; }
   .tr-top-actions { width: 100%; margin-left: 0; }
-  .tr-provider-switch, .tr-lang-switch { width: 100%; min-width: 0; max-width: 100%; }
+  body.is-mobile .tr-provider-switch, body.is-mobile .tr-lang-switch {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    height: auto;
+    min-height: 44px;
+  }
+  .ai-bar-right { flex-wrap: wrap; min-width: 0; }
+  .ai-bar-right select, .ai-bar-right button {
+    box-sizing: border-box;
+    flex: none;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    height: auto;
+    min-height: 44px;
+    white-space: normal;
+  }
 }
 
 @media (max-width: 380px) {

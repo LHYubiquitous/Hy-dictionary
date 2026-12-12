@@ -442,13 +442,13 @@ pub fn detect_language(text: &str) -> DetectedLang {
         // Cyrillic is shared by several languages. Avoid sending a known
         // non-Russian sentence to the Russian offline model.
         if text.chars().any(|ch| matches!(ch.to_lowercase().next(),
-            Some('і' | 'ї' | 'є' | 'ґ' | 'ў' | 'ќ' | 'ѓ' | 'ћ' | 'ђ' | 'љ' | 'њ' | 'ј' | 'ө' | 'ү' | 'ъ')))
+            Some('і' | 'ї' | 'є' | 'ґ' | 'ў' | 'ќ' | 'ѓ' | 'ћ' | 'ђ' | 'љ' | 'њ' | 'ј' | 'ө' | 'ү')))
         {
             return DetectedLang::Other;
         }
         if text.chars().count() >= 18 {
             if let Some(info) = identified.as_ref() {
-                if info.lang() != Lang::Rus && (info.confidence() >= 0.25 || info.lang() == Lang::Ukr) {
+                if info.lang() != Lang::Rus && info.confidence() >= 0.25 {
                     return DetectedLang::Other;
                 }
             }
@@ -467,11 +467,11 @@ pub fn detect_language(text: &str) -> DetectedLang {
         }) {
             return DetectedLang::Fr;
         }
-        // Script alone cannot distinguish English from the other Latin-script
-        // languages. Prefer an online auto-detect provider over wrong CT2 output.
+        // Script alone cannot distinguish English from other Latin-script
+        // languages. Only a confident non-English result overrides English.
         if text.chars().count() >= 18 {
             if let Some(info) = identified.as_ref() {
-                if info.lang() != Lang::Eng {
+                if info.lang() != Lang::Eng && info.confidence() >= 0.25 {
                     return DetectedLang::Other;
                 }
             }
@@ -1011,6 +1011,29 @@ pub fn split_sentences_offline(line: &str, from_code: &str) -> Vec<String> {
     }
 }
 
+fn has_repeated_short_fragment(text: &str) -> bool {
+    let mut previous = "";
+    let mut count = 0;
+    for fragment in text.split(|ch| matches!(ch, ',' | '，' | '、' | ';' | '；' | '\n')) {
+        let fragment = fragment.trim();
+        if fragment.is_empty() || fragment.chars().count() > 16 {
+            previous = "";
+            count = 0;
+            continue;
+        }
+        if fragment == previous {
+            count += 1;
+        } else {
+            previous = fragment;
+            count = 1;
+        }
+        if count >= 4 {
+            return true;
+        }
+    }
+    false
+}
+
 /// Executes a 1-hop or 2-hop (e.g. `ru -> en -> zh`) batched offline CTranslate2 pipeline while
 /// preserving line breaks, list prefixes, and sentence-aligned bilingual segments.
 pub fn run_ct2_pipeline_with<F>(
@@ -1109,6 +1132,9 @@ where
     }).count();
     if private_use_chars > 0 {
         return Err("Offline CTranslate2 returned invalid text; trying online fallback.".to_owned());
+    }
+    if has_repeated_short_fragment(&full_tr) {
+        return Err("Offline CTranslate2 returned repeated text; trying online fallback.".to_owned());
     }
 
     let segments: Vec<TranslatedSegment> = flat_sources
@@ -4269,10 +4295,12 @@ mod tests {
     #[test]
     fn detects_scripts_and_routes_ru_zh_en_with_cache_isolation() {
         assert_eq!(detect_language("Привет, как дела?"), DetectedLang::Ru);
+        assert_eq!(detect_language("Я уже на вокзале.\nЖду у главного входа."), DetectedLang::Ru);
         assert_eq!(detect_language("Я использую Rust каждый день."), DetectedLang::Ru);
         assert_eq!(detect_language("她决定退出这笔交易。"), DetectedLang::Zh);
         assert_eq!(detect_language("用 Python 写一段脚本"), DetectedLang::Zh);
         assert_eq!(detect_language("She decided to back out of the deal."), DetectedLang::En);
+        assert_eq!(detect_language("Good morning, I would like to order a coffee."), DetectedLang::En);
         assert_eq!(detect_language("12345 !@#"), DetectedLang::Other);
         assert_eq!(detect_language("Bitte schicken Sie mir die Rechnung."), DetectedLang::De);
         assert_eq!(detect_language("Heute geschlossen."), DetectedLang::De);
@@ -4541,6 +4569,10 @@ mod tests {
         let one_bad_glyph = run_ct2_pipeline_with("Hello.", &pair, &[("en", "zh")],
             |_, _, _| Ok(vec!["你好".to_owned()]));
         assert!(one_bad_glyph.unwrap_err().contains("invalid text"));
+        let repeated = run_ct2_pipeline_with("Good morning!", &pair, &[("en", "zh")],
+            |_, _, _| Ok(vec!["早安,早安,早安,早安,早安".to_owned()]));
+        assert!(repeated.unwrap_err().contains("repeated text"));
+        assert!(!has_repeated_short_fragment("早上好，周末过得怎么样？"));
     }
 
     #[test]
