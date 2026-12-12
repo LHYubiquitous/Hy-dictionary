@@ -2,6 +2,12 @@
 
 Updated: 2026-12-12 (Asia/Shanghai). Current mobile verification is below; older milestones follow.
 
+## 2026-12-12: v0.3.0 release preparation (macOS Apple Silicon)
+
+- Bumped the Tauri app, Rust crates and lockfiles, extension manifest, displayed version, and English/Chinese download instructions to `0.3.0`; updated the release workflow defaults and notes. No release was published.
+- From this worktree with project-local Rust 1.97.1: `cargo +1.97.1 test --locked --offline --manifest-path core/Cargo.toml` passed 48/48; `cargo +1.97.1 test --locked --offline --manifest-path app/src-tauri/Cargo.toml --lib -- --skip apple_vision` passed 76/76 (2 Apple Vision tests filtered). `node app/scripts/check_ui.mjs` passed (198 DOM IDs); Node parsed `app/src-tauri/tauri.conf.json` and confirmed version `0.3.0`; `git diff --check` passed.
+- Windows, Android, and iOS builds or runtime checks for this release-preparation commit: **NOT_RUN**. Desktop/extension/mobile release artifacts and installation for `v0.3.0`: **NOT_RUN**. Next: review PR and CI results, then build and verify release artifacts on each platform before publishing.
+
 ## 2026-12-12: Android emulator, install queue, and responsive UI
 
 - **Platform and artifact:** Apple Silicon macOS; free Google Android Emulator with ARM64 images. `Redmi_Note_12_Turbo_API_33` booted as Android 13 / API 33 at 1080×2400, and `Redmi_Note_17_Pro_API_36` booted as Android 16 / API 36 at 1280×2772. Both accepted the rebuilt ARM64 debug APK via `adb install -r -t`, launched `dev.hy.dictionary.debug/dev.hy.dictionary.MainActivity`, retained a running app process, and had no entries in `adb logcat -d -b crash -t 100`. These AVDs do not reproduce Xiaomi HyperOS.
