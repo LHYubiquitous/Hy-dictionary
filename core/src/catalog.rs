@@ -1,8 +1,9 @@
 //! Dictionary catalog: import validation (MDX + optional paired MDD, StarDict,
-//! CSV/TSV/JSON glossaries, and compact `.hydict` packs) and a small persisted
-//! source list. Paths are stored as given; dictionary content is never copied
-//! into `catalog.json`.
+//! ABBYY Lingvo DSL, CSV/TSV/JSON glossaries, and compact `.hydict` packs) and a
+//! small persisted source list. Paths are stored as given; dictionary content is
+//! never copied into `catalog.json`.
 
+use crate::dsl::{is_dsl_path, DslDictionary};
 use crate::glossary::{GlossaryDictionary, GlossaryKind};
 use crate::stardict::StarDictDictionary;
 use mdictlib::{ChecksumPolicy, MddFile, MdxFile, OpenOptions};
@@ -27,10 +28,14 @@ pub enum SourceFormat {
     Json,
     StarDict,
     HyDict,
+    Dsl,
 }
 
 impl SourceFormat {
     pub fn from_path(path: &Path) -> Option<Self> {
+        if is_dsl_path(path) {
+            return Some(Self::Dsl);
+        }
         if let Some(gk) = GlossaryKind::from_path(path) {
             return Some(match gk {
                 GlossaryKind::Csv => Self::Csv,
@@ -59,6 +64,7 @@ impl SourceFormat {
             Self::Json => "JSON",
             Self::StarDict => "StarDict",
             Self::HyDict => "HyDict",
+            Self::Dsl => "DSL",
         }
     }
 }
@@ -149,7 +155,7 @@ impl std::fmt::Display for ImportError {
             Self::NotAFile => write!(f, "not a file"),
             Self::NotMdx => write!(
                 f,
-                "unsupported dictionary format (expected .mdx, .ifo, .csv, .tsv, .json, or .hydict.*.gz)"
+                "unsupported dictionary format (expected .mdx, .ifo, .dsl/.dsl.dz/.dsl.gz, .csv, .tsv, .json, or .hydict.*.gz)"
             ),
             Self::CorruptMdx(m) => write!(f, "MDX is damaged or unsupported: {m}"),
             Self::CorruptMdd(m) => write!(f, "paired MDD is damaged or unsupported: {m}"),
@@ -162,7 +168,7 @@ impl std::fmt::Display for ImportError {
 impl std::error::Error for ImportError {}
 
 /// Validates any supported dictionary file (`.mdx` + optional `.mdd`, StarDict `.ifo`,
-/// `.csv`, `.tsv`, `.json`, or `.hydict.tsv.gz`/`.hydict.json.gz`).
+/// ABBYY Lingvo `.dsl`/`.dsl.dz`/`.dsl.gz`, `.csv`, `.tsv`, `.json`, or `.hydict.*.gz`).
 pub fn inspect(path: &Path) -> Result<Source, ImportError> {
     if !path.exists() {
         return Err(ImportError::NotFound);
@@ -177,6 +183,7 @@ pub fn inspect(path: &Path) -> Result<Source, ImportError> {
     match format {
         SourceFormat::Mdx => inspect_mdx(path),
         SourceFormat::StarDict => inspect_stardict(path),
+        SourceFormat::Dsl => inspect_dsl(path),
         SourceFormat::Csv | SourceFormat::Tsv | SourceFormat::Json | SourceFormat::HyDict => {
             inspect_glossary(path, format)
         }
@@ -269,6 +276,40 @@ fn inspect_glossary(path: &Path, format: SourceFormat) -> Result<Source, ImportE
     })
 }
 
+fn inspect_dsl(path: &Path) -> Result<Source, ImportError> {
+    let dict = DslDictionary::open(path).map_err(|e| ImportError::CorruptSource(e.to_string()))?;
+    let entry_count = dict.entry_count();
+    if entry_count == 0 {
+        return Err(ImportError::CorruptSource(
+            "DSL dictionary contains no readable entries".into(),
+        ));
+    }
+    let fallback_name = strip_compound_stem(path);
+    let name = dict
+        .metadata()
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or(fallback_name);
+    Ok(Source {
+        id: 0,
+        name,
+        alias: None,
+        mdx: path.to_owned(),
+        mdd: None,
+        entry_count,
+        resource_count: None,
+        controls: SourceControls::default(),
+        format: SourceFormat::Dsl,
+        pack_id: None,
+        license: None,
+        attribution_url: None,
+        is_builtin: false,
+    })
+}
+
 fn strip_compound_stem(path: &Path) -> String {
     let fname = path
         .file_name()
@@ -279,6 +320,8 @@ fn strip_compound_stem(path: &Path) -> String {
         ".hydict.json.gz",
         ".hydict.tsv",
         ".hydict.json",
+        ".dsl.dz",
+        ".dsl.gz",
     ] {
         if fname.to_ascii_lowercase().ends_with(suffix) {
             return fname[..fname.len() - suffix.len()].to_owned();
@@ -789,5 +832,71 @@ mod tests {
             repaired.attribution_url.as_deref(),
             Some("https://example.org")
         );
+    }
+
+    #[test]
+    fn inspects_dsl_utf8_utf16_and_dictzip_and_rejects_empty_or_corrupt() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let d = tmpdir("dsl");
+
+        // 1. UTF-8 `.dsl` with `#NAME` header
+        let dsl_text = "#NAME \"Russian-Chinese DSL\"\nприве́т\n\t[m1][p]сущ.[/p] [trn]你好[/trn][/m]\nкни́га\n\t[m1][p]сущ.[/p] [trn]书[/trn][/m]\n";
+        let utf8_path = d.join("ru-zh.dsl");
+        std::fs::write(&utf8_path, dsl_text).unwrap();
+        let src_u8 = inspect(&utf8_path).unwrap();
+        assert_eq!(src_u8.format, SourceFormat::Dsl);
+        assert_eq!(src_u8.format.label(), "DSL");
+        assert_eq!(src_u8.name, "Russian-Chinese DSL");
+        assert_eq!(src_u8.entry_count, 2);
+
+        // 2. GZIP / dictzip `.dsl.dz` without `#NAME` uses compound stem fallback (`de-zh-sample`, not `de-zh-sample.dsl`)
+        let no_name_dsl = "Wasser\n\t[m1][p]Subst.[/p] [trn]水[/trn][/m]\n";
+        let dz_path = d.join("de-zh-sample.dsl.dz");
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(no_name_dsl.as_bytes()).unwrap();
+        std::fs::write(&dz_path, enc.finish().unwrap()).unwrap();
+        let src_dz = inspect(&dz_path).unwrap();
+        assert_eq!(src_dz.format, SourceFormat::Dsl);
+        assert_eq!(src_dz.name, "de-zh-sample");
+        assert_eq!(src_dz.entry_count, 1);
+
+        // 3. UTF-16LE `.dsl.gz`
+        let mut utf16le = vec![0xFF, 0xFE];
+        for unit in dsl_text.encode_utf16() {
+            utf16le.extend_from_slice(&unit.to_le_bytes());
+        }
+        let gz_path = d.join("utf16-ru.dsl.gz");
+        let mut enc16 = GzEncoder::new(Vec::new(), Compression::default());
+        enc16.write_all(&utf16le).unwrap();
+        std::fs::write(&gz_path, enc16.finish().unwrap()).unwrap();
+        let src_gz = inspect(&gz_path).unwrap();
+        assert_eq!(src_gz.format, SourceFormat::Dsl);
+        assert_eq!(src_gz.name, "Russian-Chinese DSL");
+        assert_eq!(src_gz.entry_count, 2);
+
+        // 4. Catalog persistence roundtrip + Dictionary::open_indexed lookup
+        let mut cat = Catalog::default();
+        let id = cat.add(src_dz).unwrap();
+        let cat_path = d.join("catalog.json");
+        cat.save(&cat_path).unwrap();
+        let reloaded = Catalog::load(&cat_path).unwrap();
+        let persisted = reloaded.get(id).unwrap();
+        assert_eq!(persisted.format, SourceFormat::Dsl);
+        let (opened, _) = crate::Dictionary::open_indexed(&persisted.mdx, &d.join("idx")).unwrap();
+        assert_eq!(opened.lookup("wasser").unwrap()[0].headword, "Wasser");
+
+        // 5. Empty DSL (no entries) and corrupt gzip must be rejected as CorruptSource
+        let empty_path = d.join("empty.dsl");
+        std::fs::write(&empty_path, "#NAME \"Empty\"\n\n").unwrap();
+        assert!(matches!(inspect(&empty_path), Err(ImportError::CorruptSource(_))));
+
+        let bad_gz = d.join("broken.dsl.dz");
+        std::fs::write(&bad_gz, b"\x1f\x8b\x08\x00not-valid-deflate").unwrap();
+        assert!(matches!(inspect(&bad_gz), Err(ImportError::CorruptSource(_))));
+
+        std::fs::remove_dir_all(d).unwrap();
     }
 }

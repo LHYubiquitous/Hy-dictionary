@@ -2304,7 +2304,7 @@ document.getElementById('import').addEventListener('click', async () => {
       if (!list.length) return;
       status.textContent = 'Copying dictionary into app storage…';
       // Pass all picked URIs to Rust so Android ContentResolver resolves opaque content:// display names
-      // across all supported formats (.mdx, StarDict .ifo, .csv/.tsv/.json, .hydict.*.gz).
+      // across all supported formats (.mdx, StarDict .ifo, Lingvo .dsl/.dsl.dz/.dsl.gz, .csv/.tsv/.json, .hydict.*.gz).
       renderSources(await invoke('import_dictionary_files', { paths: list }));
       status.textContent = 'Imported ✓';
       return;
@@ -2312,9 +2312,10 @@ document.getElementById('import').addEventListener('click', async () => {
     const path = await window.__TAURI__.dialog.open({
       multiple: false,
       filters: [
-        { name: 'All Supported Dictionaries', extensions: ['mdx', 'ifo', 'csv', 'tsv', 'json', 'gz'] },
+        { name: 'All Supported Dictionaries', extensions: ['mdx', 'ifo', 'dsl', 'dz', 'csv', 'tsv', 'json', 'gz'] },
         { name: 'MDict (.mdx)', extensions: ['mdx'] },
         { name: 'StarDict (.ifo)', extensions: ['ifo'] },
+        { name: 'ABBYY Lingvo DSL (.dsl, .dsl.dz, .dsl.gz)', extensions: ['dsl', 'dz', 'gz'] },
         { name: 'Glossary (.csv, .tsv, .json)', extensions: ['csv', 'tsv', 'json'] },
         { name: 'HyDict Pack (.hydict.*.gz)', extensions: ['gz'] },
       ],

@@ -336,6 +336,7 @@ impl Dictionary {
             SourceFormat::StarDict => {
                 Backend::StarDict(StarDictDictionary::open(path).map_err(LookupError::Dictionary)?)
             }
+            SourceFormat::Dsl => Backend::Dsl(dsl::DslDictionary::open(path)?),
             SourceFormat::Csv | SourceFormat::Tsv | SourceFormat::Json | SourceFormat::HyDict => {
                 Backend::Glossary(GlossaryDictionary::open(path).map_err(LookupError::Dictionary)?)
             }
