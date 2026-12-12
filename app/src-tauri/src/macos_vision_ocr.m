@@ -40,7 +40,7 @@ char *hy_macos_vision_ocr_json(const unsigned char *img_bytes, size_t img_len) {
         VNRecognizeTextRequest *request = [[VNRecognizeTextRequest alloc] init];
         request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
         request.usesLanguageCorrection = YES;
-        request.recognitionLanguages = @[@"en-US", @"zh-Hans", @"zh-Hant", @"ru-RU"];
+        request.recognitionLanguages = @[@"en-US", @"zh-Hans", @"zh-Hant", @"ru-RU", @"de-DE"];
         if (@available(macOS 13.0, iOS 16.0, *)) {
             request.automaticallyDetectsLanguage = YES;
         }

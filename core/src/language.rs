@@ -1,5 +1,5 @@
 //! Lightweight query normalization and inflection/phrase candidate generation
-//! for English and Russian. Purely lexical; never invents dictionary content.
+//! for English, Russian, and German. Purely lexical; never invents dictionary content.
 
 /// Strips Russian combining stress marks (`\u{0301}` acute, `\u{0300}` grave)
 /// and collapses runs of whitespace into single ASCII spaces.
@@ -15,7 +15,21 @@ fn has_cyrillic(s: &str) -> bool {
     s.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c))
 }
 
-/// Returns candidate base forms (lemmas) for a single English or Russian word,
+fn has_german_chars(s: &str) -> bool {
+    s.chars().any(|c| matches!(c, 'ä' | 'ö' | 'ü' | 'ß' | 'Ä' | 'Ö' | 'Ü'))
+}
+
+fn capitalize_first(s: &str) -> String {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut out: String = first.to_uppercase().collect();
+    out.push_str(chars.as_str());
+    out
+}
+
+/// Returns candidate base forms (lemmas) for a single English, Russian, or German word,
 /// in priority order, excluding `word` itself.
 pub fn inflection_candidates(word: &str) -> Vec<String> {
     let cleaned = normalize_query(word);
@@ -26,9 +40,21 @@ pub fn inflection_candidates(word: &str) -> Vec<String> {
     if has_cyrillic(&lower) {
         return russian_inflection_candidates(&lower);
     }
+
     let mut out = Vec::new();
+    if has_german_chars(&lower) {
+        german_inflection_candidates(&lower, &cleaned, &mut out);
+        english_inflection_candidates(&lower, &mut out);
+    } else {
+        english_inflection_candidates(&lower, &mut out);
+        german_inflection_candidates(&lower, &cleaned, &mut out);
+    }
+    out
+}
+
+fn english_inflection_candidates(lower: &str, out: &mut Vec<String>) {
     let mut push = |s: String| {
-        if !s.is_empty() && s != lower && !out.contains(&s) {
+        if !s.is_empty() && s != lower && !out.contains(&s) && out.len() < 80 {
             out.push(s);
         }
     };
@@ -122,8 +148,6 @@ pub fn inflection_candidates(word: &str) -> Vec<String> {
             }
         }
     }
-
-    out
 }
 
 /// For multi-word queries like "backed out of", yields phrases with the first
@@ -645,6 +669,648 @@ const RUSSIAN_IRREGULARS: &[(&str, &str)] = &[
     ("меньше", "маленький"),
 ];
 
+fn push_de_cand(out: &mut Vec<String>, original: &str, lower: &str, s: String) {
+    if !s.is_empty() && s != original && s != lower && !out.contains(&s) && out.len() < 80 {
+        out.push(s);
+    }
+}
+
+fn push_de_noun(out: &mut Vec<String>, original: &str, lower: &str, stem: &str) {
+    if stem.chars().count() < 2 {
+        return;
+    }
+    push_de_cand(out, original, lower, capitalize_first(stem));
+    push_de_cand(out, original, lower, stem.to_owned());
+}
+
+fn german_inflection_candidates(lower: &str, original: &str, out: &mut Vec<String>) {
+    // 1. Capitalized German noun base candidate (`haus` -> `Haus`, `übung` -> `Übung`)
+    let cap_base = capitalize_first(lower);
+    if cap_base != original {
+        push_de_cand(out, original, lower, cap_base);
+    }
+
+    // 2. `ß` <-> `ss` equivalence (both original-case/capitalized and lowercase)
+    let mut ortho_forms: Vec<String> = vec![lower.to_owned()];
+    if lower.contains('ß') {
+        let ss = lower.replace('ß', "ss");
+        if original.chars().next().is_some_and(|c| c.is_uppercase()) {
+            push_de_cand(out, original, lower, capitalize_first(&ss));
+        }
+        push_de_cand(out, original, lower, ss.clone());
+        ortho_forms.push(ss);
+    }
+    if lower.contains("ss") {
+        let eszett = lower.replace("ss", "ß");
+        if original.chars().next().is_some_and(|c| c.is_uppercase()) {
+            push_de_cand(out, original, lower, capitalize_first(&eszett));
+        }
+        push_de_cand(out, original, lower, eszett.clone());
+        ortho_forms.push(eszett);
+    }
+
+    // 3. High-frequency German irregular/modal verbs, comparatives, and irregular noun plurals
+    for form_probe in &ortho_forms {
+        for &(form, base) in GERMAN_IRREGULARS {
+            if form == form_probe {
+                push_de_cand(out, original, lower, base.to_owned());
+            }
+        }
+    }
+
+    // 4. Separable-prefix Partizip II (`aufgemacht` -> `aufmachen`, `angekommen` -> `ankommen`)
+    for form_probe in &ortho_forms {
+        for cand in german_separable_partizip_candidates(form_probe) {
+            push_de_cand(out, original, lower, cand);
+        }
+    }
+
+    // 5. Simple Partizip II (`ge-...-t`, `ge-...-et`, `ge-...-en`)
+    for form_probe in &ortho_forms {
+        for cand in german_partizip_candidates(form_probe) {
+            push_de_cand(out, original, lower, cand);
+        }
+    }
+
+    // 6. Regular German verb endings -> infinitive (`-en` / `-n`)
+    for form_probe in &ortho_forms {
+        for cand in german_verb_infinitives(form_probe) {
+            push_de_cand(out, original, lower, cand);
+        }
+    }
+
+    // 7. German noun plural & case de-inflection (including umlaut reversal `äu->au`, `ä->a`, `ö->o`, `ü->u`)
+    for form_probe in &ortho_forms {
+        for &(suf, min_stem) in &[
+            ("innen", 3usize),
+            ("ern", 2),
+            ("er", 2),
+            ("nen", 3),
+            ("en", 2),
+            ("es", 2),
+            ("e", 2),
+            ("n", 2),
+            ("s", 2),
+        ] {
+            if let Some(stem) = form_probe.strip_suffix(suf) {
+                if stem.chars().count() >= min_stem {
+                    if suf == "innen" {
+                        let fem = format!("{stem}in");
+                        push_de_noun(out, original, lower, &fem);
+                    }
+                    push_de_noun(out, original, lower, stem);
+                    for unumlaut in unumlaut_variants(stem) {
+                        push_de_noun(out, original, lower, &unumlaut);
+                    }
+                    // Also handle `-e` nouns with `-n` plural (`Lampe`/`Lampen`, `Name`/`Namen`)
+                    if suf == "n" || suf == "en" {
+                        let with_e = format!("{stem}e");
+                        push_de_noun(out, original, lower, &with_e);
+                    }
+                }
+            }
+        }
+        // Zero-suffix umlaut plurals (`Mütter` -> `Mutter`, `Väter` -> `Vater`, `Äpfel` -> `Apfel`)
+        for unumlaut in unumlaut_variants(form_probe) {
+            push_de_noun(out, original, lower, &unumlaut);
+        }
+    }
+
+    // 8. German adjective declensions & regular comparatives/superlatives
+    for form_probe in &ortho_forms {
+        for suf in [
+            "esten", "ester", "estes", "estem", "este", "sten", "ster", "stes", "stem", "ste",
+            "eren", "erer", "eres", "erem", "ere", "em", "en", "er", "es", "e",
+        ] {
+            if let Some(stem) = form_probe.strip_suffix(suf) {
+                if stem.chars().count() >= 2 {
+                    push_de_cand(out, original, lower, stem.to_owned());
+                    for unumlaut in unumlaut_variants(stem) {
+                        push_de_cand(out, original, lower, unumlaut);
+                    }
+                }
+            }
+        }
+    }
+
+    // 9. Lower-priority ASCII umlaut fallback (`ae`/`oe`/`ue` -> `ä`/`ö`/`ü`)
+    if !has_german_chars(lower) {
+        for umlaut_form in ascii_umlaut_variants(lower) {
+            if original.chars().next().is_some_and(|c| c.is_uppercase()) {
+                push_de_cand(out, original, lower, capitalize_first(&umlaut_form));
+            }
+            push_de_cand(out, original, lower, umlaut_form.clone());
+            push_de_cand(out, original, lower, capitalize_first(&umlaut_form));
+            // Also check irregulars and `ß` on the umlauted variant (e.g. `groesser` -> `größer` -> `groß`)
+            let mut sub_probes = vec![umlaut_form.clone()];
+            if umlaut_form.contains("ss") {
+                let with_sz = umlaut_form.replace("ss", "ß");
+                push_de_cand(out, original, lower, with_sz.clone());
+                push_de_cand(out, original, lower, capitalize_first(&with_sz));
+                sub_probes.push(with_sz);
+            }
+            for sp in &sub_probes {
+                for &(form, base) in GERMAN_IRREGULARS {
+                    if form == sp {
+                        push_de_cand(out, original, lower, base.to_owned());
+                    }
+                }
+                for cand in german_verb_infinitives(sp) {
+                    push_de_cand(out, original, lower, cand);
+                }
+                if let Some(stem) = sp.strip_suffix("er").or_else(|| sp.strip_suffix("en")) {
+                    if stem.chars().count() >= 2 {
+                        push_de_cand(out, original, lower, stem.to_owned());
+                        for u in unumlaut_variants(stem) {
+                            push_de_noun(out, original, lower, &u);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn german_separable_partizip_candidates(word: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for &prefix in GERMAN_SEPARABLE_PREFIXES {
+        let Some(rest) = word.strip_prefix(prefix) else {
+            continue;
+        };
+        if !rest.starts_with("ge") || rest.chars().count() < 5 {
+            continue;
+        }
+        // Check irregular Partizip II root (e.g. `an` + `gekommen` -> `ankommen`)
+        for &(form, base) in GERMAN_IRREGULARS {
+            if form == rest {
+                let combined = format!("{prefix}{base}");
+                if !out.contains(&combined) {
+                    out.push(combined);
+                }
+            }
+        }
+        // Check regular `ge-...-t`/`-et`/`-en`
+        for base in german_partizip_candidates(rest) {
+            let combined = format!("{prefix}{base}");
+            if !out.contains(&combined) {
+                out.push(combined);
+            }
+        }
+    }
+    out
+}
+
+fn german_partizip_candidates(word: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(rest) = word.strip_prefix("ge") else {
+        return out;
+    };
+    if rest.chars().count() < 3 {
+        return out;
+    }
+    // Check `ge-...-et` (e.g. `gearbeitet` -> `arbeiten`)
+    if let Some(stem) = rest.strip_suffix("et") {
+        if stem.chars().count() >= 2 {
+            out.push(format!("{stem}en"));
+        }
+    }
+    // Check `ge-...-t` (e.g. `gemacht` -> `machen`, `gesammelt` -> `sammeln`)
+    if let Some(stem) = rest.strip_suffix('t') {
+        if stem.chars().count() >= 2 {
+            if stem.ends_with("el") || stem.ends_with("er") {
+                out.push(format!("{stem}n"));
+            }
+            out.push(format!("{stem}en"));
+        }
+    }
+    // Check `ge-...-en` (e.g. `gelesen` -> `lesen`, `gefahren` -> `fahren`, `geschlafen` -> `schlafen`)
+    if rest.ends_with("en") && rest.chars().count() >= 4 {
+        out.push(rest.to_owned());
+    }
+    out
+}
+
+fn german_verb_infinitives(word: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push = |s: String| {
+        if !s.is_empty() && s != word && !out.contains(&s) {
+            out.push(s);
+        }
+    };
+    for &(suf, min_stem) in &[
+        ("etest", 2usize),
+        ("etet", 2),
+        ("eten", 2),
+        ("ete", 2),
+        ("test", 2),
+        ("tet", 2),
+        ("ten", 2),
+        ("te", 2),
+        ("est", 2),
+        ("st", 2),
+        ("et", 2),
+        ("t", 2),
+        ("e", 2),
+    ] {
+        if let Some(stem) = word.strip_suffix(suf) {
+            if stem.chars().count() >= min_stem {
+                if stem.ends_with("el") || stem.ends_with("er") {
+                    push(format!("{stem}n"));
+                }
+                push(format!("{stem}en"));
+                // Also try un-umlauted stem for strong 2nd/3rd person present (`fährt` -> `fahren`, `schläft` -> `schlafen`)
+                for u in unumlaut_variants(stem) {
+                    push(format!("{u}en"));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn unumlaut_variants(word: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if word.contains("äu") {
+        out.push(word.replacen("äu", "au", 1));
+    }
+    for (from, to) in [('ä', 'a'), ('ö', 'o'), ('ü', 'u')] {
+        if word.contains(from) {
+            // Replace last occurrence first (most common in German compounds like `Krankenhäuser` -> `Krankenhaus`)
+            if let Some(pos) = word.rfind(from) {
+                let mut v = String::with_capacity(word.len());
+                v.push_str(&word[..pos]);
+                v.push(to);
+                v.push_str(&word[pos + from.len_utf8()..]);
+                if !out.contains(&v) {
+                    out.push(v);
+                }
+            }
+            let all = word.replace(from, &to.to_string());
+            if !out.contains(&all) {
+                out.push(all);
+            }
+        }
+    }
+    out
+}
+
+fn ascii_umlaut_variants(lower: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let pairs = [("ae", "ä"), ("oe", "ö"), ("ue", "ü")];
+    let mut all_replaced = lower.to_owned();
+    let mut count = 0usize;
+    for &(digraph, umlaut) in &pairs {
+        for (pos, _) in lower.match_indices(digraph) {
+            count += 1;
+            if count > 4 {
+                break;
+            }
+            let mut single = String::with_capacity(lower.len());
+            single.push_str(&lower[..pos]);
+            single.push_str(umlaut);
+            single.push_str(&lower[pos + 2..]);
+            if !out.contains(&single) {
+                out.push(single);
+            }
+        }
+        all_replaced = all_replaced.replace(digraph, umlaut);
+    }
+    if all_replaced != lower && !out.contains(&all_replaced) {
+        out.push(all_replaced);
+    }
+    out
+}
+
+const GERMAN_SEPARABLE_PREFIXES: &[&str] = &[
+    "gegenüber",
+    "zusammen",
+    "zurück",
+    "heraus",
+    "herein",
+    "hinaus",
+    "hinein",
+    "vorbei",
+    "voraus",
+    "weiter",
+    "wieder",
+    "statt",
+    "auf",
+    "aus",
+    "bei",
+    "dar",
+    "ein",
+    "fern",
+    "fest",
+    "fort",
+    "heim",
+    "her",
+    "hin",
+    "hoch",
+    "los",
+    "mit",
+    "nach",
+    "teil",
+    "vor",
+    "weg",
+    "ab",
+    "an",
+    "um",
+    "zu",
+];
+
+const GERMAN_IRREGULARS: &[(&str, &str)] = &[
+    // sein
+    ("bin", "sein"),
+    ("bist", "sein"),
+    ("ist", "sein"),
+    ("sind", "sein"),
+    ("seid", "sein"),
+    ("war", "sein"),
+    ("warst", "sein"),
+    ("waren", "sein"),
+    ("wart", "sein"),
+    ("wäre", "sein"),
+    ("wären", "sein"),
+    ("gewesen", "sein"),
+    ("sei", "sein"),
+    // haben
+    ("habe", "haben"),
+    ("hast", "haben"),
+    ("hat", "haben"),
+    ("habt", "haben"),
+    ("hatte", "haben"),
+    ("hattest", "haben"),
+    ("hatten", "haben"),
+    ("hattet", "haben"),
+    ("hätte", "haben"),
+    ("hätten", "haben"),
+    ("gehabt", "haben"),
+    // werden
+    ("werde", "werden"),
+    ("wirst", "werden"),
+    ("wird", "werden"),
+    ("werdet", "werden"),
+    ("wurde", "werden"),
+    ("wurdest", "werden"),
+    ("wurden", "werden"),
+    ("wurdet", "werden"),
+    ("würde", "werden"),
+    ("würden", "werden"),
+    ("geworden", "werden"),
+    ("worden", "werden"),
+    // Modal verbs: können, müssen, dürfen, sollen, wollen, mögen
+    ("kann", "können"),
+    ("kannst", "können"),
+    ("könnt", "können"),
+    ("konnte", "können"),
+    ("konntest", "können"),
+    ("konnten", "können"),
+    ("könnte", "können"),
+    ("könnten", "können"),
+    ("gekonnt", "können"),
+    ("muss", "müssen"),
+    ("muß", "müssen"),
+    ("musst", "müssen"),
+    ("mußt", "müssen"),
+    ("müsst", "müssen"),
+    ("musste", "müssen"),
+    ("musstest", "müssen"),
+    ("mussten", "müssen"),
+    ("müsste", "müssen"),
+    ("gemusst", "müssen"),
+    ("darf", "dürfen"),
+    ("darfst", "dürfen"),
+    ("dürft", "dürfen"),
+    ("durfte", "dürfen"),
+    ("durftest", "dürfen"),
+    ("durften", "dürfen"),
+    ("dürfte", "dürfen"),
+    ("gedurft", "dürfen"),
+    ("soll", "sollen"),
+    ("sollst", "sollen"),
+    ("sollt", "sollen"),
+    ("sollte", "sollen"),
+    ("solltest", "sollen"),
+    ("sollten", "sollen"),
+    ("gesollt", "sollen"),
+    ("will", "wollen"),
+    ("willst", "wollen"),
+    ("wollt", "wollen"),
+    ("wollte", "wollen"),
+    ("wolltest", "wollen"),
+    ("wollten", "wollen"),
+    ("gewollt", "wollen"),
+    ("mag", "mögen"),
+    ("magst", "mögen"),
+    ("mögt", "mögen"),
+    ("mochte", "mögen"),
+    ("mochten", "mögen"),
+    ("möchte", "mögen"),
+    ("möchtest", "mögen"),
+    ("möchten", "mögen"),
+    ("gemocht", "mögen"),
+    // High-frequency strong & irregular verbs
+    ("ging", "gehen"),
+    ("gingst", "gehen"),
+    ("gingen", "gehen"),
+    ("gegangen", "gehen"),
+    ("kam", "kommen"),
+    ("kamst", "kommen"),
+    ("kamen", "kommen"),
+    ("käme", "kommen"),
+    ("gekommen", "kommen"),
+    ("siehst", "sehen"),
+    ("sieht", "sehen"),
+    ("sah", "sehen"),
+    ("sahst", "sehen"),
+    ("sahen", "sehen"),
+    ("gesehen", "sehen"),
+    ("gibst", "geben"),
+    ("gibt", "geben"),
+    ("gab", "geben"),
+    ("gabst", "geben"),
+    ("gaben", "geben"),
+    ("gäbe", "geben"),
+    ("gegeben", "geben"),
+    ("nimmst", "nehmen"),
+    ("nimmt", "nehmen"),
+    ("nahm", "nehmen"),
+    ("nahmst", "nehmen"),
+    ("nahmen", "nehmen"),
+    ("genommen", "nehmen"),
+    ("sprichst", "sprechen"),
+    ("spricht", "sprechen"),
+    ("sprach", "sprechen"),
+    ("sprachst", "sprechen"),
+    ("sprachen", "sprechen"),
+    ("gesprochen", "sprechen"),
+    ("liest", "lesen"),
+    ("las", "lesen"),
+    ("lasen", "lesen"),
+    ("gelesen", "lesen"),
+    ("schrieb", "schreiben"),
+    ("schriebst", "schreiben"),
+    ("schrieben", "schreiben"),
+    ("geschrieben", "schreiben"),
+    ("fährst", "fahren"),
+    ("fährt", "fahren"),
+    ("fuhr", "fahren"),
+    ("fuhrst", "fahren"),
+    ("fuhren", "fahren"),
+    ("gefahren", "fahren"),
+    ("weiß", "wissen"),
+    ("weiss", "wissen"),
+    ("weißt", "wissen"),
+    ("weisst", "wissen"),
+    ("wisst", "wissen"),
+    ("wusste", "wissen"),
+    ("wussten", "wissen"),
+    ("wüsste", "wissen"),
+    ("gewusst", "wissen"),
+    ("dachte", "denken"),
+    ("dachtest", "denken"),
+    ("dachten", "denken"),
+    ("gedacht", "denken"),
+    ("brachte", "bringen"),
+    ("brachtest", "bringen"),
+    ("brachten", "bringen"),
+    ("gebracht", "bringen"),
+    ("stand", "stehen"),
+    ("standst", "stehen"),
+    ("standen", "stehen"),
+    ("gestanden", "stehen"),
+    ("fand", "finden"),
+    ("fandst", "finden"),
+    ("fanden", "finden"),
+    ("gefunden", "finden"),
+    ("blieb", "bleiben"),
+    ("bliebst", "bleiben"),
+    ("blieben", "bleiben"),
+    ("geblieben", "bleiben"),
+    ("lag", "liegen"),
+    ("lagst", "liegen"),
+    ("lagen", "liegen"),
+    ("gelegen", "liegen"),
+    ("trank", "trinken"),
+    ("trankst", "trinken"),
+    ("tranken", "trinken"),
+    ("getrunken", "trinken"),
+    ("isst", "essen"),
+    ("ißt", "essen"),
+    ("aß", "essen"),
+    ("ass", "essen"),
+    ("aßen", "essen"),
+    ("assen", "essen"),
+    ("gegessen", "essen"),
+    ("schläfst", "schlafen"),
+    ("schläft", "schlafen"),
+    ("schlief", "schlafen"),
+    ("schliefen", "schlafen"),
+    ("geschlafen", "schlafen"),
+    ("hilfst", "helfen"),
+    ("hilft", "helfen"),
+    ("half", "helfen"),
+    ("halfen", "helfen"),
+    ("geholfen", "helfen"),
+    ("hältst", "halten"),
+    ("hält", "halten"),
+    ("hielt", "halten"),
+    ("hielten", "halten"),
+    ("gehalten", "halten"),
+    ("lässt", "lassen"),
+    ("läßt", "lassen"),
+    ("ließ", "lassen"),
+    ("liess", "lassen"),
+    ("ließen", "lassen"),
+    ("liessen", "lassen"),
+    ("gelassen", "lassen"),
+    ("läufst", "laufen"),
+    ("läuft", "laufen"),
+    ("lief", "laufen"),
+    ("liefen", "laufen"),
+    ("gelaufen", "laufen"),
+    ("trägst", "tragen"),
+    ("trägt", "tragen"),
+    ("trug", "tragen"),
+    ("trugen", "tragen"),
+    ("getragen", "tragen"),
+    ("triffst", "treffen"),
+    ("trifft", "treffen"),
+    ("traf", "treffen"),
+    ("trafen", "treffen"),
+    ("getroffen", "treffen"),
+    // Irregular adjectives / comparatives / superlatives
+    ("besser", "gut"),
+    ("bessere", "gut"),
+    ("besseren", "gut"),
+    ("besserer", "gut"),
+    ("besseres", "gut"),
+    ("beste", "gut"),
+    ("besten", "gut"),
+    ("bester", "gut"),
+    ("bestes", "gut"),
+    ("bestem", "gut"),
+    ("mehr", "viel"),
+    ("meiste", "viel"),
+    ("meisten", "viel"),
+    ("meister", "viel"),
+    ("meistes", "viel"),
+    ("größer", "groß"),
+    ("größere", "groß"),
+    ("größeren", "groß"),
+    ("größte", "groß"),
+    ("größten", "groß"),
+    ("größter", "groß"),
+    ("größtes", "groß"),
+    ("höher", "hoch"),
+    ("höhere", "hoch"),
+    ("höheren", "hoch"),
+    ("höchste", "hoch"),
+    ("höchsten", "hoch"),
+    ("näher", "nah"),
+    ("nächste", "nah"),
+    ("nächsten", "nah"),
+    ("lieber", "gern"),
+    ("liebste", "gern"),
+    ("liebsten", "gern"),
+    // High-frequency irregular noun plurals
+    ("häuser", "Haus"),
+    ("häusern", "Haus"),
+    ("bücher", "Buch"),
+    ("büchern", "Buch"),
+    ("kinder", "Kind"),
+    ("kindern", "Kind"),
+    ("männer", "Mann"),
+    ("männern", "Mann"),
+    ("frauen", "Frau"),
+    ("studenten", "Student"),
+    ("autos", "Auto"),
+    ("städte", "Stadt"),
+    ("städten", "Stadt"),
+    ("länder", "Land"),
+    ("ländern", "Land"),
+    ("hände", "Hand"),
+    ("händen", "Hand"),
+    ("füße", "Fuß"),
+    ("füßen", "Fuß"),
+    ("wörter", "Wort"),
+    ("wörtern", "Wort"),
+    ("ärzte", "Arzt"),
+    ("ärzten", "Arzt"),
+    ("gäste", "Gast"),
+    ("gästen", "Gast"),
+    ("plätze", "Platz"),
+    ("plätzen", "Platz"),
+    ("sätze", "Satz"),
+    ("sätzen", "Satz"),
+    ("nächte", "Nacht"),
+    ("nächten", "Nacht"),
+    ("bäume", "Baum"),
+    ("bäumen", "Baum"),
+    ("züge", "Zug"),
+    ("zügen", "Zug"),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -678,6 +1344,69 @@ mod tests {
         assert!(inflection_candidates("making").contains(&"make".to_owned()));
         assert!(inflection_candidates("better").contains(&"good".to_owned()));
         assert!(inflection_candidates("children").contains(&"child".to_owned()));
+    }
+
+    #[test]
+    fn german_inflections_sz_umlaut_nouns_verbs_and_adjectives() {
+        // ß <-> ss equivalence
+        assert!(inflection_candidates("Straße").contains(&"Strasse".to_owned()));
+        assert!(inflection_candidates("Strasse").contains(&"Straße".to_owned()));
+        assert!(inflection_candidates("große").contains(&"grosse".to_owned()));
+        assert!(inflection_candidates("grosse").contains(&"große".to_owned()));
+        assert!(inflection_candidates("heißt").contains(&"heisst".to_owned()));
+        assert!(inflection_candidates("heisst").contains(&"heißt".to_owned()));
+
+        // Umlaut ASCII fallback (lower priority)
+        let uebung = inflection_candidates("uebung");
+        assert!(uebung.contains(&"übung".to_owned()));
+        assert!(uebung.contains(&"Übung".to_owned()));
+        let groesser = inflection_candidates("groesser");
+        assert!(groesser.contains(&"größer".to_owned()));
+        assert!(groesser.contains(&"groß".to_owned()));
+
+        // Noun capitalization, plural, genitive & dative plural
+        assert!(inflection_candidates("haus").contains(&"Haus".to_owned()));
+        assert!(inflection_candidates("häuser").contains(&"Haus".to_owned()));
+        assert!(inflection_candidates("Häusern").contains(&"Haus".to_owned()));
+        assert!(inflection_candidates("bücher").contains(&"Buch".to_owned()));
+        assert!(inflection_candidates("kinder").contains(&"Kind".to_owned()));
+        assert!(inflection_candidates("Kindern").contains(&"Kind".to_owned()));
+        assert!(inflection_candidates("frauen").contains(&"Frau".to_owned()));
+        assert!(inflection_candidates("studenten").contains(&"Student".to_owned()));
+        assert!(inflection_candidates("autos").contains(&"Auto".to_owned()));
+        assert!(inflection_candidates("Hauses").contains(&"Haus".to_owned()));
+
+        // Verbs: regular, Partizip II, separable-prefix Partizip II, irregular/modal
+        assert!(inflection_candidates("machte").contains(&"machen".to_owned()));
+        assert!(inflection_candidates("machtest").contains(&"machen".to_owned()));
+        assert!(inflection_candidates("gemacht").contains(&"machen".to_owned()));
+        assert!(inflection_candidates("gelesen").contains(&"lesen".to_owned()));
+        assert!(inflection_candidates("aufgemacht").contains(&"aufmachen".to_owned()));
+        assert!(inflection_candidates("angekommen").contains(&"ankommen".to_owned()));
+        assert!(inflection_candidates("bin").contains(&"sein".to_owned()));
+        assert!(inflection_candidates("gewesen").contains(&"sein".to_owned()));
+        assert!(inflection_candidates("hatte").contains(&"haben".to_owned()));
+        assert!(inflection_candidates("wurde").contains(&"werden".to_owned()));
+        assert!(inflection_candidates("kann").contains(&"können".to_owned()));
+        assert!(inflection_candidates("musste").contains(&"müssen".to_owned()));
+        assert!(inflection_candidates("ging").contains(&"gehen".to_owned()));
+        assert!(inflection_candidates("sprach").contains(&"sprechen".to_owned()));
+        assert!(inflection_candidates("nahm").contains(&"nehmen".to_owned()));
+        assert!(inflection_candidates("wusste").contains(&"wissen".to_owned()));
+        assert!(inflection_candidates("brachte").contains(&"bringen".to_owned()));
+        assert!(inflection_candidates("getroffen").contains(&"treffen".to_owned()));
+
+        // Adjective declensions and irregular comparatives/superlatives
+        for form in ["guten", "guter", "gutes", "gutem", "besser", "besten"] {
+            assert!(
+                inflection_candidates(form).contains(&"gut".to_owned()),
+                "expected `{form}` -> `gut`"
+            );
+        }
+        assert!(inflection_candidates("mehr").contains(&"viel".to_owned()));
+        assert!(inflection_candidates("meisten").contains(&"viel".to_owned()));
+        assert!(inflection_candidates("größer").contains(&"groß".to_owned()));
+        assert!(inflection_candidates("größten").contains(&"groß".to_owned()));
     }
 
     #[test]

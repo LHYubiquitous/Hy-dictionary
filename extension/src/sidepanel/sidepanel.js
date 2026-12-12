@@ -11,6 +11,7 @@
   const {
     getExt,
     sendMessage,
+    copyToClipboard,
     el,
     renderTranslationBlock,
     renderHitCard,
@@ -343,13 +344,9 @@
           .join("\n\n");
       }
       if (!text) return;
-      try {
-        await navigator.clipboard.writeText(text);
-        copyBtn.textContent = "Copied ✓";
-        setTimeout(() => { copyBtn.textContent = "Copy 复制"; }, 1400);
-      } catch {
-        copyBtn.textContent = "Copy failed";
-      }
+      const ok = await copyToClipboard(text);
+      copyBtn.textContent = ok ? "Copied ✓" : "Copy failed";
+      setTimeout(() => { copyBtn.textContent = "Copy 复制"; }, 1400);
     });
 
     bar.appendChild(modeSeg);

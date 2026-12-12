@@ -721,6 +721,18 @@
   font-weight: 600;
 }
 
+.hy-fab-select {
+  width: 100%;
+  font: inherit;
+  font-size: 12px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--hy-border);
+  background: var(--hy-bg);
+  color: var(--hy-text);
+  cursor: pointer;
+}
+
 .hy-seg {
   display: flex;
   gap: 4px;

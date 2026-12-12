@@ -24,6 +24,9 @@ node_modules/
 target/
 dist/
 build/
+/app/src-tauri/gen/
+/app/src-tauri/icons/ios/
+/app/src-tauri/icons/64x64.png
 .env
 .env.*
 !.env.example

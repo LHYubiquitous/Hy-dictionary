@@ -20,6 +20,7 @@
 
   const {
     AI_TASKS,
+    TARGET_LANGUAGES,
     DEFAULT_IMMERSIVE_STYLE,
     normalizeImmersiveStyle,
     applyImmersiveBlockStyle,
@@ -261,21 +262,39 @@
     let dragStartY = 0;
     let dragStartTop = 0;
     let dragged = false;
+    let draggingPointerId = null;
+    fabBtn.style.touchAction = "none";
     fabBtn.addEventListener("pointerdown", (ev) => {
-      if (ev.button !== 0) return;
+      if (ev.pointerType !== "touch" && ev.button !== 0) return;
+      draggingPointerId = ev.pointerId;
       dragStartY = ev.clientY;
       dragStartTop = fabWrap.getBoundingClientRect().top;
       dragged = false;
-      fabBtn.setPointerCapture?.(ev.pointerId);
+      try {
+        fabBtn.setPointerCapture?.(ev.pointerId);
+      } catch {
+        // Safari touch pointers may decline capture on synthetic/edge events.
+      }
     });
     fabBtn.addEventListener("pointermove", (ev) => {
-      if (!ev.buttons) return;
+      if (draggingPointerId === null || ev.pointerId !== draggingPointerId) return;
+      if (ev.pointerType === "mouse" && !ev.buttons) {
+        draggingPointerId = null;
+        return;
+      }
       const dy = ev.clientY - dragStartY;
       if (Math.abs(dy) > 5) dragged = true;
       if (!dragged) return;
       const nextTop = Math.min(window.innerHeight - 54, Math.max(48, dragStartTop + dy));
       fabWrap.style.top = `${Math.round(nextTop)}px`;
     });
+    const endFabDrag = (ev) => {
+      if (draggingPointerId === ev.pointerId) {
+        draggingPointerId = null;
+      }
+    };
+    fabBtn.addEventListener("pointerup", endFabDrag);
+    fabBtn.addEventListener("pointercancel", endFabDrag);
     fabBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
       if (dragged) {
@@ -385,32 +404,34 @@
     dispRow.appendChild(dispSeg);
     fabPanel.appendChild(dispRow);
 
-    // Target language row
+    // Target language dropdown (supports all configured languages cleanly)
     const langRow = el(document, "div", "hy-fab-row");
     langRow.appendChild(el(document, "div", "hy-fab-row-label", "Target 目标语言"));
-    const langSeg = el(document, "div", "hy-seg");
+    const langSelect = el(document, "select", "hy-fab-select");
+    langSelect.setAttribute("aria-label", "Target language");
     const curLang = publicConfig.immersiveTargetLang || "auto";
-    for (const opt of [
-      { id: "auto", label: "Auto" },
-      { id: "zh", label: "中文" },
-      { id: "en", label: "EN" },
-      { id: "ru", label: "RU 俄语" },
-    ]) {
-      const b = el(
-        document,
-        "button",
-        `hy-btn${curLang === opt.id ? " hy-seg-active" : ""}`,
-        opt.label
-      );
-      b.type = "button";
-      b.addEventListener("click", () => {
-        publicConfig.immersiveTargetLang = opt.id;
-        saveUiPrefs({ immersiveTargetLang: opt.id });
-        renderFabPanel(false);
-      });
-      langSeg.appendChild(b);
+    const langOpts = Array.isArray(TARGET_LANGUAGES) && TARGET_LANGUAGES.length > 0
+      ? TARGET_LANGUAGES
+      : [
+          { id: "auto", label: "Auto 自动" },
+          { id: "zh", label: "中文 (简体)" },
+          { id: "en", label: "English 英语" },
+          { id: "de", label: "Deutsch 德语" },
+          { id: "ru", label: "Русский 俄语" },
+        ];
+    for (const opt of langOpts) {
+      const optionEl = el(document, "option", "", opt.label);
+      optionEl.value = opt.id;
+      if (curLang === opt.id) optionEl.selected = true;
+      langSelect.appendChild(optionEl);
     }
-    langRow.appendChild(langSeg);
+    langSelect.value = curLang;
+    langSelect.addEventListener("change", () => {
+      const nextLang = langSelect.value || "auto";
+      publicConfig.immersiveTargetLang = nextLang;
+      saveUiPrefs({ immersiveTargetLang: nextLang });
+    });
+    langRow.appendChild(langSelect);
     fabPanel.appendChild(langRow);
 
     // Quick translation style controls (preset, font size, color swatches)
@@ -1588,12 +1609,11 @@
     hideAll();
   });
 
-  document.addEventListener("mouseup", (ev) => {
-    if (ev.button !== 0) return;
-    if (eventIsInsideHost(ev)) return;
-    if (isCurrentSiteBlocked()) return;
-    if (isEditableTarget(ev.target)) return;
+  let touchSelectionTimer = null;
+  let lastTouchAt = 0;
 
+  function triggerFromCurrentSelection(delayMs = 10) {
+    if (isCurrentSiteBlocked()) return;
     const triggers = publicConfig.triggers || { icon: true, shortcut: true, instant: false };
     if (!triggers.icon && !triggers.instant) return;
 
@@ -1609,7 +1629,40 @@
       } else if (triggers.icon) {
         showTrigger(sel.text, sel.rect);
       }
-    }, 10);
+    }, delayMs);
+  }
+
+  document.addEventListener("touchstart", (ev) => {
+    lastTouchAt = Date.now();
+    if (eventIsInsideHost(ev)) return;
+    hideAll();
+  }, { passive: true });
+
+  document.addEventListener("touchend", (ev) => {
+    lastTouchAt = Date.now();
+    if (eventIsInsideHost(ev)) return;
+    if (isEditableTarget(ev.target)) return;
+    triggerFromCurrentSelection(80);
+  }, { passive: true });
+
+  // iOS / iPadOS Safari adjusts text selection handles via selectionchange after touchend.
+  document.addEventListener("selectionchange", () => {
+    if (Date.now() - lastTouchAt > 4000) return;
+    if (isCurrentSiteBlocked()) return;
+    if (touchSelectionTimer) clearTimeout(touchSelectionTimer);
+    touchSelectionTimer = setTimeout(() => {
+      touchSelectionTimer = null;
+      if (cardEl && !cardEl.classList.contains("hy-hidden")) return;
+      triggerFromCurrentSelection(0);
+    }, 260);
+  });
+
+  document.addEventListener("mouseup", (ev) => {
+    if (ev.button !== 0) return;
+    if (eventIsInsideHost(ev)) return;
+    if (isCurrentSiteBlocked()) return;
+    if (isEditableTarget(ev.target)) return;
+    triggerFromCurrentSelection(10);
   });
 
   document.addEventListener("keydown", (ev) => {
@@ -1647,6 +1700,13 @@
   });
 
   if (ext?.runtime?.onMessage) {
+    const isPromiseBrowser = Boolean(globalThis.browser?.runtime?.onMessage);
+    const reply = (payload, sendResponse) => {
+      if (isPromiseBrowser) return Promise.resolve(payload);
+      sendResponse?.(payload);
+      return false;
+    };
+
     ext.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (message?.type === "HY_SHOW_LOOKUP") {
         const q = normalizeSelectionText(message.query || "");
@@ -1654,14 +1714,12 @@
           const sel = readCurrentSelection();
           openLookupCard(q, sel?.rect || null, "auto");
         }
-        sendResponse?.({ ok: true });
-        return false;
+        return reply({ ok: true }, sendResponse);
       }
       if (message?.type === "HY_TOGGLE_PAGE_TRANSLATE") {
-        if (!IS_TOP_FRAME) return false;
+        if (!IS_TOP_FRAME) return undefined;
         const state = togglePageTranslation();
-        sendResponse?.({ ok: true, ...state });
-        return false;
+        return reply({ ok: true, ...state }, sendResponse);
       }
       if (message?.type === "HY_SET_PAGE_TRANSLATE") {
         const wantActive = Boolean(message.active);
@@ -1670,38 +1728,41 @@
         } else if (!wantActive && pageTrActive) {
           stopPageTranslation({ broadcast: false });
         }
-        sendResponse?.({
-          ok: true,
-          active: pageTrActive,
-          done: pageTrDone,
-          total: pageTrTotal,
-          displayMode: pageTrDisplayMode,
-        });
-        return false;
+        return reply(
+          {
+            ok: true,
+            active: pageTrActive,
+            done: pageTrDone,
+            total: pageTrTotal,
+            displayMode: pageTrDisplayMode,
+          },
+          sendResponse
+        );
       }
       if (message?.type === "HY_GET_PAGE_TRANSLATE_STATE") {
-        if (!IS_TOP_FRAME) return false;
-        sendResponse?.({
-          ok: true,
-          active: pageTrActive,
-          done: pageTrDone,
-          total: pageTrTotal,
-          displayMode: pageTrDisplayMode,
-          fabVisible: !fabDismissedForTab && publicConfig.immersiveFabState === "visible",
-          fabState: fabDismissedForTab ? "hidden" : publicConfig.immersiveFabState,
-        });
-        return false;
+        if (!IS_TOP_FRAME) return undefined;
+        return reply(
+          {
+            ok: true,
+            active: pageTrActive,
+            done: pageTrDone,
+            total: pageTrTotal,
+            displayMode: pageTrDisplayMode,
+            fabVisible: !fabDismissedForTab && publicConfig.immersiveFabState === "visible",
+            fabState: fabDismissedForTab ? "hidden" : publicConfig.immersiveFabState,
+          },
+          sendResponse
+        );
       }
       if (message?.type === "HY_SHOW_FAB") {
-        if (!IS_TOP_FRAME) return false;
+        if (!IS_TOP_FRAME) return undefined;
         fabDismissedForTab = false;
         publicConfig.immersiveFabState = "visible";
         publicConfig.immersiveFabEnabled = true;
         syncFabVisibility();
-        sendResponse?.({ ok: true, fabState: "visible" });
-        return false;
+        return reply({ ok: true, fabState: "visible" }, sendResponse);
       }
-      return false;
+      return undefined;
     });
   }
 

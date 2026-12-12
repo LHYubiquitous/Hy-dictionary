@@ -17,6 +17,22 @@
     { id: "slang", label: "Slang 俚语" },
   ];
 
+  const TARGET_LANGUAGES = Object.freeze([
+    { id: "auto", label: "Auto 自动" },
+    { id: "zh", label: "中文 (简体)" },
+    { id: "zh-TW", label: "中文 (繁體)" },
+    { id: "en", label: "English 英语" },
+    { id: "de", label: "Deutsch 德语" },
+    { id: "ru", label: "Русский 俄语" },
+    { id: "ja", label: "日本語 日语" },
+    { id: "ko", label: "한국어 韩语" },
+    { id: "fr", label: "Français 法语" },
+    { id: "es", label: "Español 西班牙语" },
+    { id: "it", label: "Italiano 意大利语" },
+    { id: "pt", label: "Português 葡萄牙语" },
+    { id: "ar", label: "العربية 阿拉伯语" },
+  ]);
+
   function getExt() {
     return root.browser ?? root.chrome ?? null;
   }
@@ -210,19 +226,89 @@
     // "plain" keeps clean borderless text with marginTop: 4px
   }
 
+  const GERMAN_STRONG_WORDS = new Set([
+    "der", "das", "und", "ist", "sind", "nicht", "mit", "auf", "für", "von", "zu", "den", "dem",
+    "des", "ein", "eine", "einen", "einem", "einer", "ich", "wir", "sie", "auch", "aber", "oder",
+    "wenn", "dass", "wird", "werden", "haben", "habe", "sein", "kann", "muss", "wurde", "sehr",
+    "noch", "schon", "hier", "heute", "diese", "dieser", "dieses", "durch", "unter", "zwischen",
+    "wie", "weil", "nach", "bei", "aus", "über", "vor", "zum", "zur", "kein", "keine", "keinen",
+    "keinem", "keiner", "mein", "meine", "meinen", "dein", "deine", "gibt", "geht", "machen",
+    "bitte", "danke", "hallo", "guten", "morgen", "abend", "würde", "können", "müssen", "möchte",
+    "immer", "wieder", "etwas", "nichts", "alles", "viele", "mehr", "sondern", "jedoch", "obwohl",
+    "damit", "sodass", "während", "gegen", "ohne", "seit", "bis", "warum", "woher", "wohin",
+    "buch", "straße", "übung", "größe",
+  ]);
+
+  const GERMAN_SOFT_WORDS = new Set([
+    "die", "was", "war", "hat", "bin", "du", "er", "es", "ihr", "als", "um", "im", "am", "ins",
+    "vom", "beim", "mir", "mich", "dir", "dich", "uns", "euch", "ihm", "ihn", "tag", "alle",
+  ]);
+
+  const ENGLISH_STOPWORDS = new Set([
+    "the", "and", "is", "are", "that", "with", "this", "from", "have", "has", "had", "for", "not",
+    "you", "your", "they", "their", "them", "would", "could", "should", "about", "into", "which",
+    "there", "where", "what", "when", "while", "because", "through", "before", "after", "between",
+    "these", "those", "been", "being", "were", "will", "does", "did", "we", "she", "he", "his",
+    "her", "our", "its", "of", "to", "it", "but", "or", "if", "very", "just", "only", "also",
+    "more", "most", "some", "many", "other", "than", "then", "him", "out", "over", "under",
+    "again", "here", "how", "why", "who", "all", "any", "both", "each", "few", "such", "own",
+    "same", "too", "can", "may", "might", "must", "don't", "doesn't", "didn't", "won't", "can't",
+    "isn't", "aren't", "i'm", "it's", "we're", "they're", "hello", "please", "thank", "thanks",
+  ]);
+
+  function isGermanLatin(text) {
+    const words = (String(text || "").match(/[A-Za-z\u00C0-\u024F]+(?:['’][A-Za-z\u00C0-\u024F]+)*/g) || [])
+      .map((w) => w.replace(/’/g, "'").toLowerCase());
+    if (!words.length) return false;
+    if (words.length === 1 && (words[0] === "über" || words[0] === "naïve" || words[0] === "café" || words[0] === "résumé")) {
+      return false;
+    }
+    let deScore = 0;
+    let enScore = 0;
+    for (const w of words) {
+      if (w.includes("ß")) deScore += 4;
+      else if (w !== "über" && /[äöü]/.test(w)) deScore += 2;
+      if (GERMAN_STRONG_WORDS.has(w)) deScore += 2;
+      else if (GERMAN_SOFT_WORDS.has(w)) deScore += 1;
+      if (ENGLISH_STOPWORDS.has(w)) enScore += 2;
+      if (
+        (w.length >= 7 && w.endsWith("ung")) ||
+        (w.length >= 6 && (w.endsWith("heit") || w.endsWith("keit") || w.endsWith("schaft")))
+      ) {
+        deScore += 2;
+      }
+    }
+    return deScore >= 2 && deScore > enScore;
+  }
+
   function detectScriptLang(text) {
     let cjk = 0;
+    let kana = 0;
+    let hangul = 0;
     let cyrillic = 0;
+    let arabic = 0;
     let latin = 0;
     for (const ch of String(text || "")) {
       const code = ch.codePointAt(0);
-      if (code >= 0x4e00 && code <= 0x9fff) cjk += 1;
+      if ((code >= 0x3040 && code <= 0x30ff) || (code >= 0x31f0 && code <= 0x31ff)) kana += 1;
+      else if ((code >= 0xac00 && code <= 0xd7af) || (code >= 0x1100 && code <= 0x11ff)) hangul += 1;
+      else if (code >= 0x4e00 && code <= 0x9fff) cjk += 1;
       else if (code >= 0x0400 && code <= 0x04ff) cyrillic += 1;
-      else if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) latin += 1;
+      else if (code >= 0x0600 && code <= 0x06ff) arabic += 1;
+      else if (
+        (code >= 65 && code <= 90) ||
+        (code >= 97 && code <= 122) ||
+        (code >= 0x00c0 && code <= 0x024f)
+      ) {
+        latin += 1;
+      }
     }
+    if (kana > 0 && kana + cjk >= latin) return "ja";
+    if (hangul > 0 && hangul >= latin) return "ko";
     if (cjk > 0 && cjk * 2 >= latin + cyrillic) return "zh";
     if (cyrillic > 0 && cyrillic >= latin) return "ru";
-    if (latin > 0) return "en";
+    if (arabic > 0 && arabic >= latin) return "ar";
+    if (latin > 0) return isGermanLatin(text) ? "de" : "en";
     return "other";
   }
 
@@ -231,9 +317,9 @@
   }
 
   /**
-   * Filters prose paragraphs suitable for immersive EN/RU/ZH page translation.
+   * Filters prose paragraphs suitable for immersive multilingual page translation.
    * Rejects pure numbers, URLs, file paths, and pure code/symbol lines while supporting
-   * modern SPA text blocks across English, Russian (Cyrillic), and Chinese sites.
+   * modern SPA text blocks across EN/DE/RU/JA/KO/ZH/etc. sites.
    */
   function isTranslatableParagraph(raw, targetLang = "auto") {
     const text = String(raw || "").replace(/\s+/g, " ").trim();
@@ -242,30 +328,58 @@
     if (/^(https?:\/\/\S+|\S+@\S+\.\S+|\/[\w./-]+)$/i.test(text)) return false;
 
     let cjk = 0;
+    let kana = 0;
+    let hangul = 0;
     let cyrillic = 0;
+    let arabic = 0;
     let latin = 0;
     let codeSymbols = 0;
     for (const ch of text) {
       const code = ch.codePointAt(0);
-      if (code >= 0x4e00 && code <= 0x9fff) cjk += 1;
+      if ((code >= 0x3040 && code <= 0x30ff) || (code >= 0x31f0 && code <= 0x31ff)) kana += 1;
+      else if ((code >= 0xac00 && code <= 0xd7af) || (code >= 0x1100 && code <= 0x11ff)) hangul += 1;
+      else if (code >= 0x4e00 && code <= 0x9fff) cjk += 1;
       else if (code >= 0x0400 && code <= 0x04ff) cyrillic += 1;
-      else if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) latin += 1;
-      else if ("{}[]();=<>`\\|".includes(ch)) codeSymbols += 1;
+      else if (code >= 0x0600 && code <= 0x06ff) arabic += 1;
+      else if (
+        (code >= 65 && code <= 90) ||
+        (code >= 97 && code <= 122) ||
+        (code >= 0x00c0 && code <= 0x024f)
+      ) {
+        latin += 1;
+      } else if ("{}[]();=<>`\\|".includes(ch)) {
+        codeSymbols += 1;
+      }
     }
-    const alphaLetters = latin + cyrillic;
-    if (cjk === 0 && alphaLetters < 3) return false;
+    const alphaLetters = latin + cyrillic + arabic;
+    const ideographs = cjk + kana + hangul;
+    if (ideographs === 0 && alphaLetters < 3) return false;
     // Skip short single-token UI badges/acronyms like "OK", "ID", "v1"
-    if (cjk === 0 && alphaLetters < 4 && !/\s/.test(text)) return false;
-    // Skip obvious code snippets (high brace/operator density with no CJK/Cyrillic)
-    if (cjk === 0 && cyrillic === 0 && codeSymbols >= 4 && codeSymbols / text.length > 0.12) return false;
+    if (ideographs === 0 && alphaLetters < 4 && !/\s/.test(text)) return false;
+    // Skip obvious code snippets (high brace/operator density with no CJK/Cyrillic/Kana/Hangul)
+    if (ideographs === 0 && cyrillic === 0 && arabic === 0 && codeSymbols >= 4 && codeSymbols / text.length > 0.12) {
+      return false;
+    }
 
-    if (targetLang === "zh" && cjk > 0 && alphaLetters < 12 && isPrimarilyChineseText(text)) {
+    if (targetLang === "zh" && cjk > 0 && kana === 0 && alphaLetters < 12 && isPrimarilyChineseText(text)) {
       return false;
     }
-    if (targetLang === "en" && cjk === 0 && cyrillic === 0) {
+    if (targetLang === "en" && ideographs === 0 && cyrillic === 0 && arabic === 0 && detectScriptLang(text) === "en") {
       return false;
     }
-    if (targetLang === "ru" && cyrillic > 0 && cjk === 0 && latin < 12) {
+    if (targetLang === "de" && ideographs === 0 && cyrillic === 0 && arabic === 0 && detectScriptLang(text) === "de") {
+      return false;
+    }
+    if (targetLang === "ru" && cyrillic > 0 && ideographs === 0 && latin < 12) {
+      return false;
+    }
+    if (targetLang === "ja" && kana > 0 && latin < 12) {
+      return false;
+    }
+    if (targetLang === "ko" && hangul > 0 && latin < 12) {
+      return false;
+    }
+    if (targetLang === "ar" && arabic > 0 && latin < 12) {
       return false;
     }
     return true;
@@ -741,6 +855,7 @@
 
   root.__HY_SHARED__ = Object.freeze({
     AI_TASKS,
+    TARGET_LANGUAGES,
     DEFAULT_IMMERSIVE_STYLE,
     normalizeImmersiveStyle,
     applyImmersiveBlockStyle,

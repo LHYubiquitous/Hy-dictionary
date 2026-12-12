@@ -41,6 +41,48 @@ struct OkResponse {
     ok: Option<bool>,
 }
 
+#[cfg(target_os = "android")]
+#[derive(serde::Serialize)]
+struct DisplayNamePayload<'a> {
+    uri: &'a str,
+}
+
+#[cfg(target_os = "android")]
+#[derive(serde::Deserialize)]
+struct DisplayNameResponse {
+    name: Option<String>,
+}
+
+#[cfg(target_os = "android")]
+#[derive(serde::Serialize)]
+struct ShareExportPayload<'a> {
+    filename: &'a str,
+    content: &'a str,
+    mime: &'a str,
+}
+
+#[cfg(target_os = "android")]
+#[derive(serde::Deserialize)]
+struct Ct2StatusResponse {
+    available: bool,
+}
+
+#[cfg(target_os = "android")]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Ct2TranslatePayload<'a> {
+    model_dir: &'a str,
+    spm_path: &'a str,
+    target_prefix: &'a str,
+    sentences: &'a [String],
+}
+
+#[cfg(target_os = "android")]
+#[derive(serde::Deserialize)]
+struct Ct2TranslateResponse {
+    translations: Vec<String>,
+}
+
 /// Initializes the `hy-mobile` Tauri plugin.
 /// On Android, attaches to Kotlin `dev.hy.dictionary.HyMobilePlugin`.
 pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
@@ -143,6 +185,122 @@ pub fn android_clear_secret(service: &str, account: &str) -> Result<(), String> 
         )
         .map(|_| ())
         .map_err(|e| format!("Android Keystore clear failed: {e}"))
+}
+
+/// Resolves the human-readable `OpenableColumns.DISPLAY_NAME` for an Android SAF `content://` URI.
+/// Returns `None` on non-Android targets or when the query is unavailable.
+pub fn resolve_display_name(uri: &str) -> Option<String> {
+    #[cfg(target_os = "android")]
+    {
+        if !uri.trim().starts_with("content://") {
+            return None;
+        }
+        let handle = ANDROID_HANDLE.get()?;
+        let resp = handle
+            .run_mobile_plugin::<DisplayNameResponse>(
+                "resolveDisplayName",
+                DisplayNamePayload { uri: uri.trim() },
+            )
+            .ok()?;
+        return resp
+            .name
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = uri;
+        None
+    }
+}
+
+/// Shares an exported bilingual `.md`/`.html` file via Android's native `FileProvider` Share Sheet.
+/// Returns `Ok(true)` when handled natively on Android, or `Ok(false)` on other platforms.
+pub fn share_export_file(filename: &str, content: &str, mime: &str) -> Result<bool, String> {
+    #[cfg(target_os = "android")]
+    {
+        let handle = ANDROID_HANDLE
+            .get()
+            .ok_or_else(|| "Android share bridge is not initialized".to_owned())?;
+        handle
+            .run_mobile_plugin::<OkResponse>(
+                "shareExportFile",
+                ShareExportPayload {
+                    filename,
+                    content,
+                    mime,
+                },
+            )
+            .map(|_| true)
+            .map_err(|e| format!("Android file share failed: {e}"))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (filename, content, mime);
+        Ok(false)
+    }
+}
+
+/// Returns true when the native Android CTranslate2 + SentencePiece library (`libhy_ct2.so`) is loaded.
+pub fn android_ct2_available() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        let Some(handle) = ANDROID_HANDLE.get() else {
+            return false;
+        };
+        handle
+            .run_mobile_plugin::<Ct2StatusResponse>("ct2Status", serde_json::json!({}))
+            .map(|r| r.available)
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        false
+    }
+}
+
+/// Runs batched on-device CTranslate2 + SentencePiece translation on Android.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn android_ct2_translate_batch(
+    model_dir: &str,
+    spm_path: &str,
+    target_prefix: &str,
+    sentences: &[String],
+) -> Result<Vec<String>, String> {
+    #[cfg(target_os = "android")]
+    {
+        let handle = ANDROID_HANDLE
+            .get()
+            .ok_or_else(|| "Android CTranslate2 bridge is not initialized".to_owned())?;
+        let resp = handle
+            .run_mobile_plugin::<Ct2TranslateResponse>(
+                "ct2TranslateBatch",
+                Ct2TranslatePayload {
+                    model_dir,
+                    spm_path,
+                    target_prefix,
+                    sentences,
+                },
+            )
+            .map_err(|e| format!("Android CTranslate2 failed: {e}"))?;
+        Ok(resp.translations)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (model_dir, spm_path, target_prefix, sentences);
+        Err("Native Android CTranslate2 engine is only available on Android.".to_owned())
+    }
+}
+
+/// Releases cached native CTranslate2 translators on Android (e.g. after removing an offline pack).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn android_ct2_clear_cache() {
+    #[cfg(target_os = "android")]
+    {
+        if let Some(handle) = ANDROID_HANDLE.get() {
+            let _ = handle.run_mobile_plugin::<OkResponse>("ct2ClearCache", serde_json::json!({}));
+        }
+    }
 }
 
 /// Decodes percent-encoded UTF-8 query values (e.g. `back%20out%20of` or `back+out+of`).

@@ -77,11 +77,63 @@ fn build_tls_config() -> rustls::ClientConfig {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let _ = rustls::crypto::ring::default_provider().install_default();
     let root_store = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    rustls::ClientConfig::builder_with_provider(provider)
+    let mut cfg = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .expect("rustls default protocol versions")
         .with_root_certificates(root_store)
-        .with_no_client_auth()
+        .with_no_client_auth();
+    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    cfg
+}
+
+fn strip_url_queries(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(scheme_idx) = rest.find("http://").or_else(|| rest.find("https://")) {
+        out.push_str(&rest[..scheme_idx]);
+        let after_scheme = &rest[scheme_idx..];
+        let url_end = after_scheme
+            .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '"' | '\'' | ','))
+            .unwrap_or(after_scheme.len());
+        let url_part = &after_scheme[..url_end];
+        if let Some(q_idx) = url_part.find('?') {
+            out.push_str(&url_part[..q_idx]);
+        } else {
+            out.push_str(url_part);
+        }
+        rest = &after_scheme[url_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Returns a concise, URL-query-free root cause string for a `reqwest::Error`.
+pub fn describe_reqwest_error(e: &reqwest::Error) -> String {
+    if e.is_timeout() {
+        return "request timed out".to_owned();
+    }
+    let mut deepest: Option<String> = None;
+    let mut src: Option<&dyn std::error::Error> = std::error::Error::source(e);
+    while let Some(inner) = src {
+        let msg = inner.to_string();
+        if !msg.trim().is_empty() {
+            deepest = Some(msg);
+        }
+        src = inner.source();
+    }
+    let raw = deepest.unwrap_or_else(|| {
+        if e.is_connect() {
+            "connection error".to_owned()
+        } else {
+            e.to_string()
+        }
+    });
+    let cleaned = strip_url_queries(raw.trim());
+    if cleaned.is_empty() {
+        "connection error".to_owned()
+    } else {
+        cleaned
+    }
 }
 
 fn build_client(no_proxy: bool) -> Result<reqwest::Client, String> {
@@ -137,12 +189,12 @@ pub fn get_bytes(
             .timeout(timeout)
             .send()
             .await
-            .map_err(|e| format!("HTTP GET error: {e}"))?;
+            .map_err(|e| format!("HTTP GET error: {}", describe_reqwest_error(&e)))?;
         let status = resp.status().as_u16();
         let body = resp
             .bytes()
             .await
-            .map_err(|e| format!("HTTP response read error: {e}"))?
+            .map_err(|e| format!("HTTP response read error: {}", describe_reqwest_error(&e)))?
             .to_vec();
         Ok(HttpResponse { status, body })
     })
@@ -172,12 +224,12 @@ pub fn post_json(
             .body(payload)
             .send()
             .await
-            .map_err(|e| format!("HTTP POST error: {e}"))?;
+            .map_err(|e| format!("HTTP POST error: {}", describe_reqwest_error(&e)))?;
         let status = resp.status().as_u16();
         let bytes = resp
             .bytes()
             .await
-            .map_err(|e| format!("HTTP response read error: {e}"))?
+            .map_err(|e| format!("HTTP response read error: {}", describe_reqwest_error(&e)))?
             .to_vec();
         Ok(HttpResponse {
             status,
@@ -277,6 +329,110 @@ where
     })
 }
 
+pub const DOWNLOAD_CANCELLED_ERR: &str = "Download cancelled";
+
+async fn await_or_cancel<T, F>(
+    fut: F,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<T, String>
+where
+    F: std::future::Future<Output = T>,
+{
+    let Some(flag) = cancel else {
+        return Ok(fut.await);
+    };
+    let mut fut = Box::pin(fut);
+    loop {
+        if flag.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(DOWNLOAD_CANCELLED_ERR.to_owned());
+        }
+        match tokio::time::timeout(Duration::from_millis(100), fut.as_mut()).await {
+            Ok(val) => return Ok(val),
+            Err(_) => continue,
+        }
+    }
+}
+
+/// Streams an HTTP(S) GET response directly to `dest` on disk while invoking `on_progress`
+/// with `(downloaded_bytes, total_bytes)` and computing a streaming SHA-256 hex digest.
+/// When `cancel` is set to `true`, aborts promptly (<= 100 ms) and returns `DOWNLOAD_CANCELLED_ERR`.
+pub fn download_to_file_with_progress<F>(
+    url: &str,
+    dest: &std::path::Path,
+    timeout_secs: u64,
+    max_bytes: u64,
+    no_proxy: bool,
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    mut on_progress: F,
+) -> Result<(u64, String), String>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    use std::io::{BufWriter, Write};
+    use std::sync::atomic::Ordering;
+
+    if cancel.as_deref().is_some_and(|f| f.load(Ordering::Relaxed)) {
+        return Err(DOWNLOAD_CANCELLED_ERR.to_owned());
+    }
+
+    let c = client(no_proxy)?;
+    let url = url.to_owned();
+    let dest = dest.to_path_buf();
+    let timeout = Duration::from_secs(timeout_secs.max(5));
+
+    runtime()?.block_on(async move {
+        let mut resp = await_or_cancel(
+            c.get(&url).timeout(timeout).send(),
+            cancel.as_deref(),
+        )
+        .await?
+        .map_err(|e| format!("Download request failed: {e}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(format!("Download failed with HTTP {}", status.as_u16()));
+        }
+        let total = resp.content_length();
+        if let Some(len) = total {
+            if len > max_bytes {
+                return Err(format!("Pack exceeds maximum allowed size ({max_bytes} bytes)"));
+            }
+        }
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create dir: {e}"))?;
+        }
+        let file = std::fs::File::create(&dest)
+            .map_err(|e| format!("Failed to create staging file: {e}"))?;
+        let mut writer = BufWriter::with_capacity(128 * 1024, file);
+        let mut hasher = crate::dict_packs::Sha256::new();
+        let mut downloaded = 0u64;
+
+        on_progress(0, total);
+        while let Some(chunk) = await_or_cancel(resp.chunk(), cancel.as_deref())
+            .await?
+            .map_err(|e| format!("Download stream interrupted: {e}"))?
+        {
+            if cancel.as_deref().is_some_and(|f| f.load(Ordering::Relaxed)) {
+                return Err(DOWNLOAD_CANCELLED_ERR.to_owned());
+            }
+            downloaded = downloaded
+                .checked_add(chunk.len() as u64)
+                .ok_or_else(|| "Download size overflow".to_owned())?;
+            if downloaded > max_bytes {
+                return Err(format!("Pack exceeds maximum allowed size ({max_bytes} bytes)"));
+            }
+            writer
+                .write_all(&chunk)
+                .map_err(|e| format!("Failed writing staging file: {e}"))?;
+            hasher.update(&chunk);
+            on_progress(downloaded, total);
+        }
+        writer
+            .flush()
+            .map_err(|e| format!("Failed flushing staging file: {e}"))?;
+        Ok((downloaded, hasher.finalize_hex()))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -372,5 +528,26 @@ mod tests {
         assert_eq!(sse_lines[1], "data: [DONE]");
 
         server.join().unwrap();
+    }
+
+    #[test]
+    fn strip_url_queries_removes_sensitive_query_strings_and_timeout_errors_are_concise() {
+        let cleaned = strip_url_queries(
+            "error sending request for url (https://api.mymemory.translated.net/get?q=secret&langpair=en|zh)",
+        );
+        assert_eq!(
+            cleaned,
+            "error sending request for url (https://api.mymemory.translated.net/get)"
+        );
+        assert!(!cleaned.contains("secret"));
+
+        // Exercise describe_reqwest_error on an actual unreachable local port (connection refused).
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let url = format!("http://{addr}/translate?key=supersecret");
+        let err = get_bytes(&url, &[], 3, true).unwrap_err();
+        assert!(err.starts_with("HTTP GET error: "), "got: {err}");
+        assert!(!err.contains("supersecret"), "error leaked query: {err}");
     }
 }

@@ -1,0 +1,321 @@
+/**
+ * Behavioral Node VM tests for Tauri 2 native drag-and-drop in photo_doc.js.
+ * Verifies:
+ *  1. Document workspace drag enter/over/leave highlights #doc-dropzone & #doc-view
+ *  2. Dropping a .md file in Document workspace invokes load_text_document and renders it
+ *  3. Dropping a .pdf file in Document workspace opens it via __hyPdfReader.openFromPath
+ *  4. Failed PDF drop restores #doc-dropzone when no document is active
+ *  5. Photo workspace drag enter/drop invokes load_local_photo_bytes and passes File into loadPhotoFile
+ *  6. Photo workspace rejects .svg drop without calling backend
+ *  7. Drops are ignored while in Dictionary workspace or when Settings modal is open
+ */
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const html = fs.readFileSync(path.join(root, "ui", "index.html"), "utf8");
+const photoDocJs = fs.readFileSync(path.join(root, "ui", "photo_doc.js"), "utf8");
+
+class MockElement {
+  constructor(tag, id = "") {
+    this.tagName = tag.toUpperCase();
+    this.id = id;
+    this.className = "";
+    this.textContent = "";
+    this.value = "";
+    this.title = "";
+    this.type = "";
+    this.src = "";
+    this.disabled = false;
+    this.checked = false;
+    this.children = [];
+    this.attributes = new Map();
+    this.dataset = {};
+    this.style = {};
+    this.listeners = new Map();
+    this.classList = {
+      add: (...cls) => {
+        const set = new Set(this.className.split(/\s+/).filter(Boolean));
+        cls.forEach((c) => set.add(c));
+        this.className = [...set].join(" ");
+      },
+      remove: (...cls) => {
+        const set = new Set(this.className.split(/\s+/).filter(Boolean));
+        cls.forEach((c) => set.delete(c));
+        this.className = [...set].join(" ");
+      },
+      toggle: (c, force) => {
+        const set = new Set(this.className.split(/\s+/).filter(Boolean));
+        const has = set.has(c);
+        const on = force === undefined ? !has : Boolean(force);
+        if (on) set.add(c);
+        else set.delete(c);
+        this.className = [...set].join(" ");
+      },
+      contains: (c) => this.className.split(/\s+/).includes(c),
+    };
+  }
+  get childElementCount() {
+    return this.children.length;
+  }
+  append(...nodes) {
+    for (const n of nodes) this.children.push(n);
+  }
+  replaceChildren(...nodes) {
+    this.children = [...nodes];
+  }
+  setAttribute(k, v) {
+    this.attributes.set(k, String(v));
+  }
+  removeAttribute(k) {
+    this.attributes.delete(k);
+  }
+  getAttribute(k) {
+    return this.attributes.get(k);
+  }
+  addEventListener(ev, fn) {
+    if (!this.listeners.has(ev)) this.listeners.set(ev, []);
+    this.listeners.get(ev).push(fn);
+  }
+  querySelector() {
+    return null;
+  }
+  querySelectorAll() {
+    return [];
+  }
+  contains(other) {
+    return other === this || this.children.includes(other);
+  }
+  click() {
+    const fns = this.listeners.get("click") || [];
+    for (const fn of fns) fn({ target: this, preventDefault() {}, stopPropagation() {} });
+  }
+}
+
+// Create mock elements for all IDs present in index.html
+const byId = new Map();
+for (const m of html.matchAll(/\bid="([^"]+)"/g)) {
+  const id = m[1];
+  const el = new MockElement("div", id);
+  if (id === "settings-modal" || id === "photo-view" || id === "doc-view" || id === "doc-error-bar" || id === "doc-reader") {
+    el.classList.add("hidden");
+  }
+  byId.set(id, el);
+}
+
+const invokes = [];
+let pdfActive = false;
+let pdfOpenShouldFail = false;
+const pdfOpenedPaths = [];
+let nativeDragHandler = null;
+const loadedPhotoFiles = [];
+
+const sandbox = {
+  console,
+  setTimeout,
+  clearTimeout,
+  Uint8Array,
+  ArrayBuffer,
+  File: class MockFile {
+    constructor(parts, name, opts = {}) {
+      this.parts = parts;
+      this.name = name;
+      this.type = opts.type || "";
+    }
+  },
+  FileReader: class MockFileReader {
+    readAsDataURL(file) {
+      loadedPhotoFiles.push(file);
+      this.result = "data:image/png;base64,iVBORw0KGgo=";
+      if (this.onload) this.onload();
+    }
+  },
+  Image: class MockImage {
+    set src(_) {
+      this.naturalWidth = 100;
+      this.naturalHeight = 80;
+      if (this.onload) this.onload();
+    }
+  },
+  localStorage: {
+    getItem: () => null,
+    setItem: () => {},
+  },
+  document: {
+    body: new MockElement("body"),
+    getElementById: (id) => {
+      if (!byId.has(id)) byId.set(id, new MockElement("div", id));
+      return byId.get(id);
+    },
+    createElement: (tag) => {
+      const el = new MockElement(tag);
+      if (tag === "canvas") {
+        el.getContext = () => ({
+          fillStyle: "",
+          fillRect() {},
+          drawImage() {},
+        });
+        el.toDataURL = () => "data:image/jpeg;base64,/9j/4AAQSkZJRg==";
+      }
+      return el;
+    },
+    createTextNode: (t) => ({ textContent: String(t) }),
+    addEventListener: () => {},
+  },
+  window: null,
+};
+sandbox.window = sandbox;
+
+sandbox.__hyUi = {
+  invoke: async (cmd, args) => {
+    invokes.push({ cmd, args });
+    if (cmd === "load_text_document") {
+      if (args.path.endsWith(".bad")) {
+        throw new Error("Unsupported file format '.bad'. Supported: .pdf, .md, .markdown, .txt, .html, .htm.");
+      }
+      return {
+        title: path.basename(args.path),
+        format: "markdown",
+        doc_hash: "0123456789abcdef",
+        blocks: [
+          { id: 0, kind: "paragraph", level: 0, prefix: "", lang: "", text: "Hello dropped doc.", rows: [], translatable: true, hash: "aaaa" },
+        ],
+        translatable_count: 1,
+        cached_translations: {},
+        engine_sig: "test",
+        warning: null,
+      };
+    }
+    if (cmd === "load_local_photo_bytes") {
+      return new Uint8Array([0x89, 0x50, 0x4e, 0x47]).buffer;
+    }
+    if (cmd === "translate_photo") {
+      return { status: "ok", segments: [], source_text: "", provenance: "ocr-apple-vision", profile_name: "Apple Vision", model: "local", cached: false };
+    }
+    return null;
+  },
+  copyText: async () => true,
+  appendClickableText: (el, text) => { el.textContent += text; },
+  hidePopover: () => {},
+  openSettings: () => {},
+  getAiConfig: () => ({ profiles: [], active_profile_id: "" }),
+};
+
+sandbox.__hyPdfReader = {
+  isActive: () => pdfActive,
+  close: () => { pdfActive = false; },
+  openFromPath: async (p) => {
+    pdfOpenedPaths.push(p);
+    if (pdfOpenShouldFail) {
+      pdfActive = false;
+      sandbox.__hyPhotoDoc.showDocError("Open PDF failed: bad header");
+      return;
+    }
+    pdfActive = true;
+  },
+};
+
+sandbox.__TAURI__ = {
+  webviewWindow: {
+    getCurrentWebviewWindow: () => ({
+      onDragDropEvent: async (cb) => {
+        nativeDragHandler = cb;
+        return () => {};
+      },
+    }),
+  },
+};
+
+vm.runInNewContext(photoDocJs, sandbox, { filename: "photo_doc.js" });
+
+assert.equal(typeof nativeDragHandler, "function", "Must register Tauri native onDragDropEvent handler");
+
+const docOpenBtn = byId.get("doc-open");
+const photoOpenBtn = byId.get("photo-open");
+const docDropzone = byId.get("doc-dropzone");
+const docView = byId.get("doc-view");
+const docTitle = byId.get("doc-title");
+const docErrorBar = byId.get("doc-error-bar");
+const docErrorText = byId.get("doc-error-text");
+const photoDropzone = byId.get("photo-dropzone");
+const photoStatus = byId.get("photo-status");
+const settingsModal = byId.get("settings-modal");
+
+// 1. Dictionary workspace ignores drops
+nativeDragHandler({ payload: { type: "enter", paths: ["/tmp/a.md"] } });
+assert.equal(docDropzone.classList.contains("drag-over"), false);
+nativeDragHandler({ payload: { type: "drop", paths: ["/tmp/a.md"] } });
+assert.equal(invokes.length, 0, "Drops in dictionary workspace must be ignored");
+
+// 2. Switch to Document workspace -> enter/over/leave highlights dropzone & view
+docOpenBtn.click();
+assert.equal(sandbox.__hyPhotoDoc.getActiveWorkspace(), "doc");
+nativeDragHandler({ payload: { type: "enter", paths: ["/tmp/readme.md"] } });
+assert.equal(docDropzone.classList.contains("drag-over"), true);
+assert.equal(docView.classList.contains("drag-over"), true);
+nativeDragHandler({ payload: { type: "leave" } });
+assert.equal(docDropzone.classList.contains("drag-over"), false);
+assert.equal(docView.classList.contains("drag-over"), false);
+
+// 3. Drop .md file -> invokes load_text_document and renders title
+nativeDragHandler({ payload: { type: "drop", paths: ["/Users/test/notes.md"] } });
+await new Promise((r) => setTimeout(r, 15));
+assert.equal(invokes.length, 1);
+assert.equal(invokes[0].cmd, "load_text_document");
+assert.equal(invokes[0].args.path, "/Users/test/notes.md");
+assert.equal(docTitle.textContent, "notes.md");
+assert.equal(docDropzone.classList.contains("hidden"), true);
+
+// 4. Drop unsupported file -> displays error banner
+nativeDragHandler({ payload: { type: "drop", paths: ["/Users/test/archive.bad"] } });
+await new Promise((r) => setTimeout(r, 15));
+assert.equal(docErrorBar.classList.contains("hidden"), false);
+assert.match(docErrorText.textContent, /Unsupported file format/);
+
+// 5. Drop failed PDF when no doc active -> restores docDropzone
+pdfOpenShouldFail = true;
+nativeDragHandler({ payload: { type: "drop", paths: ["/Users/test/broken.pdf"] } });
+await new Promise((r) => setTimeout(r, 15));
+assert.deepEqual(pdfOpenedPaths, ["/Users/test/broken.pdf"]);
+assert.equal(docDropzone.classList.contains("hidden"), false, "Failed PDF drop must restore dropzone");
+
+// 6. Drop valid PDF -> opens via __hyPdfReader.openFromPath
+pdfOpenShouldFail = false;
+nativeDragHandler({ payload: { type: "drop", paths: ["/Users/test/paper.pdf"] } });
+await new Promise((r) => setTimeout(r, 15));
+assert.deepEqual(pdfOpenedPaths, ["/Users/test/broken.pdf", "/Users/test/paper.pdf"]);
+assert.equal(docDropzone.classList.contains("hidden"), true);
+
+// 7. Settings modal open -> drops ignored
+settingsModal.classList.remove("hidden");
+const beforeModalInvokes = invokes.length;
+nativeDragHandler({ payload: { type: "drop", paths: ["/Users/test/ignored.md"] } });
+await new Promise((r) => setTimeout(r, 15));
+assert.equal(invokes.length, beforeModalInvokes, "Drops must be ignored while Settings modal is open");
+settingsModal.classList.add("hidden");
+
+// 8. Switch to Photo workspace -> enter highlights photoDropzone; drop .png loads via load_local_photo_bytes
+photoOpenBtn.click();
+assert.equal(sandbox.__hyPhotoDoc.getActiveWorkspace(), "photo");
+nativeDragHandler({ payload: { type: "enter", paths: ["/Users/test/shot.png"] } });
+assert.equal(photoDropzone.classList.contains("drag-over"), true);
+nativeDragHandler({ payload: { type: "drop", paths: ["/Users/test/shot.png"] } });
+await new Promise((r) => setTimeout(r, 15));
+assert.equal(photoDropzone.classList.contains("drag-over"), false);
+assert.ok(invokes.some((i) => i.cmd === "load_local_photo_bytes" && i.args.path === "/Users/test/shot.png"));
+assert.equal(loadedPhotoFiles.length, 1);
+assert.equal(loadedPhotoFiles[0].name, "shot.png");
+assert.equal(loadedPhotoFiles[0].type, "image/png");
+
+// 9. Drop .svg in Photo workspace -> rejected locally without calling backend
+const invokesBeforeSvg = invokes.length;
+nativeDragHandler({ payload: { type: "drop", paths: ["/Users/test/icon.svg"] } });
+await new Promise((r) => setTimeout(r, 15));
+assert.equal(invokes.length, invokesBeforeSvg);
+assert.match(photoStatus.textContent, /SVG images are not supported/);
+
+console.log("All 9 native drag-and-drop scenarios passed.");

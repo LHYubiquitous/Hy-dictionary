@@ -113,8 +113,12 @@ pub fn detect_format(filename: &str) -> Result<&'static str, String> {
         "md" | "markdown" => Ok("markdown"),
         "txt" => Ok("txt"),
         "html" | "htm" => Ok("html"),
+        "" => Err(
+            "Unsupported file format (missing extension). Supported: .pdf, .md, .markdown, .txt, .html, .htm."
+                .to_owned(),
+        ),
         _ => Err(format!(
-            "Unsupported file format '.{ext}'. Phase A supports .md, .markdown, .txt, .html, .htm."
+            "Unsupported file format '.{ext}'. Supported: .pdf, .md, .markdown, .txt, .html, .htm."
         )),
     }
 }
@@ -1280,16 +1284,16 @@ pub fn load_document_from_path(
     app_data_dir: &Path,
     engine_sig: &str,
 ) -> Result<LoadedDocument, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("Cannot read file: {e}"))?;
+    if !meta.is_file() {
+        return Err("Selected path is not a regular file.".to_owned());
+    }
     let title = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("Untitled")
         .to_owned();
     let format = detect_format(&title)?;
-    let meta = std::fs::metadata(path).map_err(|e| format!("Cannot read file: {e}"))?;
-    if !meta.is_file() {
-        return Err("Selected path is not a regular file.".to_owned());
-    }
     if meta.len() as usize > MAX_DOC_BYTES {
         return Err(format!(
             "Document exceeds size limit ({:.1} MiB max).",
@@ -1351,6 +1355,20 @@ fn is_abbreviation(token: &str) -> bool {
             | "oct."
             | "nov."
             | "dec."
+            | "z.b."
+            | "d.h."
+            | "bzw."
+            | "u.a."
+            | "ca."
+            | "nr."
+            | "usw."
+            | "v.a."
+            | "o.ä."
+            | "s.o."
+            | "s.u."
+            | "z."
+            | "d."
+            | "u."
             | "г."
             | "гг."
             | "т.д."
@@ -1425,7 +1443,10 @@ pub fn split_sentences(text: &str) -> Vec<String> {
             // Consume optional closing quote/paren
             let mut end_i = i + 1;
             while end_i < chars.len()
-                && matches!(chars[end_i].1, '"' | '\'' | ')' | ']' | '”' | '’' | '»')
+                && matches!(
+                    chars[end_i].1,
+                    '"' | '\'' | ')' | ']' | '“' | '”' | '‘' | '’' | '«' | '»'
+                )
             {
                 end_i += 1;
             }
@@ -2254,6 +2275,44 @@ fn main() { println!("keep untouched"); }
         let settings = TranslationSettings::default();
         let sig_zh = engine_signature_for_target(&settings, None, Some("zh"));
         let sig_ru = engine_signature_for_target(&settings, None, Some("ru"));
+        let sig_de = engine_signature_for_target(&settings, None, Some("de"));
         assert_ne!(sig_zh, sig_ru);
+        assert_ne!(sig_zh, sig_de);
+        assert_ne!(sig_ru, sig_de);
+    }
+
+    #[test]
+    fn supports_german_abbreviations_quotes_and_hyphen_rejoin() {
+        assert!(is_translatable_prose("Größe, Übung und Straße in München."));
+        assert_eq!(join_pdf_lines("Geschwindigkeits-", "begrenzung"), "Geschwindigkeitsbegrenzung");
+
+        let sents = split_sentences(
+            "Dr. Müller sagte z.B. ca. 10 Jahre bzw. Prof. Weber u.a. d.h. bald. „Das ist gut.“ Danach gingen wir weiter.",
+        );
+        assert_eq!(
+            sents,
+            vec![
+                "Dr. Müller sagte z.B. ca. 10 Jahre bzw. Prof. Weber u.a. d.h. bald.",
+                "„Das ist gut.“",
+                "Danach gingen wir weiter.",
+            ]
+        );
+    }
+
+    #[test]
+    fn load_document_from_path_rejects_directory_before_extension() {
+        let dir = std::env::temp_dir().join(format!("hy-doc-drop-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let err = load_document_from_path(&dir, &dir, "sig").unwrap_err();
+        assert!(err.contains("not a regular file"), "got: {err}");
+
+        let no_ext = dir.join("README");
+        std::fs::write(&no_ext, b"Hello world").unwrap();
+        let err_ext = load_document_from_path(&no_ext, &dir, "sig").unwrap_err();
+        assert!(err_ext.contains(".pdf"), "got: {err_ext}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

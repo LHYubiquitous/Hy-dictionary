@@ -1,6 +1,6 @@
 [package]
 name = "hy-dictionary-app"
-version = "0.1.1"
+version = "0.2.0"
 description = "Hy-dictionary cross-platform desktop and mobile app"
 authors = []
 license = "MIT"
@@ -24,6 +24,7 @@ tauri-plugin-clipboard-manager = "2"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "charset", "http2", "system-proxy"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 hy-core = { path = "../../core" }
 

@@ -1,7 +1,58 @@
 fn main() {
     #[cfg(target_os = "macos")]
-    compile_apple_vision_ocr();
+    {
+        compile_apple_vision_ocr();
+        compile_ios_system_translation();
+    }
     tauri_build::build()
+}
+
+#[cfg(target_os = "macos")]
+fn compile_ios_system_translation() {
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    if std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() != "ios" {
+        return;
+    }
+    println!("cargo:rerun-if-changed=src/ios_system_translation.swift");
+    let target = std::env::var("TARGET").expect("TARGET missing");
+    let simulator = target.contains("sim");
+    let sdk = if simulator { "iphonesimulator" } else { "iphoneos" };
+    let triple = if simulator {
+        "arm64-apple-ios15.0-simulator"
+    } else {
+        "arm64-apple-ios15.0"
+    };
+    let sdk_output = Command::new("xcrun")
+        .args(["--sdk", sdk, "--show-sdk-path"])
+        .output()
+        .expect("failed to resolve iOS SDK");
+    assert!(sdk_output.status.success(), "iOS SDK unavailable");
+    let sdk_path = String::from_utf8_lossy(&sdk_output.stdout).trim().to_owned();
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR missing"));
+    let object = out_dir.join("ios_system_translation.o");
+    let library = out_dir.join("libhy_ios_system_translation.a");
+    let status = Command::new("xcrun")
+        .args([
+            "--sdk", sdk, "swiftc", "-swift-version", "5", "-parse-as-library",
+            "-emit-object", "-target", triple, "-sdk", &sdk_path,
+            "src/ios_system_translation.swift", "-o",
+        ])
+        .arg(&object)
+        .status()
+        .expect("failed to invoke Swift compiler");
+    assert!(status.success(), "Swift iOS translation bridge failed to compile");
+    let archive_status = Command::new("ar")
+        .arg("crs")
+        .arg(&library)
+        .arg(&object)
+        .status()
+        .expect("failed to archive Swift translation bridge");
+    assert!(archive_status.success(), "Swift translation bridge archive failed");
+    println!("cargo:rustc-link-search=native={}", out_dir.display());
+    println!("cargo:rustc-link-lib=static=hy_ios_system_translation");
+    println!("cargo:rustc-link-lib=framework=Foundation");
 }
 
 #[cfg(target_os = "macos")]

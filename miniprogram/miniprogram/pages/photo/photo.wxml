@@ -1,0 +1,145 @@
+<view class="page-root font-{{fontSize}}">
+  <!-- Hidden offscreen canvas for fast client-side image compression -->
+  <canvas type="2d" id="photoCompressCanvas" class="hidden-canvas"></canvas>
+
+  <!-- Controls Bar -->
+  <view class="card photo-toolbar">
+    <view class="toolbar-row">
+      <view class="toolbar-title-wrap">
+        <text class="card-title">Photo Translate</text>
+        <text class="badge badge-brand">Auto on Upload</text>
+      </view>
+      <picker
+        mode="selector"
+        range="{{targetLangOptions}}"
+        range-key="label"
+        value="{{targetLangIndex}}"
+        bindchange="onTargetLangChange"
+      >
+        <view class="lang-pill">
+          <text>{{targetLangOptions[targetLangIndex].shortLabel}}</text>
+          <text class="lang-caret">▾</text>
+        </view>
+      </picker>
+    </view>
+
+    <view class="pick-actions">
+      <button class="btn-primary pick-btn" bindtap="onTakePhoto">Take Photo</button>
+      <button class="btn-secondary pick-btn" bindtap="onChooseAlbum">Choose Album</button>
+      <button wx:if="{{imagePath}}" class="btn-ghost clear-photo-btn" bindtap="onClearPhoto">Clear</button>
+    </view>
+  </view>
+
+  <!-- Empty Dropzone -->
+  <view wx:if="{{!imagePath}}" class="card empty-state">
+    <view class="empty-title">Capture or choose an image</view>
+    <view class="empty-desc">
+      Images are compressed on-device via Canvas 2D and translated automatically via CloudBase VLM. Switching target language auto-refreshes the translation.
+    </view>
+  </view>
+
+  <!-- Selected Photo Preview -->
+  <view wx:if="{{imagePath}}" class="card preview-card">
+    <image class="photo-preview" src="{{imagePath}}" mode="widthFix" bindtap="onPreviewImage" />
+    <view class="preview-meta">
+      <text class="meta-text">{{imageMeta}}</text>
+      <text class="meta-status">{{loading ? 'Translating…' : statusText}}</text>
+    </view>
+  </view>
+
+  <!-- Error Banner -->
+  <view wx:if="{{errorMessage}}" class="error-banner">{{errorMessage}}</view>
+
+  <!-- Bilingual Output Card -->
+  <view wx:if="{{result}}" class="card">
+    <view class="card-header">
+      <view class="segment-row">
+        <view
+          wx:for="{{displayModeOptions}}"
+          wx:key="value"
+          class="segment-item {{displayMode === item.value ? 'active' : ''}}"
+          data-mode="{{item.value}}"
+          bindtap="onDisplayModeChange"
+        >{{item.label}}</view>
+      </view>
+      <button class="btn-ghost" bindtap="onCopyResult">Copy</button>
+    </view>
+
+    <view wx:if="{{result.segments.length === 0}}" class="empty-state compact-empty">
+      <view class="empty-title">No readable text detected</view>
+      <view class="empty-desc">Try a sharper or brighter photo of the text.</view>
+    </view>
+
+    <view wx:else class="seg-list">
+      <view wx:for="{{result.segments}}" wx:key="id" class="seg-item seg-{{item.kind}}">
+        <!-- Source text (tappable words for instant dictionary lookup) -->
+        <view wx:if="{{displayMode !== 'translation'}}" class="bi-source">
+          <text wx:if="{{item.prefix}}" class="bi-prefix">{{item.prefix}}</text>
+          <text
+            wx:for="{{item.tokens}}"
+            wx:for-item="tok"
+            wx:key="id"
+            class="{{tok.clickable ? 'tap-word' : ''}}"
+            data-word="{{tok.lookupWord}}"
+            bindtap="onTapWord"
+          >{{tok.text}}</text>
+        </view>
+
+        <!-- Translation text -->
+        <view wx:if="{{displayMode !== 'source'}}" class="bi-trans">
+          <text user-select="{{true}}">{{item.prefix}}{{item.translation}}</text>
+        </view>
+      </view>
+    </view>
+
+    <view class="copy-bar">
+      <text class="tap-tip">Tap any source word for quick lookup</text>
+      <view class="copy-btns">
+        <text class="copy-link" data-type="source" bindtap="onCopySpecific">Source</text>
+        <text class="copy-sep">·</text>
+        <text class="copy-link" data-type="translation" bindtap="onCopySpecific">Translation</text>
+        <text class="copy-sep">·</text>
+        <text class="copy-link" data-type="bilingual" bindtap="onCopySpecific">Bilingual</text>
+      </view>
+    </view>
+
+    <view class="provenance-footer">
+      <text>Photo VLM · {{result.model}}</text>
+      <text>{{result.langMeta}}</text>
+    </view>
+  </view>
+
+  <!-- Tap-to-Lookup Quick Drawer -->
+  <view wx:if="{{quickLookup.visible}}" class="lookup-mask" bindtap="onCloseQuickLookup">
+    <view class="lookup-sheet" catchtap="onNoop">
+      <view class="sheet-header">
+        <view class="sheet-title-wrap">
+          <text class="sheet-word">{{quickLookup.word}}</text>
+          <text wx:if="{{quickLookup.phonetic}}" class="sheet-phonetic">{{quickLookup.phonetic}}</text>
+        </view>
+        <view class="sheet-close" bindtap="onCloseQuickLookup">✕</view>
+      </view>
+
+      <view wx:if="{{quickLookup.loading}}" class="sheet-loading">Looking up…</view>
+
+      <view wx:elif="{{quickLookup.entry}}" class="sheet-body">
+        <view wx:for="{{quickLookup.senses}}" wx:key="id" class="sheet-sense">
+          <text wx:if="{{item.pos}}" class="sheet-pos">{{item.pos}}</text>
+          <text class="sheet-def" user-select="{{true}}">{{item.text}}</text>
+        </view>
+        <view class="sheet-source">{{quickLookup.entry.source}} · {{quickLookup.entry.license}}</view>
+      </view>
+
+      <view wx:else class="sheet-empty">
+        No local dictionary hit for "{{quickLookup.word}}". Open in Search for full translation or Ask AI.
+      </view>
+
+      <view class="sheet-actions">
+        <button wx:if="{{quickLookup.entry}}" class="btn-secondary sheet-btn" bindtap="onToggleSaveQuick">
+          {{quickLookup.saved ? '★ Saved' : '☆ Save Word'}}
+        </button>
+        <button class="btn-primary sheet-btn" bindtap="onOpenQuickInSearch">Open in Search ↗</button>
+      </view>
+    </view>
+  </view>
+</view>

@@ -1,13 +1,66 @@
-//! Dictionary catalog: import validation (MDX + optional paired MDD) and a
-//! small persisted source list. Paths are stored as given; dictionary content
-//! is never copied into the catalog.
+//! Dictionary catalog: import validation (MDX + optional paired MDD, StarDict,
+//! CSV/TSV/JSON glossaries, and compact `.hydict` packs) and a small persisted
+//! source list. Paths are stored as given; dictionary content is never copied
+//! into `catalog.json`.
 
+use crate::glossary::{GlossaryDictionary, GlossaryKind};
+use crate::stardict::StarDictDictionary;
 use mdictlib::{ChecksumPolicy, MddFile, MdxFile, OpenOptions};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// Lowest default priority assigned to auto-registered built-in starter packs so
+/// any user-imported dictionary automatically ranks above them until reordered.
+pub const DEFAULT_BUILTIN_PRIORITY: i32 = 1000;
+
 fn default_true() -> bool {
     true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceFormat {
+    #[default]
+    Mdx,
+    Csv,
+    Tsv,
+    Json,
+    StarDict,
+    HyDict,
+}
+
+impl SourceFormat {
+    pub fn from_path(path: &Path) -> Option<Self> {
+        if let Some(gk) = GlossaryKind::from_path(path) {
+            return Some(match gk {
+                GlossaryKind::Csv => Self::Csv,
+                GlossaryKind::Tsv => Self::Tsv,
+                GlossaryKind::Json => Self::Json,
+                GlossaryKind::HyDictTsvGz
+                | GlossaryKind::HyDictJsonGz
+                | GlossaryKind::HyDictTsv
+                | GlossaryKind::HyDictJson
+                | GlossaryKind::Cedict
+                | GlossaryKind::CedictGz => Self::HyDict,
+            });
+        }
+        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "mdx" => Some(Self::Mdx),
+            "ifo" => Some(Self::StarDict),
+            _ => None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Mdx => "MDX",
+            Self::Csv => "CSV",
+            Self::Tsv => "TSV",
+            Self::Json => "JSON",
+            Self::StarDict => "StarDict",
+            Self::HyDict => "HyDict",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,13 +94,25 @@ pub struct Source {
     pub name: String,
     #[serde(default)]
     pub alias: Option<String>,
+    /// Primary dictionary file path (`.mdx`, `.ifo`, `.csv`, `.tsv`, `.json`, or `.hydict.*.gz`).
+    /// Field name kept as `mdx` for backward compatibility with existing `catalog.json` files.
     pub mdx: PathBuf,
-    /// `None` when no paired MDD exists next to the MDX.
+    /// `None` when no paired MDD exists next to the MDX (or for non-MDX formats).
     pub mdd: Option<PathBuf>,
     pub entry_count: u64,
     pub resource_count: Option<u64>,
     #[serde(default)]
     pub controls: SourceControls,
+    #[serde(default)]
+    pub format: SourceFormat,
+    #[serde(default)]
+    pub pack_id: Option<String>,
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub attribution_url: Option<String>,
+    #[serde(default)]
+    pub is_builtin: bool,
 }
 
 impl Source {
@@ -57,6 +122,10 @@ impl Source {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(&self.name)
+    }
+
+    pub fn primary_path(&self) -> &Path {
+        &self.mdx
     }
 }
 
@@ -68,6 +137,8 @@ pub enum ImportError {
     CorruptMdx(String),
     /// MDD exists but cannot be read; the MDX alone may still be imported by the caller.
     CorruptMdd(String),
+    /// Non-MDX dictionary (StarDict / CSV / TSV / JSON / HyDict) is malformed or incomplete.
+    CorruptSource(String),
     AlreadyImported,
 }
 
@@ -76,9 +147,13 @@ impl std::fmt::Display for ImportError {
         match self {
             Self::NotFound => write!(f, "file not found"),
             Self::NotAFile => write!(f, "not a file"),
-            Self::NotMdx => write!(f, "not an .mdx file"),
+            Self::NotMdx => write!(
+                f,
+                "unsupported dictionary format (expected .mdx, .ifo, .csv, .tsv, .json, or .hydict.*.gz)"
+            ),
             Self::CorruptMdx(m) => write!(f, "MDX is damaged or unsupported: {m}"),
             Self::CorruptMdd(m) => write!(f, "paired MDD is damaged or unsupported: {m}"),
+            Self::CorruptSource(m) => write!(f, "dictionary file is damaged or unsupported: {m}"),
             Self::AlreadyImported => write!(f, "dictionary already imported"),
         }
     }
@@ -86,22 +161,29 @@ impl std::fmt::Display for ImportError {
 
 impl std::error::Error for ImportError {}
 
-/// Validates an MDX (and its same-stem MDD, if present). A missing MDD is not
-/// an error; a damaged MDD is reported as `CorruptMdd` so the UI can decide.
-pub fn inspect(mdx: &Path) -> Result<Source, ImportError> {
-    if !mdx.exists() {
+/// Validates any supported dictionary file (`.mdx` + optional `.mdd`, StarDict `.ifo`,
+/// `.csv`, `.tsv`, `.json`, or `.hydict.tsv.gz`/`.hydict.json.gz`).
+pub fn inspect(path: &Path) -> Result<Source, ImportError> {
+    if !path.exists() {
         return Err(ImportError::NotFound);
     }
-    if !mdx.is_file() {
+    if !path.is_file() {
         return Err(ImportError::NotAFile);
     }
-    if !mdx
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("mdx"))
-    {
+    let Some(format) = SourceFormat::from_path(path) else {
         return Err(ImportError::NotMdx);
+    };
+
+    match format {
+        SourceFormat::Mdx => inspect_mdx(path),
+        SourceFormat::StarDict => inspect_stardict(path),
+        SourceFormat::Csv | SourceFormat::Tsv | SourceFormat::Json | SourceFormat::HyDict => {
+            inspect_glossary(path, format)
+        }
     }
+}
+
+fn inspect_mdx(mdx: &Path) -> Result<Source, ImportError> {
     let options = OpenOptions::new().with_checksum_policy(ChecksumPolicy::Verify);
     let file = MdxFile::open_with_options(mdx, &options)
         .map_err(|e| ImportError::CorruptMdx(e.to_string()))?;
@@ -130,7 +212,81 @@ pub fn inspect(mdx: &Path) -> Result<Source, ImportError> {
         entry_count,
         resource_count,
         controls: SourceControls::default(),
+        format: SourceFormat::Mdx,
+        pack_id: None,
+        license: None,
+        attribution_url: None,
+        is_builtin: false,
     })
+}
+
+fn inspect_stardict(ifo: &Path) -> Result<Source, ImportError> {
+    let dict = StarDictDictionary::open(ifo).map_err(ImportError::CorruptSource)?;
+    let name = dict.info().bookname.clone();
+    let entry_count = dict.entry_count();
+    Ok(Source {
+        id: 0,
+        name,
+        alias: None,
+        mdx: ifo.to_owned(),
+        mdd: None,
+        entry_count,
+        resource_count: None,
+        controls: SourceControls::default(),
+        format: SourceFormat::StarDict,
+        pack_id: None,
+        license: None,
+        attribution_url: None,
+        is_builtin: false,
+    })
+}
+
+fn inspect_glossary(path: &Path, format: SourceFormat) -> Result<Source, ImportError> {
+    let dict = GlossaryDictionary::open(path).map_err(ImportError::CorruptSource)?;
+    let meta = dict.metadata();
+    let fallback_name = strip_compound_stem(path);
+    let name = meta
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or(fallback_name);
+    Ok(Source {
+        id: 0,
+        name,
+        alias: None,
+        mdx: path.to_owned(),
+        mdd: None,
+        entry_count: dict.entry_count(),
+        resource_count: None,
+        controls: SourceControls::default(),
+        format,
+        pack_id: None,
+        license: meta.license.clone(),
+        attribution_url: meta.attribution_url.clone(),
+        is_builtin: false,
+    })
+}
+
+fn strip_compound_stem(path: &Path) -> String {
+    let fname = path
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    for suffix in [
+        ".hydict.tsv.gz",
+        ".hydict.json.gz",
+        ".hydict.tsv",
+        ".hydict.json",
+    ] {
+        if fname.to_ascii_lowercase().ends_with(suffix) {
+            return fname[..fname.len() - suffix.len()].to_owned();
+        }
+    }
+    path.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or(fname)
 }
 
 fn find_pair(mdx: &Path) -> Option<PathBuf> {
@@ -199,6 +355,10 @@ pub struct Catalog {
     sources: Vec<Source>,
     #[serde(default)]
     pub modules: ModuleVisibility,
+    /// True once the built-in open-source starter dictionary has been auto-registered on first launch.
+    /// Prevents resurrecting the starter dictionary if the user later removes it.
+    #[serde(default)]
+    pub starter_initialized: bool,
 }
 
 impl Catalog {
@@ -231,10 +391,33 @@ impl Catalog {
         if self.sources.iter().any(|s| s.mdx == source.mdx) {
             return Err(ImportError::AlreadyImported);
         }
+        if let Some(ref pid) = source.pack_id {
+            if self
+                .sources
+                .iter()
+                .any(|s| s.pack_id.as_deref() == Some(pid.as_str()))
+            {
+                return Err(ImportError::AlreadyImported);
+            }
+        }
         self.next_id += 1;
         source.id = self.next_id;
-        // Default priority preserves import order unless the user reorders.
-        source.controls.priority = self.next_id as i32;
+        // Built-in starter packs default to lowest priority so user-imported dictionaries
+        // automatically rank above them until the user explicitly reorders.
+        if source.is_builtin {
+            if source.controls.priority == 0 {
+                source.controls.priority = DEFAULT_BUILTIN_PRIORITY;
+            }
+        } else {
+            let max_user_prio = self
+                .sources
+                .iter()
+                .filter(|s| !s.is_builtin)
+                .map(|s| s.controls.priority)
+                .max()
+                .unwrap_or(0);
+            source.controls.priority = max_user_prio.saturating_add(1).max(1);
+        }
         self.sources.push(source);
         Ok(self.next_id)
     }
@@ -248,6 +431,44 @@ impl Catalog {
         self.sources.iter().find(|s| s.id == id)
     }
 
+    pub fn find_by_pack_id(&self, pack_id: &str) -> Option<&Source> {
+        self.sources
+            .iter()
+            .find(|s| s.pack_id.as_deref() == Some(pack_id))
+    }
+
+    pub fn find_id_by_path(&self, path: &Path) -> Option<u32> {
+        self.sources.iter().find(|s| s.mdx == path).map(|s| s.id)
+    }
+
+    /// Restores missing `pack_id` / license / attribution / `is_builtin` metadata for an
+    /// existing source while preserving user-configured `controls` and `alias`.
+    pub fn repair_pack_metadata(
+        &mut self,
+        id: u32,
+        pack_id: String,
+        license: Option<String>,
+        attribution_url: Option<String>,
+        is_builtin: bool,
+    ) -> bool {
+        let Some(src) = self.sources.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        src.pack_id = Some(pack_id);
+        if let Some(lic) = license.filter(|s| !s.trim().is_empty()) {
+            if src.license.is_none() {
+                src.license = Some(lic);
+            }
+        }
+        if let Some(url) = attribution_url.filter(|s| !s.trim().is_empty()) {
+            if src.attribution_url.is_none() {
+                src.attribution_url = Some(url);
+            }
+        }
+        src.is_builtin = is_builtin;
+        true
+    }
+
     pub fn update_media_metadata(
         &mut self,
         id: u32,
@@ -259,6 +480,14 @@ impl Catalog {
         };
         src.mdd = mdd;
         src.resource_count = resource_count;
+        true
+    }
+
+    pub fn update_entry_count(&mut self, id: u32, entry_count: u64) -> bool {
+        let Some(src) = self.sources.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        src.entry_count = entry_count;
         true
     }
 
@@ -306,6 +535,8 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::glossary::{write_hydict_tsv_gz, GlossaryEntry, GlossaryMetadata};
+    use crate::stardict::write_stardict;
     use mdictlib::{MddBuilder, MdxBuilder};
 
     fn tmpdir(name: &str) -> PathBuf {
@@ -339,6 +570,7 @@ mod tests {
         let s = inspect(&d.join("p.mdx")).unwrap();
         assert_eq!(s.entry_count, 1);
         assert_eq!(s.resource_count, Some(1));
+        assert_eq!(s.format, SourceFormat::Mdx);
 
         write_mdx(&d.join("solo.mdx"));
         let s = inspect(&d.join("solo.mdx")).unwrap();
@@ -361,6 +593,66 @@ mod tests {
         write_mdx(&d.join("q.mdx"));
         std::fs::write(d.join("q.mdd"), b"junk").unwrap();
         assert!(matches!(inspect(&d.join("q.mdx")), Err(ImportError::CorruptMdd(_))));
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn inspects_glossary_stardict_hydict_and_builtin_ranks_below_user_mdx() {
+        let d = tmpdir("multiformat");
+
+        let gz = d.join("starter.hydict.tsv.gz");
+        write_hydict_tsv_gz(
+            &gz,
+            &GlossaryMetadata {
+                name: Some("Hy-Core Starter".into()),
+                license: Some("MIT".into()),
+                attribution_url: Some("https://github.com/skywind3000/ECDICT".into()),
+                domain: Some("General".into()),
+            },
+            &[GlossaryEntry {
+                headword: "run".into(),
+                translation: Some("跑".into()),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let mut starter = inspect(&gz).unwrap();
+        assert_eq!(starter.format, SourceFormat::HyDict);
+        assert_eq!(starter.license.as_deref(), Some("MIT"));
+        starter.is_builtin = true;
+        starter.pack_id = Some("hy-starter-en-zh".into());
+
+        let csv_p = d.join("terms.csv");
+        std::fs::write(&csv_p, "headword,translation\nalgorithm,算法\n").unwrap();
+        let csv_src = inspect(&csv_p).unwrap();
+        assert_eq!(csv_src.format, SourceFormat::Csv);
+
+        let ifo_p = write_stardict(&d, "sd", "Open StarDict", "m", &[("go", "去")], true).unwrap();
+        let sd_src = inspect(&ifo_p).unwrap();
+        assert_eq!(sd_src.format, SourceFormat::StarDict);
+        assert_eq!(sd_src.name, "Open StarDict");
+
+        write_mdx(&d.join("user.mdx"));
+        let user_mdx = inspect(&d.join("user.mdx")).unwrap();
+
+        let mut cat = Catalog::default();
+        let id_starter = cat.add(starter).unwrap();
+        let id_user = cat.add(user_mdx).unwrap();
+        let id_csv = cat.add(csv_src).unwrap();
+        let id_sd = cat.add(sd_src).unwrap();
+
+        // User-imported dictionaries must automatically rank above the built-in starter pack.
+        let ordered: Vec<u32> = cat.ordered_sources().iter().map(|s| s.id).collect();
+        assert_eq!(ordered, vec![id_user, id_csv, id_sd, id_starter]);
+
+        let cat_path = d.join("catalog.json");
+        cat.save(&cat_path).unwrap();
+        let reloaded = Catalog::load(&cat_path).unwrap();
+        assert_eq!(reloaded.sources().len(), 4);
+        assert_eq!(
+            reloaded.find_by_pack_id("hy-starter-en-zh").map(|s| s.id),
+            Some(id_starter)
+        );
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -391,11 +683,13 @@ mod tests {
         write_mdx(&d.join("b.mdx"));
         let file = d.join("catalog.json");
 
-        // Legacy catalog without `controls` field still loads with defaults.
+        // Legacy catalog without `controls` or `format` field still loads with defaults.
         let legacy = r#"{"next_id":1,"sources":[{"id":1,"name":"a","mdx":"a.mdx","mdd":null,"entry_count":1,"resource_count":null}]}"#;
         std::fs::write(&file, legacy).unwrap();
         let loaded = Catalog::load(&file).unwrap();
         assert_eq!(loaded.sources()[0].controls, SourceControls::default());
+        assert_eq!(loaded.sources()[0].format, SourceFormat::Mdx);
+        assert!(!loaded.starter_initialized);
 
         let mut c = Catalog::default();
         let id_a = c.add(inspect(&d.join("a.mdx")).unwrap()).unwrap();
@@ -435,5 +729,65 @@ mod tests {
             vec![(id_b, 1), (id_a, 2)]
         );
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn find_id_by_path_and_repair_pack_metadata_preserve_user_controls() {
+        let mut c = Catalog::default();
+        let path = PathBuf::from("/tmp/packs/cs-terms/cs-terms.hydict.tsv.gz");
+        let id = c
+            .add(Source {
+                id: 0,
+                name: "CS Terms".into(),
+                alias: Some("My CS".into()),
+                mdx: path.clone(),
+                mdd: None,
+                entry_count: 100,
+                resource_count: None,
+                controls: SourceControls {
+                    retrieve_enabled: true,
+                    display_enabled: false,
+                    priority: 7,
+                    top_n: Some(3),
+                },
+                format: SourceFormat::HyDict,
+                pack_id: None,
+                license: None,
+                attribution_url: None,
+                is_builtin: false,
+            })
+            .unwrap();
+        assert_eq!(c.find_id_by_path(&path), Some(id));
+        assert!(c.find_by_pack_id("cs-terms").is_none());
+        assert!(c.update_controls(
+            id,
+            SourceControls {
+                retrieve_enabled: true,
+                display_enabled: false,
+                priority: 7,
+                top_n: Some(3),
+            }
+        ));
+
+        assert!(c.repair_pack_metadata(
+            id,
+            "cs-terms".into(),
+            Some("MIT".into()),
+            Some("https://example.org".into()),
+            false,
+        ));
+        assert!(!c.repair_pack_metadata(9999, "x".into(), None, None, false));
+
+        let repaired = c.find_by_pack_id("cs-terms").unwrap();
+        assert_eq!(repaired.id, id);
+        assert_eq!(repaired.alias.as_deref(), Some("My CS"));
+        assert_eq!(repaired.controls.priority, 7);
+        assert!(!repaired.controls.display_enabled);
+        assert_eq!(repaired.controls.top_n, Some(3));
+        assert_eq!(repaired.license.as_deref(), Some("MIT"));
+        assert_eq!(
+            repaired.attribution_url.as_deref(),
+            Some("https://example.org")
+        );
     }
 }

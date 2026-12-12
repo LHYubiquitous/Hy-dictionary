@@ -5,6 +5,18 @@ import { fileURLToPath } from "node:url";
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(scriptDir, "..");
 
+const ANDROID_CAMERA_PERMISSIONS = `
+    <!-- Hy-dictionary: optional camera permission for Photo Translate capture -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <queries>
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+    </queries>`;
+
+const ANDROID_EXPORT_CACHE_PATH = `    <cache-path name="hy_exports" path="exports/" />`;
+
 const ANDROID_PROCESS_TEXT_FILTER = `
             <!-- Hy-dictionary: system-wide text selection lookup (MOB-06) -->
             <intent-filter android:label="Look up in Hy-dictionary">
@@ -127,6 +139,15 @@ const IOS_INFO_PLIST_ADDITIONS = `
 export function patchAndroidManifest(xml) {
   let out = xml;
 
+  // Ensure optional CAMERA permission and Android 11+ IMAGE_CAPTURE query for Photo Translate.
+  if (!out.includes("android.permission.CAMERA")) {
+    const appIdx = out.indexOf("<application");
+    if (appIdx === -1) {
+      throw new Error("AndroidManifest.xml missing <application> tag");
+    }
+    out = `${out.slice(0, appIdx)}${ANDROID_CAMERA_PERMISSIONS}\n    ${out.slice(appIdx)}`;
+  }
+
   // Ensure cleartext traffic is allowed for `http://hyres.localhost` & LAN Ollama endpoints.
   if (!out.includes("android:usesCleartextTraffic")) {
     out = out.replace(/<application\b/, '<application\n        android:usesCleartextTraffic="true"');
@@ -150,6 +171,20 @@ export function patchAndroidManifest(xml) {
   }
 
   return out;
+}
+
+export function patchAndroidFilePaths(xml) {
+  if (!xml || !xml.includes("<paths")) {
+    return `<?xml version="1.0" encoding="utf-8"?>\n<paths xmlns:android="http://schemas.android.com/apk/res/android">\n${ANDROID_EXPORT_CACHE_PATH}\n</paths>\n`;
+  }
+  if (xml.includes('name="hy_exports"')) {
+    return xml;
+  }
+  const idx = xml.lastIndexOf("</paths>");
+  if (idx === -1) {
+    throw new Error("file_paths.xml missing </paths> closing tag");
+  }
+  return `${xml.slice(0, idx)}${ANDROID_EXPORT_CACHE_PATH}\n${xml.slice(idx)}`;
 }
 
 export function patchIosInfoPlist(plist) {
@@ -179,12 +214,18 @@ export function applyAndroidOverlay(genAndroidDir, mobileSrcDir = path.join(appR
   const patched = patchAndroidManifest(fs.readFileSync(manifestPath, "utf8"));
   fs.writeFileSync(manifestPath, patched, "utf8");
 
+  const xmlDir = path.join(genAndroidDir, "app", "src", "main", "res", "xml");
+  fs.mkdirSync(xmlDir, { recursive: true });
+  const filePathsXml = path.join(xmlDir, "file_paths.xml");
+  const existingFilePaths = fs.existsSync(filePathsXml) ? fs.readFileSync(filePathsXml, "utf8") : "";
+  fs.writeFileSync(filePathsXml, patchAndroidFilePaths(existingFilePaths), "utf8");
+
   const pkgDir = path.join(genAndroidDir, "app", "src", "main", "java", "dev", "hy", "dictionary");
   fs.mkdirSync(pkgDir, { recursive: true });
-  for (const kt of ["HyMobilePlugin.kt", "MainActivity.kt"]) {
+  for (const kt of ["HyCt2Engine.kt", "HyMobilePlugin.kt", "MainActivity.kt"]) {
     fs.copyFileSync(path.join(mobileSrcDir, kt), path.join(pkgDir, kt));
   }
-  return { manifestPath, pkgDir };
+  return { manifestPath, filePathsXml, pkgDir };
 }
 
 export function findIosInfoPlist(genAppleDir) {

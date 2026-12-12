@@ -67,8 +67,9 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Install Android SDK Platform 35, Build Tools, and NDK 27
+      - name: Install Android SDK Platform 35, Build Tools, NDK 27, CMake & Ninja
         run: |
+          sudo apt-get update && sudo apt-get install -y cmake ninja-build
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)
           if [ -z "$SDKMANAGER" ]; then
@@ -95,13 +96,20 @@ jobs:
         working-directory: app
         run: npm ci
 
-      - name: Initialize Android project & apply Hy-dictionary overlays
+      - name: Cache prebuilt Android arm64 CTranslate2 + SentencePiece native library
+        uses: actions/cache@v4
+        with:
+          path: .tools/android-ct2-cache/prebuilt-v4.5.0-v0.2.0-arm64-v8a
+          key: android-ct2-v4.5.0-spm-v0.2.0-ndk27-${{ hashFiles('app/mobile/android/cpp/**', 'app/scripts/build_android_ct2.sh') }}
+
+      - name: Initialize Android project, build native CTranslate2 engine & apply overlays
         working-directory: app
         env:
           RUSTUP_TOOLCHAIN: '1.97.1'
         run: |
           npx tauri android init --ci
           node scripts/apply_mobile_overlays.mjs --android
+          bash scripts/build_android_ct2.sh
           npx tauri icon ../assets/brand/logo_a2/png/logo_a2_1024.png
 
       - name: Build Android arm64-v8a APK
@@ -115,6 +123,49 @@ jobs:
         with:
           name: hy-dictionary-android-arm64-debug-apk
           path: app/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+
+      - name: Build & sign Android arm64-v8a Release APK (when keystore secret is configured)
+        id: android_release
+        working-directory: app
+        env:
+          RUSTUP_TOOLCHAIN: '1.97.1'
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "ANDROID_KEYSTORE_BASE64 not set; skipping signed release APK build."
+            echo "built=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/hy-release.keystore
+          npx tauri android build --apk --target aarch64
+          UNSIGNED_APK=$(find src-tauri/gen/android/app/build/outputs/apk -path '*/release/*.apk' -type f 2>/dev/null | head -n 1)
+          if [ -z "$UNSIGNED_APK" ]; then
+            echo "Release APK not found"
+            exit 1
+          fi
+          mkdir -p ../dist-android-release
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -f -p 4 "$UNSIGNED_APK" /tmp/hy-aligned.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
+            --ks /tmp/hy-release.keystore \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --key-pass env:ANDROID_KEY_PASSWORD \
+            --out ../dist-android-release/Hy-dictionary-arm64-release.apk \
+            /tmp/hy-aligned.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify ../dist-android-release/Hy-dictionary-arm64-release.apk
+          rm -f /tmp/hy-release.keystore /tmp/hy-aligned.apk
+          echo "built=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload signed Android Release APK
+        if: steps.android_release.outputs.built == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: hy-dictionary-android-arm64-release-apk
+          path: dist-android-release/Hy-dictionary-arm64-release.apk
           if-no-files-found: error
 
   build-ios-sim:
@@ -224,7 +275,8 @@ jobs:
           BIN_NAME=$(defaults read "$(pwd)/dist-ios-ipa/Payload/$APP_NAME/Info.plist" CFBundleExecutable)
           file "dist-ios-ipa/Payload/$APP_NAME/$BIN_NAME"
           lipo -info "dist-ios-ipa/Payload/$APP_NAME/$BIN_NAME"
-          (cd dist-ios-ipa && zip -qry Hy-dictionary-0.1.0-ios-arm64-unsigned.ipa Payload)
+          APP_VER=$(node -p "require('./app/src-tauri/tauri.conf.json').version")
+          (cd dist-ios-ipa && zip -qry "Hy-dictionary-${APP_VER}-ios-arm64-unsigned.ipa" Payload)
           rm -rf dist-ios-ipa/Payload
           ls -lh dist-ios-ipa
 

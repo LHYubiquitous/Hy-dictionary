@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Hy-dictionary",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "identifier": "dev.hy.dictionary",
   "build": {
     "frontendDist": "../ui",
@@ -27,6 +27,12 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": [
+      "resources/starter-en-zh.hydict.tsv.gz",
+      "resources/starter-en-zh.meta.json",
+      "resources/open_packs_manifest.json",
+      "resources/packs/*"
+    ],
     "category": "Reference",
     "shortDescription": "Offline-first cross-platform MDict dictionary",
     "longDescription": "Hy-dictionary is an offline-first desktop dictionary for Windows, macOS, and Linux supporting MDict (.mdx/.mdd), structured entries with safe raw fallback, sentence translation, and manual-only AI supplements.",

@@ -1,17 +1,25 @@
 package dev.hy.dictionary
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.core.content.FileProvider
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import java.io.File
 import java.security.KeyStore
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -23,6 +31,26 @@ class SecretArgs {
     var service: String = ""
     var account: String = ""
     var secret: String? = null
+}
+
+@InvokeArg
+class DisplayNameArgs {
+    var uri: String = ""
+}
+
+@InvokeArg
+class ShareExportArgs {
+    var filename: String = ""
+    var content: String = ""
+    var mime: String = "text/plain"
+}
+
+@InvokeArg
+class Ct2TranslateArgs {
+    var modelDir: String = ""
+    var spmPath: String = ""
+    var targetPrefix: String = ""
+    var sentences: Array<String> = emptyArray()
 }
 
 /**
@@ -51,6 +79,8 @@ object PendingLookupStore {
  * Native Android Tauri plugin providing:
  * 1. Hardware-backed AndroidKeyStore AES-256-GCM credential encryption (zero third-party Gradle deps)
  * 2. Quick-lookup handoff from ACTION_PROCESS_TEXT / ACTION_SEND / hydict:// deep links
+ * 3. SAF ContentResolver display-name lookup for opaque content:// URIs (e.g. MIUI File Manager)
+ * 4. Native FileProvider share sheet for exporting bilingual .md / .html files
  */
 @TauriPlugin
 class HyMobilePlugin(private val activity: Activity) : Plugin(activity) {
@@ -60,6 +90,10 @@ class HyMobilePlugin(private val activity: Activity) : Plugin(activity) {
         private const val PREFS_NAME = "hy_dictionary_keystore_secrets"
         private const val CIPHER_TRANSFORM = "AES/GCM/NoPadding"
         private const val GCM_TAG_BITS = 128
+        private const val MAX_CACHED_EXPORTS = 10
+        private val ct2Executor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "hy-ct2-worker").apply { isDaemon = true }
+        }
     }
 
     init {
@@ -167,5 +201,139 @@ class HyMobilePlugin(private val activity: Activity) : Plugin(activity) {
         val res = JSObject()
         res.put("query", PendingLookupStore.take())
         invoke.resolve(res)
+    }
+
+    /**
+     * Resolves OpenableColumns.DISPLAY_NAME for an Android SAF content:// URI.
+     * Essential on MIUI/HyperOS where DownloadsProvider / MediaStore return opaque numeric URIs.
+     */
+    @Command
+    fun resolveDisplayName(invoke: Invoke) {
+        val res = JSObject()
+        try {
+            val args = invoke.parseArgs(DisplayNameArgs::class.java)
+            val rawUri = args.uri.trim()
+            if (!rawUri.startsWith("content://")) {
+                res.put("name", null as String?)
+                invoke.resolve(res)
+                return
+            }
+            var displayName: String? = null
+            activity.contentResolver.query(
+                Uri.parse(rawUri),
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        displayName = cursor.getString(idx)?.trim()
+                    }
+                }
+            }
+            res.put("name", if (displayName.isNullOrEmpty()) null else displayName)
+            invoke.resolve(res)
+        } catch (_: Exception) {
+            res.put("name", null as String?)
+            invoke.resolve(res)
+        }
+    }
+
+    /**
+     * Writes an exported bilingual .md / .html file into app cache and opens the native Android
+     * Share Sheet via FileProvider (Android WebView does not support navigator.share({ files })).
+     */
+    @Command
+    fun shareExportFile(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(ShareExportArgs::class.java)
+            val safeName = args.filename
+                .replace(Regex("[/\\\\:*?\"<>|]"), "_")
+                .trim()
+                .trim('.')
+                .ifEmpty { "document.bilingual.md" }
+            val exportsDir = File(activity.cacheDir, "exports")
+            exportsDir.mkdirs()
+
+            // Prune older cached exports to keep cache bounded
+            val existing = exportsDir.listFiles()?.sortedByDescending { it.lastModified() }.orEmpty()
+            if (existing.size >= MAX_CACHED_EXPORTS) {
+                existing.drop(MAX_CACHED_EXPORTS - 1).forEach { it.delete() }
+            }
+
+            val outFile = File(exportsDir, safeName)
+            outFile.writeText(args.content, Charsets.UTF_8)
+
+            val authority = "${activity.packageName}.fileprovider"
+            val contentUri = FileProvider.getUriForFile(activity, authority, outFile)
+            val mimeType = args.mime.substringBefore(';').trim().ifEmpty { "text/plain" }
+
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = mimeType
+                putExtra(Intent.EXTRA_STREAM, contentUri)
+                putExtra(Intent.EXTRA_SUBJECT, safeName)
+                clipData = ClipData.newRawUri(safeName, contentUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(sendIntent, safeName)
+            activity.runOnUiThread {
+                activity.startActivity(chooser)
+            }
+
+            val res = JSObject()
+            res.put("ok", true)
+            invoke.resolve(res)
+        } catch (e: Exception) {
+            invoke.reject("Android file share failed: ${e.message}")
+        }
+    }
+
+    @Command
+    fun ct2Status(invoke: Invoke) {
+        val res = JSObject()
+        res.put("available", HyCt2Engine.isAvailable())
+        invoke.resolve(res)
+    }
+
+    @Command
+    fun ct2TranslateBatch(invoke: Invoke) {
+        val args = try {
+            invoke.parseArgs(Ct2TranslateArgs::class.java)
+        } catch (e: Exception) {
+            invoke.reject("Invalid CTranslate2 arguments: ${e.message}")
+            return
+        }
+        val modelDir = args.modelDir.trim()
+        val spmPath = args.spmPath.trim()
+        val targetPrefix = args.targetPrefix
+        val sentences = args.sentences.toList()
+        if (modelDir.isEmpty() || spmPath.isEmpty()) {
+            invoke.reject("Missing modelDir or spmPath")
+            return
+        }
+        ct2Executor.execute {
+            try {
+                val translated = HyCt2Engine.translateBatch(modelDir, spmPath, targetPrefix, sentences)
+                val arr = JSArray()
+                translated.forEach { arr.put(it) }
+                val res = JSObject()
+                res.put("translations", arr)
+                invoke.resolve(res)
+            } catch (e: Throwable) {
+                invoke.reject("Offline CTranslate2 failed: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    @Command
+    fun ct2ClearCache(invoke: Invoke) {
+        ct2Executor.execute {
+            HyCt2Engine.clearCache()
+            val res = JSObject()
+            res.put("ok", true)
+            invoke.resolve(res)
+        }
     }
 }
