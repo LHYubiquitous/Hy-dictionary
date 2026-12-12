@@ -11,6 +11,19 @@
  */
 
 export const DEFAULT_BRIDGE_URL = "http://127.0.0.1:18423";
+
+/**
+ * True on iPhone / iPad Safari. A Safari App Extension on iOS cannot use the desktop
+ * loopback bridge (the desktop app is not running on the device), so the iOS extension
+ * always runs standalone: bridge settings are forced off and no 127.0.0.1 request is made.
+ * iPadOS reports a desktop-class "Macintosh" user agent, hence the touch-point check.
+ */
+export function isIOSDevice(nav = globalThis.navigator) {
+  if (!nav) return false;
+  const ua = String(nav.userAgent || "");
+  if (/iPhone|iPad|iPod/i.test(ua)) return true;
+  return /Macintosh/i.test(ua) && Number(nav.maxTouchPoints) > 1;
+}
 export const DEFAULT_HEALTH_TIMEOUT_MS = 1200;
 export const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
 export const DEFAULT_AI_TIMEOUT_MS = 60000;
@@ -283,7 +296,11 @@ export function normalizeSettings(raw = {}) {
   }
 
   return {
-    bridgeEnabled: src.bridgeEnabled === undefined ? true : Boolean(src.bridgeEnabled),
+    bridgeEnabled: isIOSDevice()
+      ? false
+      : src.bridgeEnabled === undefined
+        ? true
+        : Boolean(src.bridgeEnabled),
     bridgeUrl: String(src.bridgeUrl || DEFAULT_BRIDGE_URL).trim(),
     bridgeToken: String(src.bridgeToken || "").trim(),
 

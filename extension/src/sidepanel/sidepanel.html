@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Hy-dictionary Side Panel</title>
   <link rel="stylesheet" href="../ui.css">
 </head>
@@ -12,11 +13,11 @@
       <span class="topbar-title">Hy-dictionary</span>
     </div>
     <div class="topbar-actions">
-      <button id="bridge-badge" type="button" class="bridge-badge" title="Click to refresh desktop bridge status">
+      <button id="bridge-badge" data-desktop-only type="button" class="bridge-badge" title="Click to refresh desktop bridge status">
         <span id="bridge-dot" class="status-dot"></span>
         <span id="bridge-label">Checking…</span>
       </button>
-      <button id="open-desktop" type="button" class="hy-btn hy-btn-sm hy-hidden">Desktop ↗</button>
+      <button id="open-desktop" data-desktop-only type="button" class="hy-btn hy-btn-sm hy-hidden">Desktop ↗</button>
       <button id="open-options" type="button" class="hy-btn hy-btn-ghost hy-btn-sm" title="Options" aria-label="Options">⚙</button>
     </div>
   </header>

@@ -394,6 +394,25 @@
     return /mac/i.test(String(plat));
   }
 
+  /** iPhone / iPad Safari (iPadOS reports a desktop-class Macintosh UA but has touch points). */
+  function isIOSDevice() {
+    const nav = root.navigator;
+    if (!nav) return false;
+    const ua = String(nav.userAgent || "");
+    if (/iPhone|iPad|iPod/i.test(ua)) return true;
+    return /Macintosh/i.test(ua) && Number(nav.maxTouchPoints) > 1;
+  }
+
+  // iOS Safari extension pages run standalone: tag the document so desktop-bridge UI
+  // (`[data-desktop-only]`) is removed from layout and touch sizing applies.
+  try {
+    if (isIOSDevice() && root.document?.documentElement) {
+      root.document.documentElement.classList.add("hy-ios");
+    }
+  } catch {
+    // Non-DOM contexts (background/content) skip page tagging.
+  }
+
   function codeToDisplayKey(code) {
     const s = String(code || "");
     if (s.startsWith("Key")) return s.slice(3);
@@ -866,6 +885,7 @@
     isPrimarilyChineseText,
     isTranslatableParagraph,
     isMacPlatform,
+    isIOSDevice,
     formatShortcut,
     matchesShortcut,
     shortcutFromKeyEvent,
