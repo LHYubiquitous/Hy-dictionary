@@ -8,9 +8,10 @@ use flate2::read::DeflateDecoder;
 use serde::Deserialize;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_ZIP_ENTRIES: usize = 1024;
-const MAX_TOTAL_EXTRACTED_BYTES: u64 = 320 * 1024 * 1024;
+const MAX_TOTAL_EXTRACTED_BYTES: u64 = 768 * 1024 * 1024;
 const EOCD_SIG: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
 const CD_SIG: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
 const LFH_SIG: [u8; 4] = [0x50, 0x4b, 0x03, 0x04];
@@ -79,11 +80,22 @@ fn should_skip_stanza(rel: &Path) -> bool {
 
 /// Extracts a ZIP archive (`.argosmodel`) safely into `dest_dir`.
 /// When `skip_stanza` is true, omits the heavy Python `stanza/` directory (unused by CTranslate2).
+#[allow(dead_code)]
 pub fn extract_argos_zip(
     zip_path: &Path,
     dest_dir: &Path,
     skip_stanza: bool,
 ) -> Result<(), String> {
+    extract_argos_zip_cancellable(zip_path, dest_dir, skip_stanza, None)
+}
+
+pub fn extract_argos_zip_cancellable(
+    zip_path: &Path,
+    dest_dir: &Path,
+    skip_stanza: bool,
+    cancel: Option<&AtomicBool>,
+) -> Result<(), String> {
+    check_cancel(cancel)?;
     let mut file = std::fs::File::open(zip_path)
         .map_err(|e| format!("Failed to open model archive: {e}"))?;
     let file_len = file
@@ -142,6 +154,7 @@ pub fn extract_argos_zip(
     let mut total_extracted: u64 = 0;
 
     for _ in 0..total_entries {
+        check_cancel(cancel)?;
         if pos + 46 > cd.len() || cd[pos..pos + 4] != CD_SIG {
             return Err("Corrupt .argosmodel central directory entry.".to_owned());
         }
@@ -179,7 +192,7 @@ pub fn extract_argos_zip(
         }
 
         if total_extracted.saturating_add(uncomp_size) > MAX_TOTAL_EXTRACTED_BYTES {
-            return Err("Model archive exceeds 320 MB safety ceiling.".to_owned());
+            return Err("Model archive exceeds 768 MiB safety ceiling.".to_owned());
         }
 
         // Read local file header to compute exact compressed payload offset
@@ -214,10 +227,10 @@ pub fn extract_argos_zip(
         let limited = (&mut file).take(comp_size);
 
         let copied = match method {
-            0 => copy_bounded(limited, &mut out_file, MAX_TOTAL_EXTRACTED_BYTES - total_extracted)?,
+            0 => copy_bounded(limited, &mut out_file, MAX_TOTAL_EXTRACTED_BYTES - total_extracted, cancel)?,
             8 => {
                 let decoder = DeflateDecoder::new(limited);
-                copy_bounded(decoder, &mut out_file, MAX_TOTAL_EXTRACTED_BYTES - total_extracted)?
+                copy_bounded(decoder, &mut out_file, MAX_TOTAL_EXTRACTED_BYTES - total_extracted, cancel)?
             }
             other => {
                 return Err(format!(
@@ -235,10 +248,12 @@ fn copy_bounded<R: Read, W: Write>(
     mut reader: R,
     writer: &mut W,
     max_bytes: u64,
+    cancel: Option<&AtomicBool>,
 ) -> Result<u64, String> {
     let mut buf = [0u8; 64 * 1024];
     let mut written = 0u64;
     loop {
+        check_cancel(cancel)?;
         let n = reader
             .read(&mut buf)
             .map_err(|e| format!("Archive decompression failed: {e}"))?;
@@ -254,6 +269,14 @@ fn copy_bounded<R: Read, W: Write>(
             .map_err(|e| format!("Failed writing extracted model file: {e}"))?;
     }
     Ok(written)
+}
+
+fn check_cancel(cancel: Option<&AtomicBool>) -> Result<(), String> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        Err(crate::http::DOWNLOAD_CANCELLED_ERR.to_owned())
+    } else {
+        Ok(())
+    }
 }
 
 fn find_package_root(extracted_dir: &Path) -> Option<PathBuf> {
@@ -286,6 +309,16 @@ pub fn install_argosmodel_archive(
     archive_path: &Path,
     skip_stanza: bool,
 ) -> Result<ArgosPackageMetadata, String> {
+    install_argosmodel_archive_cancellable(app_data_dir, archive_path, skip_stanza, None)
+}
+
+pub fn install_argosmodel_archive_cancellable(
+    app_data_dir: &Path,
+    archive_path: &Path,
+    skip_stanza: bool,
+    cancel: Option<&AtomicBool>,
+) -> Result<ArgosPackageMetadata, String> {
+    check_cancel(cancel)?;
     let pkg_root_parent = app_data_dir.join("argos-packages");
     std::fs::create_dir_all(&pkg_root_parent)
         .map_err(|e| format!("Failed to create argos-packages dir: {e}"))?;
@@ -300,7 +333,7 @@ pub fn install_argosmodel_archive(
         let _ = std::fs::remove_dir_all(p);
     };
 
-    if let Err(e) = extract_argos_zip(archive_path, &staging, skip_stanza) {
+    if let Err(e) = extract_argos_zip_cancellable(archive_path, &staging, skip_stanza, cancel) {
         cleanup(&staging);
         return Err(e);
     }
@@ -349,6 +382,11 @@ pub fn install_argosmodel_archive(
     };
     let final_name = format!("translate-{from}_{to}-{ver_clean}");
     let final_dir = pkg_root_parent.join(&final_name);
+
+    if let Err(e) = check_cancel(cancel) {
+        cleanup(&staging);
+        return Err(e);
+    }
 
     // Remove any previous version for this exact direction before moving in the new pack
     if let Ok(rd) = std::fs::read_dir(&pkg_root_parent) {
@@ -421,6 +459,34 @@ mod tests {
     use super::*;
     use flate2::write::DeflateEncoder;
     use flate2::Compression;
+
+    #[test]
+    fn extraction_cancel_stops_between_chunks_and_prevents_install() {
+        let cancel = AtomicBool::new(true);
+        let root = std::env::temp_dir().join(format!("hy-argos-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let err = install_argosmodel_archive_cancellable(
+            &root, &root.join("missing.argosmodel"), true, Some(&cancel),
+        ).unwrap_err();
+        assert_eq!(err, crate::http::DOWNLOAD_CANCELLED_ERR);
+        assert!(!root.exists());
+
+        cancel.store(false, Ordering::Relaxed);
+        struct StopAfterFirstWrite<'a>(&'a AtomicBool, Vec<u8>);
+        impl Write for StopAfterFirstWrite<'_> {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.1.extend_from_slice(bytes);
+                self.0.store(true, Ordering::Relaxed);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+        }
+        let mut writer = StopAfterFirstWrite(&cancel, Vec::new());
+        let bytes = vec![7u8; 128 * 1024];
+        let err = copy_bounded(bytes.as_slice(), &mut writer, bytes.len() as u64, Some(&cancel)).unwrap_err();
+        assert_eq!(err, crate::http::DOWNLOAD_CANCELLED_ERR);
+        assert_eq!(writer.1.len(), 64 * 1024);
+    }
 
     /// Builds a valid minimal ZIP archive in memory supporting both STORED (0) and DEFLATE (8).
     fn build_test_zip(entries: &[(&str, &[u8], u16)]) -> Vec<u8> {

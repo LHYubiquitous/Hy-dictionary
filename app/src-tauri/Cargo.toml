@@ -27,6 +27,7 @@ webpki-roots = "1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 hy-core = { path = "../../core" }
+whatlang = "0.18"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-global-shortcut = "2"
