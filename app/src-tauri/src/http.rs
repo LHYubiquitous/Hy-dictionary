@@ -136,10 +136,16 @@ pub fn describe_reqwest_error(e: &reqwest::Error) -> String {
     }
 }
 
-fn build_client(no_proxy: bool) -> Result<reqwest::Client, String> {
-    let mut builder = reqwest::Client::builder()
+/// Client builder shared by every platform (and by the regression tests, so they
+/// exercise the exact TLS configuration the mobile apps ship).
+fn base_client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
         .use_preconfigured_tls(build_tls_config())
-        .connect_timeout(Duration::from_secs(15));
+        .connect_timeout(Duration::from_secs(15))
+}
+
+fn build_client(no_proxy: bool) -> Result<reqwest::Client, String> {
+    let mut builder = base_client_builder();
     if no_proxy {
         builder = builder.no_proxy();
     } else {
@@ -154,6 +160,25 @@ fn build_client(no_proxy: bool) -> Result<reqwest::Client, String> {
     builder
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {e}"))
+}
+
+/// Builds the proxy URL for an OS-reported manual proxy.
+///
+/// CFNetwork's `kCFProxyTypeHTTP` and `kCFProxyTypeHTTPS` both describe a
+/// *plaintext* HTTP proxy: the "HTTPS" variant only says the proxy accepts
+/// `CONNECT` for `https://` destinations. The client must therefore always
+/// speak plain HTTP to the proxy (scheme `http://`) and tunnel the TLS session
+/// to the destination through `CONNECT`. Using an `https://` proxy scheme makes
+/// the app start a TLS handshake with the proxy port itself, which such proxies
+/// reject (observed on iOS as `received fatal alert: UnsupportedCertificate` or
+/// a connection reset).
+pub(crate) fn manual_proxy_url(host: &str, port: i32) -> Option<reqwest::Url> {
+    if !(1..=65535).contains(&port) || host.trim().is_empty() {
+        return None;
+    }
+    let mut proxy = reqwest::Url::parse(&format!("http://localhost:{port}")).ok()?;
+    proxy.set_host(Some(host.trim())).ok()?;
+    Some(proxy)
 }
 
 #[cfg(target_os = "ios")]
@@ -247,14 +272,14 @@ mod ios_proxy {
             return None;
         }
         let kind = unsafe { CFDictionaryGetValue(first, kCFProxyTypeKey) };
-        let scheme = if !kind.is_null() && unsafe { CFEqual(kind, kCFProxyTypeHTTP) } != 0 {
-            "http"
-        } else if !kind.is_null() && unsafe { CFEqual(kind, kCFProxyTypeHTTPS) } != 0 {
-            "https"
-        } else {
-            // Direct and PAC configurations require no manual HTTP proxy here.
+        // Both kinds are plaintext HTTP proxies; see `manual_proxy_url`.
+        let is_http_proxy = !kind.is_null()
+            && (unsafe { CFEqual(kind, kCFProxyTypeHTTP) } != 0
+                || unsafe { CFEqual(kind, kCFProxyTypeHTTPS) } != 0);
+        if !is_http_proxy {
+            // Direct, PAC and SOCKS configurations need no manual HTTP proxy here.
             return None;
-        };
+        }
         let host = cf_string(unsafe { CFDictionaryGetValue(first, kCFProxyHostNameKey) })?;
         let port_ref = unsafe { CFDictionaryGetValue(first, kCFProxyPortNumberKey) };
         let mut port = 0i32;
@@ -264,9 +289,7 @@ mod ios_proxy {
         {
             return None;
         }
-        let mut proxy = reqwest::Url::parse(&format!("{scheme}://localhost:{port}")).ok()?;
-        proxy.set_host(Some(&host)).ok()?;
-        Some(proxy)
+        super::manual_proxy_url(&host, port)
     }
 }
 
@@ -436,13 +459,13 @@ where
             .body(payload)
             .send()
             .await
-            .map_err(|e| format!("HTTP stream request error: {e}"))?;
+            .map_err(|e| format!("HTTP stream request error: {}", describe_reqwest_error(&e)))?;
         let status = resp.status().as_u16();
         let mut lines = LineBuffer::new();
         while let Some(chunk) = resp
             .chunk()
             .await
-            .map_err(|e| format!("HTTP stream read error: {e}"))?
+            .map_err(|e| format!("HTTP stream read error: {}", describe_reqwest_error(&e)))?
         {
             lines.push_chunk(&chunk, &mut on_line);
         }
@@ -510,7 +533,7 @@ where
             cancel.as_deref(),
         )
         .await?
-        .map_err(|e| format!("Download request failed: {e}"))?;
+        .map_err(|e| format!("Download request failed: {}", describe_reqwest_error(&e)))?;
         let status = resp.status();
         if !status.is_success() {
             return Err(format!("Download failed with HTTP {}", status.as_u16()));
@@ -539,7 +562,7 @@ where
         on_progress(0, total);
         while let Some(chunk) = await_or_cancel(resp.chunk(), cancel.as_deref())
             .await?
-            .map_err(|e| format!("Download stream interrupted: {e}"))?
+            .map_err(|e| format!("Download stream interrupted: {}", describe_reqwest_error(&e)))?
         {
             if cancel.as_deref().is_some_and(|f| f.load(Ordering::Relaxed)) {
                 return Err(DOWNLOAD_CANCELLED_ERR.to_owned());
@@ -679,5 +702,117 @@ mod tests {
         let err = get_bytes(&url, &[], 3, true).unwrap_err();
         assert!(err.starts_with("HTTP GET error: "), "got: {err}");
         assert!(!err.contains("supersecret"), "error leaked query: {err}");
+    }
+
+    // ---- Mobile TLS / proxy regression tests -------------------------------------------------
+
+    /// Accepts one connection, captures up to the first 512 bytes the client sends, optionally
+    /// writes `reply`, and returns the captured bytes.
+    fn capture_first_bytes(reply: &'static [u8]) -> (u16, std::thread::JoinHandle<Vec<u8>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut buf = [0u8; 512];
+            let n = sock.read(&mut buf).unwrap_or(0);
+            let _ = sock.write_all(reply);
+            let _ = sock.flush();
+            std::thread::sleep(Duration::from_millis(100));
+            buf[..n].to_vec()
+        });
+        (port, h)
+    }
+
+    fn get_via(proxy_url: reqwest::Url, target: &str) -> Result<u16, String> {
+        let client = base_client_builder()
+            .no_proxy()
+            .proxy(reqwest::Proxy::custom(move |_| Some(proxy_url.clone())))
+            .build()
+            .unwrap();
+        runtime().unwrap().block_on(async {
+            client
+                .get(target)
+                .timeout(Duration::from_secs(5))
+                .send()
+                .await
+                .map(|r| r.status().as_u16())
+                .map_err(|e| format!("HTTP GET error: {}", describe_reqwest_error(&e)))
+        })
+    }
+
+    #[test]
+    fn manual_proxy_url_is_always_a_plaintext_http_proxy() {
+        // CFNetwork reports both kCFProxyTypeHTTP and kCFProxyTypeHTTPS for plaintext
+        // proxies; neither may become an `https://` proxy (TLS to the proxy itself).
+        let u = manual_proxy_url("127.0.0.1", 12451).unwrap();
+        assert_eq!(u.scheme(), "http");
+        assert_eq!(u.host_str(), Some("127.0.0.1"));
+        assert_eq!(u.port(), Some(12451));
+        let u = manual_proxy_url("proxy.corp.example", 8080).unwrap();
+        assert_eq!(u.as_str(), "http://proxy.corp.example:8080/");
+        assert!(manual_proxy_url("127.0.0.1", 0).is_none());
+        assert!(manual_proxy_url("127.0.0.1", 70000).is_none());
+        assert!(manual_proxy_url("  ", 8080).is_none());
+    }
+
+    #[test]
+    fn https_destination_through_manual_proxy_uses_connect_not_tls_to_proxy() {
+        // Mock plaintext proxy: records what the client sends first, then refuses.
+        let (port, h) = capture_first_bytes(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+        let proxy = manual_proxy_url("127.0.0.1", i32::from(port)).unwrap();
+        let _ = get_via(proxy, "https://api.deepseek.com/v1/models");
+        let first = h.join().unwrap();
+        let head = String::from_utf8_lossy(&first);
+        assert!(
+            head.starts_with("CONNECT api.deepseek.com:443 HTTP/1.1"),
+            "client must open with a plaintext CONNECT, got {:02x?}",
+            &first[..first.len().min(16)]
+        );
+    }
+
+    #[test]
+    fn https_scheme_proxy_is_the_ios_regression_and_surfaces_peer_alert() {
+        // Negative control for the v0.3.1 bug: an `https://` proxy URL makes the client send a
+        // TLS ClientHello (record type 0x16) to the proxy port. A proxy/VPN that answers with
+        // TLS alert 43 (unsupported_certificate) yields exactly the message the owner saw.
+        let alert: &'static [u8] = &[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x2b];
+        let (port, h) = capture_first_bytes(alert);
+        let bad = reqwest::Url::parse(&format!("https://127.0.0.1:{port}")).unwrap();
+        let err = get_via(bad, "https://api.deepseek.com/v1/models").unwrap_err();
+        let first = h.join().unwrap();
+        assert_eq!(first.first(), Some(&0x16), "https:// proxy => TLS ClientHello to proxy");
+        assert!(
+            err.starts_with("HTTP GET error: ") && err.contains("UnsupportedCertificate"),
+            "got: {err}"
+        );
+    }
+
+    #[test]
+    fn mobile_tls_config_presents_no_client_certificate_and_negotiates_h2_or_h1() {
+        let cfg = build_tls_config();
+        assert!(!cfg.client_auth_cert_resolver.has_certs());
+        assert_eq!(cfg.alpn_protocols, vec![b"h2".to_vec(), b"http/1.1".to_vec()]);
+        assert!(!webpki_roots::TLS_SERVER_ROOTS.is_empty());
+    }
+
+    /// Live check against the real hosts the mobile apps use, through the shipped client
+    /// configuration. Opt-in: `HY_LIVE_NET=1 cargo test --lib http::tests::live -- --nocapture`.
+    #[test]
+    fn live_mobile_hosts_answer_plain_https_get() {
+        if std::env::var_os("HY_LIVE_NET").is_none() {
+            return;
+        }
+        let hosts = [
+            ("https://raw.githubusercontent.com/skywind3000/ECDICT/master/README.md", 200),
+            ("https://www.mdbg.net/chinese/export/cedict/cedict_1_0_ts_utf-8_mdbg.txt.gz", 200),
+            ("https://api.deepseek.com/v1/models", 401),
+        ];
+        for (url, want) in hosts {
+            let r = get_bytes(url, &[], 60, false).unwrap_or_else(|e| panic!("{url}: {e}"));
+            println!("{url} -> {}", r.status);
+            assert_eq!(r.status, want, "{url}");
+        }
     }
 }
