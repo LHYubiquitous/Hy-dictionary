@@ -4688,6 +4688,10 @@ mod tests {
             DetectedLang::En
         );
         assert_eq!(detect_language("What was that red hat?"), DetectedLang::En);
+        assert_eq!(
+            detect_language("Good morning, I would like to order a coffee."),
+            DetectedLang::En
+        );
         assert_eq!(detect_language("Bitte schicken Sie mir die Rechnung."), DetectedLang::De);
         assert_eq!(detect_language("Heute geschlossen."), DetectedLang::De);
         assert_eq!(detect_language("Je voudrais réserver une table pour deux."), DetectedLang::Fr);
