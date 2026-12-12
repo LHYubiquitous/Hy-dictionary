@@ -78,7 +78,9 @@ All reported permissive license expressions compatible with redistribution.
 | `law-core` | `app/src-tauri/resources/packs/law-core.hydict.tsv.gz` | 2,500 | 61,423 | MIT | ECDICT `[法]` (`https://github.com/skywind3000/ECDICT`) | `81207d1274d0d17c332de9629b34c03ab6c0693845828209f875129e4591fe60` |
 | `ru-zh-core` | `app/src-tauri/resources/packs/ru-zh-core.hydict.tsv.gz` | 100 | 4,094 | MIT | Hy-dictionary curated RU-ZH vocabulary (`scripts/build_domain_packs.py`) | `2cbe3948fe9f4808c8c66d6f3e790269fbe416ec044a9c055972098c6bb6da2b` |
 | `ecdict-full` | Remote download (`ecdict.csv`) | 770,611 | 66,009,548 | MIT | `https://github.com/skywind3000/ECDICT` | `d1ecbdf9ee2b920afb6f430ca6b6bb9f559588cf0dff86e04bd255f9390843cc` |
-| `cc-cedict` | Remote download (`cedict_1_0_ts_utf-8_mdbg.txt.gz`) | 125,571 | 3,990,778 | CC BY-SA 4.0 | `https://www.mdbg.net/chinese/dictionary?page=cc-cedict` | `9ae19d23c0e0012c3657218236d2cad0486a46f5a4b76b23934b0a8cf4402755` |
+| `cc-cedict` | Pinned GitHub release (`1.0+20261007032622`, original MDBG gzip export) | 125,215 | 3,979,067 | CC BY-SA 4.0 | `https://www.mdbg.net/chinese/dictionary?page=cc-cedict`; redistributed unchanged by `https://github.com/oxalis-ink/cc-cedict` | `00e6c188df0056c42c0448386d0b4f532aa805d9fdd87aef139f72b421ace2f4` |
+
+The live MDBG gzip changed between 2026-12-12 and 2026-12-13, so its previously verified hash failed closed in the Android installer. The MDBG download page also states that automated or scripted access is prohibited. The app now downloads an immutable GitHub release of the unmodified 2026-10-07 CC-CEDICT export. On 2026-12-13 the 3,979,067-byte asset passed gzip decompression; its header declared 125,215 entries, MDBG as publisher, and CC BY-SA 4.0, and the counted data lines matched the header. The app still attributes MDBG and CC-CEDICT contributors and keeps this data separate from MIT-licensed app code.
 
 ## Android on-device offline translation & network failover (`feat/android-offline-ct2`), macOS, 2026-12-11
 
