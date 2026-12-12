@@ -1,10 +1,11 @@
 # License and provenance ledger
 
-No third-party source code or dictionary data has been imported. This ledger records upstream claims; verify exact versions, dependency trees and redistribution terms before inclusion. Project license remains undecided.
+Third-party code is consumed through pinned dependencies; no private dictionary content is included. This ledger records upstream claims; verify exact versions, dependency trees and redistribution terms before inclusion. Project license remains undecided.
 
 | Component | Upstream license claim | Intended mode | Gate |
 | --- | --- | --- | --- |
 | [mdictlib 0.2.8](https://github.com/lonelam/mdictlib) | MIT per crate manifest | Local Rust interoperability comparator | Cargo.lock pins dependencies; audit their licenses and implementation before shipped use |
+| [whatlang 0.18.0](https://github.com/greyblake/whatlang-rs) | MIT per crate manifest | Local source-language detection before offline/online translation routing | Cargo.lock pins exact version and `hashbrown` dependency; short inputs remain uncertain and use conservative routing |
 | [rs-mdict](https://github.com/unico-serein/rs-mdict) | MIT | Alternative library | Same audit and sample tests |
 | [mdict-parser](https://github.com/eatgrass/mdict-parser) | MIT | Research only | MDD support missing upstream |
 | [mdict-rs](https://github.com/Initsnow/mdict-rs) | AGPL-3.0-only | Alternative under license review | Decide compatibility before any embedding |
