@@ -12,8 +12,9 @@ on:
         required: true
         default: 'Hy-dictionary v0.3.1 (Desktop + Browser Extension + Mobile)'
       source_run_id:
-        description: 'Completed Desktop CI run ID whose 3-OS artifacts will be published'
-        required: true
+        description: 'Completed Desktop CI run ID whose 3-OS artifacts will be published (leave empty for a mobile-only release)'
+        required: false
+        default: ''
       extension_run_id:
         description: 'Optional completed Browser Extension CI run ID whose Chromium & Safari packages will be published'
         required: false
@@ -44,6 +45,14 @@ jobs:
         run: |
           TAG="${{ inputs.tag }}"
           VERSION="${TAG#v}"
+          # Mobile-only tags (e.g. v0.3.2-mobile) ship assets named after the app version (0.3.2).
+          ASSET_VERSION="${VERSION%-mobile}"
+          if [ "$VERSION" != "$ASSET_VERSION" ]; then
+            if [ -n "${{ inputs.source_run_id }}" ] || [ -n "${{ inputs.extension_run_id }}" ] || [ -z "${{ inputs.mobile_run_id }}" ]; then
+              echo "Mobile-only release requires mobile_run_id and no desktop/extension run IDs" >&2
+              exit 1
+            fi
+          fi
           mkdir -p release-raw release-ext release-mobile release-assets
           for RUN_ID in "${{ inputs.source_run_id }}" "${{ inputs.extension_run_id }}" "${{ inputs.mobile_run_id }}"; do
             [ -z "$RUN_ID" ] && continue
@@ -52,8 +61,10 @@ jobs:
               exit 1
             }
           done
-          gh run download "${{ inputs.source_run_id }}" --dir release-raw
-          find release-raw -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.dmg' \) -exec cp -v {} release-assets/ \;
+          if [ -n "${{ inputs.source_run_id }}" ]; then
+            gh run download "${{ inputs.source_run_id }}" --dir release-raw
+            find release-raw -type f \( -name '*.exe' -o -name '*.msi' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.dmg' \) -exec cp -v {} release-assets/ \;
+          fi
           if [ -n "${{ inputs.extension_run_id }}" ]; then
             gh run download "${{ inputs.extension_run_id }}" --dir release-ext
             find release-ext -type f \( -name 'hy-dictionary-chromium-*.zip' -o -name 'hy-dictionary-safari-*.zip' -o -name 'hy-dictionary-safari-*.dmg' -o -name 'hy-dictionary-safari-*.ipa' \) -exec cp -v {} release-assets/ \;
@@ -64,14 +75,14 @@ jobs:
             RELEASE_APK="$(find release-mobile/hy-dictionary-android-arm64-release-apk -type f -name '*.apk' 2>/dev/null | head -n 1 || true)"
             DEBUG_APK="$(find release-mobile/hy-dictionary-android-arm64-debug-apk -type f -name '*.apk' 2>/dev/null | head -n 1 || true)"
             if [ -n "$RELEASE_APK" ]; then
-              cp -v "$RELEASE_APK" "release-assets/Hy-dictionary-${VERSION}-android-arm64-release.apk"
+              cp -v "$RELEASE_APK" "release-assets/Hy-dictionary-${ASSET_VERSION}-android-arm64-release.apk"
             elif [ -n "$DEBUG_APK" ]; then
-              cp -v "$DEBUG_APK" "release-assets/Hy-dictionary-${VERSION}-android-arm64-debug.apk"
+              cp -v "$DEBUG_APK" "release-assets/Hy-dictionary-${ASSET_VERSION}-android-arm64-debug.apk"
             fi
           fi
           for ASSET in release-assets/*; do
             case "$(basename "$ASSET")" in
-              *"$VERSION"*) ;;
+              *"$ASSET_VERSION"*) ;;
               *) echo "Asset has wrong release version: $ASSET" >&2; exit 1 ;;
             esac
           done
@@ -89,6 +100,31 @@ jobs:
         run: |
           TAG="${{ inputs.tag }}"
           TITLE="${{ inputs.title }}"
+          if [[ "$TAG" == *-mobile ]]; then
+          cat > release-notes.md <<'EOF'
+          ## Hy-dictionary v0.3.2-mobile (Android + iOS only) / 移动端专版
+
+          **Mobile-only release.** No desktop installers or browser-extension packages are attached; desktop v0.3.1 is unchanged.
+          **仅移动端发布。** 本次不包含桌面安装包与浏览器扩展；桌面版仍为 v0.3.1。
+
+          ### Fixes / 修复
+
+          - iOS: catalog refresh, ECDICT/CC-CEDICT downloads and the AI key test failed with `received fatal alert: UnsupportedCertificate` when an iOS Wi-Fi/VPN HTTP proxy was configured, because the app opened a TLS session to the plaintext proxy port itself. It now reaches the proxy over plain HTTP and tunnels with `CONNECT`, so TLS terminates at the real server with normal certificate verification (verification was not disabled).
+          - iOS：设置了 Wi-Fi / VPN HTTP 代理时，目录刷新、ECDICT/CC-CEDICT 下载与 AI 密钥测试会报 `UnsupportedCertificate`；原因是应用对明文代理端口发起了 TLS。现改为明文连接代理并用 `CONNECT` 隧道，证书校验保持开启。
+          - Android: cleartext HTTP is limited to `localhost`/`127.0.0.1` by a network-security-config (previously app-wide); only system CAs are trusted.
+          - Android：明文 HTTP 仅限 `localhost`/`127.0.0.1`（此前为全局允许），仅信任系统 CA。
+          - iOS Safari extension: runs standalone; desktop-bridge settings and status are hidden on iPhone/iPad. Mobile layout: viewport, safe areas, 44 pt touch targets, long-press for floating-ball settings.
+          - iOS Safari 扩展：独立运行，iPhone/iPad 上不再显示桌面桥接设置与状态；移动端布局适配（视口、安全区、44pt 触控、悬浮球长按设置）。
+
+          ### Assets / 安装包
+
+          - **Android (arm64-v8a)**: `Hy-dictionary-0.3.2-android-arm64-*.apk` (debug-signed unless a release keystore was configured). / 安卓 arm64 安装包。
+          - **iOS (arm64, unsigned)**: `Hy-dictionary-0.3.2-ios-arm64-unsigned.ipa`, sideload with SideStore or Sideloadly. / 未签名 IPA，需自行侧载。
+          - `SHA256SUMS.txt`: verify with `sha256sum -c SHA256SUMS.txt`.
+
+          Real-device verification was not performed for this release. / 本版本未经真机验证。
+          EOF
+          else
           cat > release-notes.md <<'EOF'
           ## Hy-dictionary v0.3.1 (Desktop + Browser Extension + Mobile)
 
@@ -115,6 +151,7 @@ jobs:
 
           No copyrighted dictionaries are bundled. A 45k MIT English-Chinese starter dictionary is built in, and you can import your own `.mdx`/`.mdd`/`.dsl`/StarDict files via **⚙ Settings → Dictionaries → + Import…**.
           EOF
+          fi
 
           FLAGS=""
           if [ "${{ inputs.prerelease }}" = "true" ]; then
