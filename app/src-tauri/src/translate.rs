@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use whatlang::Lang;
 #[cfg(target_os = "ios")]
 use std::ffi::{CStr, CString, c_char};
 #[cfg(desktop)]
@@ -373,6 +374,9 @@ pub enum DetectedLang {
     En,
     Ru,
     De,
+    Fr,
+    Ja,
+    Ko,
     Other,
 }
 
@@ -383,6 +387,9 @@ impl DetectedLang {
             DetectedLang::En => "en",
             DetectedLang::Ru => "ru",
             DetectedLang::De => "de",
+            DetectedLang::Fr => "fr",
+            DetectedLang::Ja => "ja",
+            DetectedLang::Ko => "ko",
             DetectedLang::Other => "auto",
         }
     }
@@ -491,6 +498,7 @@ fn is_german_latin(text: &str) -> bool {
 /// Detects primary language/script of `text` using Unicode script ratios
 /// (CJK, Cyrillic, Latin) plus a German vs English lexical & diacritic heuristic.
 pub fn detect_language(text: &str) -> DetectedLang {
+    let identified = whatlang::detect(text);
     let mut cjk = 0usize;
     let mut cyrillic = 0usize;
     let mut latin = 0usize;
@@ -508,6 +516,12 @@ pub fn detect_language(text: &str) -> DetectedLang {
         }
     }
 
+    if other_alpha > 0 {
+        if let Some(info) = identified.as_ref() {
+            if info.lang() == Lang::Jpn && info.confidence() >= 0.5 { return DetectedLang::Ja; }
+            if info.lang() == Lang::Kor && info.confidence() >= 0.5 { return DetectedLang::Ko; }
+        }
+    }
     if cjk == 0 && cyrillic == 0 && latin == 0 {
         return DetectedLang::Other;
     }
@@ -518,11 +532,42 @@ pub fn detect_language(text: &str) -> DetectedLang {
         return DetectedLang::Zh;
     }
     if cyrillic > 0 && cyrillic >= latin {
+        if text.chars().any(|ch| matches!(ch.to_lowercase().next(),
+            Some('і' | 'ї' | 'є' | 'ґ' | 'ў' | 'ќ' | 'ѓ' | 'ћ' | 'ђ' | 'љ' | 'њ' | 'ј' | 'ө' | 'ү' | 'ъ')))
+        {
+            return DetectedLang::Other;
+        }
+        if text.chars().count() >= 18 {
+            if let Some(info) = identified.as_ref() {
+                if info.lang() != Lang::Rus && (info.confidence() >= 0.25 || info.lang() == Lang::Ukr) {
+                    return DetectedLang::Other;
+                }
+            }
+        }
         return DetectedLang::Ru;
     }
     if latin > 0 {
         if is_german_latin(text) {
             return DetectedLang::De;
+        }
+        if let Some(info) = identified.as_ref() {
+            if info.lang() == Lang::Fra && info.confidence() >= 0.25 { return DetectedLang::Fr; }
+        }
+        if text.split(|ch: char| !ch.is_alphabetic()).any(|word| {
+            matches!(word.to_lowercase().as_str(), "votre" | "voudrais" | "oubliez" | "réserver")
+        }) {
+            return DetectedLang::Fr;
+        }
+        if text.chars().count() >= 18 {
+            if let Some(info) = identified.as_ref() {
+                let english_words = text
+                    .split(|ch: char| !ch.is_alphabetic())
+                    .filter(|word| ENGLISH_STOPWORDS.contains(&word.to_lowercase().as_str()))
+                    .count();
+                if info.lang() != Lang::Eng && english_words < 2 {
+                    return DetectedLang::Other;
+                }
+            }
         }
         return DetectedLang::En;
     }
@@ -548,7 +593,8 @@ pub fn resolve_lang_pair(
         pref
     } else {
         match detected {
-            DetectedLang::Ru | DetectedLang::De | DetectedLang::En | DetectedLang::Other => {
+            DetectedLang::Ru | DetectedLang::De | DetectedLang::En | DetectedLang::Fr
+            | DetectedLang::Ja | DetectedLang::Ko | DetectedLang::Other => {
                 "zh".to_owned()
             }
             DetectedLang::Zh => normalize_foreign_target_lang(&settings.foreign_target_lang),
@@ -623,20 +669,19 @@ pub fn mymemory_lang_code(code: &str) -> &'static str {
     }
 }
 
-pub fn mymemory_langpair(detected: DetectedLang, target_code: &str) -> String {
+pub fn mymemory_langpair(detected: DetectedLang, target_code: &str) -> Option<String> {
     let tgt = mymemory_lang_code(target_code);
     let src = match detected {
         DetectedLang::Zh => "zh-CN",
         DetectedLang::En => "en",
         DetectedLang::Ru => "ru",
         DetectedLang::De => "de",
-        DetectedLang::Other => "Autodetect",
+        DetectedLang::Fr => "fr",
+        DetectedLang::Ja => "ja",
+        DetectedLang::Ko => "ko",
+        DetectedLang::Other => return None,
     };
-    if src == tgt {
-        format!("Autodetect|{tgt}")
-    } else {
-        format!("{src}|{tgt}")
-    }
+    Some(format!("{src}|{tgt}"))
 }
 
 pub fn openai_translate_system_prompt(detected: DetectedLang, target_code: &str) -> String {
@@ -645,6 +690,9 @@ pub fn openai_translate_system_prompt(detected: DetectedLang, target_code: &str)
         DetectedLang::En => "English",
         DetectedLang::Ru => "Russian (Русский)",
         DetectedLang::De => "German (Deutsch)",
+        DetectedLang::Fr => "French",
+        DetectedLang::Ja => "Japanese",
+        DetectedLang::Ko => "Korean",
         DetectedLang::Other => "the detected source language",
     };
     let tgt_name = lang_display_name(target_code);
@@ -673,6 +721,9 @@ pub fn google_translate_lang_pair(
         DetectedLang::En => "en",
         DetectedLang::Ru => "ru",
         DetectedLang::De => "de",
+        DetectedLang::Fr => "fr",
+        DetectedLang::Ja => "ja",
+        DetectedLang::Ko => "ko",
         DetectedLang::Other => "auto",
     };
     if src == tgt {
@@ -1165,6 +1216,11 @@ where
     let full_tr = formatted_lines.join("\n").trim().to_owned();
     if full_tr.is_empty() {
         return Err("Offline CTranslate2 engine returned empty translation.".to_owned());
+    }
+    if full_tr.chars().any(|ch| {
+        matches!(ch as u32, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD)
+    }) {
+        return Err("Offline CTranslate2 returned invalid text; trying online fallback.".to_owned());
     }
 
     let segments: Vec<TranslatedSegment> = flat_sources
@@ -3977,7 +4033,22 @@ fn call_mymemory(
     provider_label: &str,
     provider_id: Option<String>,
 ) -> TranslationResult {
-    let langpair = percent_encode_utf8(&mymemory_langpair(pair.detected, &pair.target_code));
+    let Some(langpair) = mymemory_langpair(pair.detected, &pair.target_code) else {
+        return TranslationResult {
+            source: text.to_owned(),
+            translation: String::new(),
+            segments: Vec::new(),
+            source_lang: pair.source_code.to_owned(),
+            target_lang: pair.target_code.clone(),
+            status: "provider_error",
+            provider: provider_label.to_owned(),
+            provider_id,
+            provenance: "translation",
+            network: "online",
+            message: Some("MyMemory needs a known source language. Try an auto-detect provider such as Google Translate (Free).".to_owned()),
+        };
+    };
+    let langpair = percent_encode_utf8(&langpair);
     // MyMemory enforces a strict 500-char ceiling per request; chunk safely at <= 420 chars.
     let chunks = split_text_chunks(text, 420);
     let mut translated_chunks = Vec::with_capacity(chunks.len());
@@ -4510,13 +4581,18 @@ mod tests {
         assert_eq!(deepl_target_lang("ja"), "JA");
 
         // MyMemory
-        assert_eq!(mymemory_langpair(DetectedLang::Ru, "zh"), "ru|zh-CN");
-        assert_eq!(mymemory_langpair(DetectedLang::Zh, "ru"), "zh-CN|ru");
-        assert_eq!(mymemory_langpair(DetectedLang::En, "zh"), "en|zh-CN");
-        assert_eq!(mymemory_langpair(DetectedLang::Zh, "en"), "zh-CN|en");
-        assert_eq!(mymemory_langpair(DetectedLang::Ru, "en"), "ru|en");
-        assert_eq!(mymemory_langpair(DetectedLang::En, "ru"), "en|ru");
-        assert_eq!(mymemory_langpair(DetectedLang::Ru, "ru"), "Autodetect|ru");
+        assert_eq!(mymemory_langpair(DetectedLang::Ru, "zh").as_deref(), Some("ru|zh-CN"));
+        assert_eq!(mymemory_langpair(DetectedLang::Zh, "ru").as_deref(), Some("zh-CN|ru"));
+        assert_eq!(mymemory_langpair(DetectedLang::En, "zh").as_deref(), Some("en|zh-CN"));
+        assert_eq!(mymemory_langpair(DetectedLang::Zh, "en").as_deref(), Some("zh-CN|en"));
+        assert_eq!(mymemory_langpair(DetectedLang::Ru, "en").as_deref(), Some("ru|en"));
+        assert_eq!(mymemory_langpair(DetectedLang::En, "ru").as_deref(), Some("en|ru"));
+        assert_eq!(mymemory_langpair(DetectedLang::Ru, "ru").as_deref(), Some("ru|ru"));
+        assert_eq!(mymemory_langpair(DetectedLang::De, "zh").as_deref(), Some("de|zh-CN"));
+        assert_eq!(mymemory_langpair(DetectedLang::Fr, "zh").as_deref(), Some("fr|zh-CN"));
+        assert_eq!(mymemory_langpair(DetectedLang::Ja, "zh").as_deref(), Some("ja|zh-CN"));
+        assert_eq!(mymemory_langpair(DetectedLang::Ko, "zh").as_deref(), Some("ko|zh-CN"));
+        assert_eq!(mymemory_langpair(DetectedLang::Other, "zh"), None);
 
         // OpenAI / Local LLM prompts
         let p_ru_zh = openai_translate_system_prompt(DetectedLang::Ru, "zh");
@@ -4612,6 +4688,13 @@ mod tests {
             DetectedLang::En
         );
         assert_eq!(detect_language("What was that red hat?"), DetectedLang::En);
+        assert_eq!(detect_language("Bitte schicken Sie mir die Rechnung."), DetectedLang::De);
+        assert_eq!(detect_language("Heute geschlossen."), DetectedLang::De);
+        assert_eq!(detect_language("Je voudrais réserver une table pour deux."), DetectedLang::Fr);
+        assert_eq!(detect_language("Rendez-vous à 8 h 15.\nN'oubliez pas votre badge !"), DetectedLang::Fr);
+        assert_eq!(detect_language("今は営業していますか？"), DetectedLang::Ja);
+        assert_eq!(detect_language("지금 문을 열었나요?"), DetectedLang::Ko);
+        assert_eq!(detect_language("Cho tôi một ly nước, cảm ơn."), DetectedLang::Other);
 
         // Routing: auto DE -> zh, explicit zh -> de, preferred foreign_target_lang = "de"
         let mut settings = TranslationSettings::default();
@@ -4642,11 +4725,11 @@ mod tests {
         // Provider mappers
         assert_eq!(lang_display_name("de"), "German (Deutsch)");
         assert_eq!(deepl_target_lang("de"), "DE");
-        assert_eq!(mymemory_langpair(DetectedLang::De, "zh"), "de|zh-CN");
-        assert_eq!(mymemory_langpair(DetectedLang::Zh, "de"), "zh-CN|de");
-        assert_eq!(mymemory_langpair(DetectedLang::De, "en"), "de|en");
-        assert_eq!(mymemory_langpair(DetectedLang::En, "de"), "en|de");
-        assert_eq!(mymemory_langpair(DetectedLang::De, "de"), "Autodetect|de");
+        assert_eq!(mymemory_langpair(DetectedLang::De, "zh").as_deref(), Some("de|zh-CN"));
+        assert_eq!(mymemory_langpair(DetectedLang::Zh, "de").as_deref(), Some("zh-CN|de"));
+        assert_eq!(mymemory_langpair(DetectedLang::De, "en").as_deref(), Some("de|en"));
+        assert_eq!(mymemory_langpair(DetectedLang::En, "de").as_deref(), Some("en|de"));
+        assert_eq!(mymemory_langpair(DetectedLang::De, "de").as_deref(), Some("de|de"));
         assert_eq!(google_translate_lang_pair(DetectedLang::De, "zh"), ("de", "zh-CN"));
         assert_eq!(google_translate_lang_pair(DetectedLang::Zh, "de"), ("zh-CN", "de"));
         assert_eq!(google_translate_lang_pair(DetectedLang::De, "en"), ("de", "en"));

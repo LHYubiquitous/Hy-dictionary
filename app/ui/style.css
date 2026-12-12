@@ -1933,6 +1933,12 @@ body.is-mobile .sources-mobile-list {
   to { transform: translateY(100%); }
 }
 
+@media (max-width: 480px) {
+  .tr-top-bar { flex-wrap: wrap; }
+  .tr-top-actions { width: 100%; margin-left: 0; }
+  .tr-provider-switch, .tr-lang-switch { width: 100%; min-width: 0; max-width: 100%; }
+}
+
 @media (max-width: 380px) {
   #clear {
     padding: 0 8px;
