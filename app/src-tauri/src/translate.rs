@@ -889,16 +889,12 @@ pub fn build_argos_model_urls(filename: &str, custom_mirror: &str) -> Vec<(Strin
         urls.push(("custom mirror".to_owned(), url));
     }
     urls.push((
-        "data.argosopentech.com".to_owned(),
-        format!("https://data.argosopentech.com/argospm/v1/{filename}"),
-    ));
-    urls.push((
-        "argosopentech.com".to_owned(),
-        format!("https://www.argosopentech.com/argospm/v1/{filename}"),
-    ));
-    urls.push((
         "argos-net.com".to_owned(),
         format!("https://argos-net.com/v1/{filename}"),
+    ));
+    urls.push((
+        "data.argosopentech.com".to_owned(),
+        format!("https://data.argosopentech.com/argospm/v1/{filename}"),
     ));
     urls.push((
         "github.com/argosopentech".to_owned(),
@@ -1847,15 +1843,15 @@ fn ru_pack_status(packs: ArgosInstalledPacks) -> (&'static str, String) {
         }
     } else if packs.ru_en || packs.en_ru {
         let missing = if packs.ru_en {
-            "EN → RU (~60 MB)"
+            "EN → RU (~187 MB)"
         } else {
-            "RU → EN (~57 MB)"
+            "RU → EN (~149 MB)"
         };
         ("partial", format!("Partial Russian pack; missing {missing}"))
     } else {
         (
             "not_installed",
-            "Optional (~117 MB RU ↔ EN; pivots RU ↔ ZH offline when EN ↔ ZH is installed)"
+            "Optional (~336 MB RU ↔ EN; pivots RU ↔ ZH offline when EN ↔ ZH is installed)"
                 .to_owned(),
         )
     }
@@ -1999,7 +1995,7 @@ pub fn offline_model_status(app_data_dir: &Path) -> OfflineModelStatus {
         ru_en_installed: false,
         en_ru_installed: false,
         ru_state: "not_installed",
-        ru_detail: "Optional (~117 MB RU ↔ EN; pivots RU ↔ ZH offline when EN ↔ ZH is installed)"
+        ru_detail: "Optional (~336 MB RU ↔ EN; pivots RU ↔ ZH offline when EN ↔ ZH is installed)"
             .to_owned(),
         de_en_installed: false,
         en_de_installed: false,
@@ -2153,13 +2149,17 @@ where
             "-C",
             "-",
             "--connect-timeout",
-            "20",
+            "30",
+            "--speed-limit",
+            "512",
+            "--speed-time",
+            "90",
             "--retry",
-            "2",
+            "5",
             "--retry-delay",
-            "2",
+            "3",
             "--max-time",
-            "600",
+            "7200",
             "-o",
             &model_file.to_string_lossy(),
             model_url,
@@ -3094,7 +3094,7 @@ where
         models.push(ArgosModelSpec {
             label: "RU → EN",
             filename: "translate-ru_en-1_9.argosmodel",
-            size_hint: "~57 MB",
+            size_hint: "~149 MB",
             already_installed: packs.ru_en,
             smoke_text: "привет",
             from_code: "ru",
@@ -3103,7 +3103,7 @@ where
         models.push(ArgosModelSpec {
             label: "EN → RU",
             filename: "translate-en_ru-1_9.argosmodel",
-            size_hint: "~60 MB",
+            size_hint: "~187 MB",
             already_installed: packs.en_ru,
             smoke_text: "hello",
             from_code: "en",
@@ -4715,8 +4715,9 @@ mod tests {
     #[test]
     fn builds_multi_mirror_argos_urls_with_custom_mirror_priority() {
         let default_urls = build_argos_model_urls("translate-ru_en-1_9.argosmodel", "");
-        assert_eq!(default_urls.len(), 4);
-        assert!(default_urls[0].1.starts_with("https://data.argosopentech.com/"));
+        assert_eq!(default_urls.len(), 3);
+        assert!(default_urls[0].1.starts_with("https://argos-net.com/"));
+        assert!(!default_urls.iter().any(|(_, u)| u.contains("www.argosopentech.com")));
         assert!(default_urls
             .iter()
             .any(|(_, u)| u.contains("github.com/argosopentech/argospm-index")));
@@ -4725,7 +4726,7 @@ mod tests {
             "translate-ru_en-1_9.argosmodel",
             "https://mirror.example.ru/argos/",
         );
-        assert_eq!(custom_urls.len(), 5);
+        assert_eq!(custom_urls.len(), 4);
         assert_eq!(custom_urls[0].0, "custom mirror");
         assert_eq!(
             custom_urls[0].1,
