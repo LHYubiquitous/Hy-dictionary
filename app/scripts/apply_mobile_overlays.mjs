@@ -28,7 +28,7 @@ export const ANDROID_NETWORK_SECURITY_CONFIG = `<?xml version="1.0" encoding="ut
     </base-config>
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="true">localhost</domain>
-        <domain>127.0.0.1</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
     </domain-config>
 </network-security-config>
 `;
@@ -228,6 +228,25 @@ export function patchIosInfoPlist(plist) {
   return out;
 }
 
+export const ANDROID_PROGUARD_RULES = `# Hy-dictionary Android release R8/ProGuard keep rules (belt-and-suspenders alongside Tauri consumer rules)
+-keep class dev.hy.dictionary.HyCt2Engine {
+  *;
+}
+
+-keep @app.tauri.annotation.TauriPlugin class dev.hy.dictionary.** {
+  @app.tauri.annotation.Command <methods>;
+  public <init>(...);
+}
+
+-keep @app.tauri.annotation.InvokeArg class dev.hy.dictionary.** {
+  *;
+}
+
+-keep class dev.hy.dictionary.PendingLookupStore {
+  *;
+}
+`;
+
 export function applyAndroidOverlay(genAndroidDir, mobileSrcDir = path.join(appRoot, "mobile", "android")) {
   const manifestPath = path.join(genAndroidDir, "app", "src", "main", "AndroidManifest.xml");
   if (!fs.existsSync(manifestPath)) {
@@ -243,12 +262,15 @@ export function applyAndroidOverlay(genAndroidDir, mobileSrcDir = path.join(appR
   const existingFilePaths = fs.existsSync(filePathsXml) ? fs.readFileSync(filePathsXml, "utf8") : "";
   fs.writeFileSync(filePathsXml, patchAndroidFilePaths(existingFilePaths), "utf8");
 
+  const proguardPath = path.join(genAndroidDir, "app", "proguard-hy-mobile.pro");
+  fs.writeFileSync(proguardPath, ANDROID_PROGUARD_RULES, "utf8");
+
   const pkgDir = path.join(genAndroidDir, "app", "src", "main", "java", "dev", "hy", "dictionary");
   fs.mkdirSync(pkgDir, { recursive: true });
   for (const kt of ["HyCt2Engine.kt", "HyMobilePlugin.kt", "MainActivity.kt"]) {
     fs.copyFileSync(path.join(mobileSrcDir, kt), path.join(pkgDir, kt));
   }
-  return { manifestPath, filePathsXml, pkgDir };
+  return { manifestPath, filePathsXml, proguardPath, pkgDir };
 }
 
 export function findIosInfoPlist(genAppleDir) {
