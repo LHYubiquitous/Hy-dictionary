@@ -73,19 +73,98 @@ else
       v*) ;;
       *) fail "Unexpected release tag resolved from $FINAL_URL. Set HY_VERSION=vX.Y.Z explicitly." ;;
     esac
+
+    NEED_API_FALLBACK=false
+    case "$TAG" in
+      *-mobile) NEED_API_FALLBACK=true ;;
+      *)
+        VERSION="${TAG#v}"
+        DMG_BASENAME="Hy-dictionary_${VERSION}_aarch64.dmg"
+        BASE_URL="https://github.com/$REPO/releases/download/$TAG"
+        if ! curl -fsSLI -o /dev/null "$BASE_URL/$DMG_BASENAME"; then
+          NEED_API_FALLBACK=true
+        fi
+        ;;
+    esac
+
+    if [ "$NEED_API_FALLBACK" = true ]; then
+      log "Latest release has no desktop DMG; finding the newest desktop release..."
+      RELEASES_JSON="$TMP_DIR/releases.json"
+      curl -fsSL "https://api.github.com/repos/$REPO/releases?per_page=20" -o "$RELEASES_JSON" || fail "Could not query releases from GitHub."
+      RELEASE_INFO="$(awk '
+        function get_string(record, key, field, pattern) {
+          pattern = "(^|[,{])[[:space:]]*\"" key "\"[[:space:]]*:[[:space:]]*\"[^\"]*\""
+          if (!match(record, pattern)) return ""
+          field = substr(record, RSTART, RLENGTH)
+          sub(/^[^:]*:[[:space:]]*"/, "", field)
+          sub(/"$/, "", field)
+          return field
+        }
+        { json = json $0 }
+        END {
+          gsub(/[,{][[:space:]]*"tag_name"[[:space:]]*:[[:space:]]*/, "\n\"tag_name\":", json)
+          count = split(json, releases, "\n")
+          for (i = 1; i <= count; i++) {
+            release = releases[i]
+            tag = get_string(release, "tag_name")
+            if (tag == "" || tag !~ /^v/) continue
+            if (release ~ /[,{][[:space:]]*"draft"[[:space:]]*:[[:space:]]*true/ ||
+                release ~ /[,{][[:space:]]*"prerelease"[[:space:]]*:[[:space:]]*true/) continue
+
+            if (!match(release, /[,{][[:space:]]*"assets"[[:space:]]*:[[:space:]]*\[/)) continue
+            assets = substr(release, RSTART + RLENGTH)
+            dmg_name = ""
+            dmg_url = ""
+            sha_url = ""
+            while (match(assets, /[,{][[:space:]]*"name"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
+              field = substr(assets, RSTART, RLENGTH)
+              name = field
+              sub(/^[^:]*:[[:space:]]*"/, "", name)
+              sub(/"$/, "", name)
+              remainder = substr(assets, RSTART + RLENGTH)
+              url = get_string(remainder, "browser_download_url")
+              if (name ~ /^Hy-dictionary_.*_aarch64[.]dmg$/) {
+                dmg_name = name
+                dmg_url = url
+              } else if (name == "SHA256SUMS.txt") {
+                sha_url = url
+              }
+              if (!match(remainder, /[,{][[:space:]]*"name"[[:space:]]*:[[:space:]]*"[^"]*"/)) break
+              assets = substr(remainder, RSTART)
+            }
+            if (dmg_name != "" && dmg_url != "" && sha_url != "") {
+              printf "%s\t%s\t%s\t%s\n", tag, dmg_name, dmg_url, sha_url
+              exit
+            }
+          }
+        }
+      ' "$RELEASES_JSON")" || fail "Could not parse GitHub releases."
+      [ -n "$RELEASE_INFO" ] || fail "No non-draft, non-prerelease desktop release with a DMG and SHA256SUMS.txt was found."
+      IFS="$(printf '\t')" read -r TAG DMG_BASENAME DMG_DOWNLOAD_URL SHA_DOWNLOAD_URL <<EOF
+$RELEASE_INFO
+EOF
+    fi
   fi
 
   VERSION="${TAG#v}"
-  DMG_BASENAME="Hy-dictionary_${VERSION}_aarch64.dmg"
+  DMG_BASENAME="${DMG_BASENAME:-Hy-dictionary_${VERSION}_aarch64.dmg}"
   BASE_URL="https://github.com/$REPO/releases/download/$TAG"
   DMG_FILE="$TMP_DIR/$DMG_BASENAME"
   SHA_FILE="$TMP_DIR/SHA256SUMS.txt"
 
   log "Downloading $DMG_BASENAME ($TAG)..."
-  curl -fL --progress-bar "$BASE_URL/$DMG_BASENAME" -o "$DMG_FILE" || fail "Failed to download $BASE_URL/$DMG_BASENAME"
+  if [ -n "${DMG_DOWNLOAD_URL:-}" ]; then
+    curl -fL --progress-bar "$DMG_DOWNLOAD_URL" -o "$DMG_FILE" || fail "Failed to download $DMG_DOWNLOAD_URL"
+  else
+    curl -fL --progress-bar "$BASE_URL/$DMG_BASENAME" -o "$DMG_FILE" || fail "Failed to download $BASE_URL/$DMG_BASENAME"
+  fi
 
   log "Downloading SHA256SUMS.txt..."
-  curl -fsSL "$BASE_URL/SHA256SUMS.txt" -o "$SHA_FILE" || fail "Failed to download $BASE_URL/SHA256SUMS.txt"
+  if [ -n "${SHA_DOWNLOAD_URL:-}" ]; then
+    curl -fsSL "$SHA_DOWNLOAD_URL" -o "$SHA_FILE" || fail "Failed to download $SHA_DOWNLOAD_URL"
+  else
+    curl -fsSL "$BASE_URL/SHA256SUMS.txt" -o "$SHA_FILE" || fail "Failed to download $BASE_URL/SHA256SUMS.txt"
+  fi
 fi
 
 if [ -n "$SHA_FILE" ]; then

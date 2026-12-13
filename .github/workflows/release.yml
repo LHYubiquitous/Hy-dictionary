@@ -114,8 +114,8 @@ jobs:
           cat > release-notes.md <<'EOF'
           ## Hy-dictionary v0.3.4-mobile (Android Signed + iOS + iOS Safari Extension) / 移动端专版
 
-          **Mobile-only release.** No desktop installers or desktop browser-extension packages are attached; desktop v0.3.1 is unchanged.
-          **仅移动端发布。** 本次不包含桌面安装包与桌面端浏览器扩展；桌面版仍为 v0.3.1。
+          **Mobile-only release.** No desktop installers or desktop browser-extension packages are attached; desktop [v0.3.1](https://github.com/LHYubiquitous/Hy-dictionary/releases/tag/v0.3.1) is unchanged.
+          **仅移动端发布。** 本次不包含桌面安装包与桌面端浏览器扩展；桌面版仍为 [v0.3.1](https://github.com/LHYubiquitous/Hy-dictionary/releases/tag/v0.3.1)。
 
           ### Highlights & Fixes / 更新与修复
 
@@ -174,9 +174,13 @@ jobs:
           if [ "${{ inputs.prerelease }}" = "true" ]; then
             FLAGS="--prerelease"
           fi
+          LATEST_FLAG=""
+          if [[ "$TAG" == *-mobile ]]; then
+            LATEST_FLAG="--latest=false"
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
-            gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md
+            gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md $LATEST_FLAG
           else
             TARGET_ARGS=""
             if ! git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
@@ -186,5 +190,6 @@ jobs:
               --title "$TITLE" \
               --notes-file release-notes.md \
               $TARGET_ARGS \
+              $LATEST_FLAG \
               $FLAGS
           fi
