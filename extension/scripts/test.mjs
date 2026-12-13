@@ -1794,8 +1794,24 @@ test("extension pages declare a mobile viewport and tag desktop-bridge UI as des
   assert.match(read("options/options.html"), /<section class="card-group" data-desktop-only>/);
   const css = read("ui.css");
   assert.match(css, /\.hy-mobile \[data-desktop-only\],[\s\S]*\.hy-ios \[data-desktop-only\][^}]*display: none !important/);
-  assert.match(css, /@media \(max-width: 480px\)[\s\S]*body\.page-options \.form-row > \.form-label[\s\S]*flex:\s*1 1 100%/);
-  assert.match(css, /body\.page-options \.form-row > \.form-control\.input-wide\s*\{[^}]*width:\s*100%/);
+  const narrowOptionsCss = css.slice(
+    css.indexOf("@media (max-width: 480px)"),
+    css.indexOf("@media (pointer: coarse)", css.indexOf("@media (max-width: 480px)")),
+  );
+  assert.ok(narrowOptionsCss.length > 0, "narrow options media query exists");
+  assert.match(narrowOptionsCss, /\.options-wrap\s*\{[^}]*max-width:\s*100%[^}]*padding-left:\s*12px[^}]*padding-right:\s*12px/);
+  assert.match(narrowOptionsCss, /body\.page-options \.form-row\s*\{[^}]*flex-wrap:\s*wrap/);
+  assert.match(narrowOptionsCss, /body\.page-options \.form-row\s*\{[^}]*gap:\s*6px 12px/);
+  const wideControlRule = narrowOptionsCss.match(
+    /body\.page-options \.form-row > \.form-control\.input-wide,\s*body\.page-options \.form-row > \.input-inline,\s*body\.page-options \.form-row > \.style-range-wrap,\s*body\.page-options \.form-row > \.style-color-controls\s*\{([^}]*)\}/,
+  );
+  assert.ok(wideControlRule, "all wide options controls share the stacking rule");
+  assert.match(wideControlRule[1], /flex:\s*1 1 100%/);
+  assert.match(wideControlRule[1], /width:\s*100%/);
+  assert.match(wideControlRule[1], /max-width:\s*100%/);
+  assert.match(wideControlRule[1], /min-width:\s*0/);
+  assert.match(narrowOptionsCss, /body\.page-options \.input-inline\s*\{[^}]*flex-wrap:\s*wrap/);
+  assert.match(narrowOptionsCss, /body\.page-options \.trigger-grid\s*\{[^}]*grid-template-columns:\s*1fr/);
   assert.match(css, /@media \(pointer: coarse\)[\s\S]*min-height: 44px/);
   assert.match(css, /env\(safe-area-inset-bottom\)/);
 });

@@ -1160,19 +1160,34 @@ body.page-sidepanel.drag-over {
 }
 
 @media (max-width: 480px) {
-  body.page-options .form-row {
-    align-items: flex-start;
-    gap: 6px;
+  .options-wrap {
+    max-width: 100%;
+    padding-left: 12px;
+    padding-right: 12px;
   }
 
-  body.page-options .form-row > .form-label,
-  body.page-options .form-row > .form-control.input-wide {
+  body.page-options .form-row {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+  }
+
+  body.page-options .form-row > .form-control.input-wide,
+  body.page-options .form-row > .input-inline,
+  body.page-options .form-row > .style-range-wrap,
+  body.page-options .form-row > .style-color-controls {
     flex: 1 1 100%;
+    width: 100%;
+    max-width: 100%;
     min-width: 0;
   }
 
-  body.page-options .form-row > .form-control.input-wide {
-    width: 100%;
+  body.page-options .input-inline {
+    flex-wrap: wrap;
+  }
+
+  body.page-options .trigger-grid {
+    grid-template-columns: 1fr;
   }
 }
 
