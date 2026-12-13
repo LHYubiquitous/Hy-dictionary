@@ -66,7 +66,16 @@ try {
   assert.match(pluginKt, /@InvokeArg\s+class KeepScreenOnArgs/);
   assert.match(pluginKt, /@Command\s+fun setKeepScreenOn\(invoke: Invoke\)/);
   assert.match(pluginKt, /FLAG_KEEP_SCREEN_ON/);
-  assert.match(pluginKt, /keepScreenOnRefs/);
+  assert.match(pluginKt, /object KeepScreenOnStore/);
+  assert.match(pluginKt, /AtomicReference<WeakReference<Activity>\?>\(null\)/);
+  assert.match(pluginKt, /KeepScreenOnStore\.update\(args\.enabled, activity\)/);
+  assert.doesNotMatch(pluginKt, /private val keepScreenOnRefs/);
+  assert.match(pluginKt, /KeepScreenOnStore\.current\(activity\)/);
+  assert.match(pluginKt, /Intent\.FLAG_ACTIVITY_NEW_TASK/);
+  const mainActivityKt = fs.readFileSync(path.join(a1.pkgDir, "MainActivity.kt"), "utf8");
+  assert.match(mainActivityKt, /super\.onCreate\(savedInstanceState\)[\s\S]*KeepScreenOnStore\.attach\(this\)/);
+  assert.match(mainActivityKt, /super\.onResume\(\)[\s\S]*KeepScreenOnStore\.attach\(this\)/);
+  assert.match(mainActivityKt, /KeepScreenOnStore\.detach\(this\)[\s\S]*super\.onDestroy\(\)/);
   const fp1 = fs.readFileSync(a1.filePathsXml, "utf8");
   assert.match(fp1, /name="hy_exports"/);
   assert.equal(patchAndroidFilePaths(fp1), fp1);

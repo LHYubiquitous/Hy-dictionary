@@ -14,8 +14,19 @@ class MainActivity : TauriActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        KeepScreenOnStore.attach(this)
         applySystemBarInsets()
         handleIncomingIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        KeepScreenOnStore.attach(this)
+    }
+
+    override fun onDestroy() {
+        KeepScreenOnStore.detach(this)
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
