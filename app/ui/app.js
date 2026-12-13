@@ -54,12 +54,14 @@ const trProfilesHint = document.getElementById('tr-profiles-hint');
 const aiProfilesHint = document.getElementById('ai-profiles-hint');
 
 let platformInfo = {
-  os: 'unknown',
+  os: '',
   is_mobile: false,
   supports_argos_local: true,
   ct2_available: false,
   supports_clipboard_watch: true,
   secret_storage: 'OS credential storage',
+  has_native_ocr: false,
+  native_ocr_label: '',
 };
 
 async function copyText(text) {
@@ -3970,6 +3972,8 @@ function applyPlatformInfo(info) {
     ct2_available: Boolean(info.ct2_available),
     supports_clipboard_watch: info.supports_clipboard_watch !== false,
     secret_storage: info.secret_storage || 'OS credential storage',
+    has_native_ocr: Boolean(info.has_native_ocr),
+    native_ocr_label: info.native_ocr_label || '',
   };
   document.body.classList.toggle('is-mobile', platformInfo.is_mobile);
   if (!platformInfo.supports_clipboard_watch) {
@@ -4010,7 +4014,7 @@ function applyPlatformInfo(info) {
     syncTrRows();
   }
   if (trConfig.online_profiles?.length) renderTrProfileCards();
-  window.__hyPhotoDoc?.syncPlatformInfo?.(info);
+  window.__hyPhotoDoc?.syncPlatformInfo?.(platformInfo);
 }
 
 invoke('get_platform_info').then(applyPlatformInfo).catch(() => {});
@@ -4039,6 +4043,7 @@ window.__hyUi = {
   hidePopover,
   openSettings,
   getAiConfig: () => aiConfig,
+  getPlatformInfo: () => platformInfo,
 };
 renderTabs();
 if (!platformInfo.is_mobile && window.innerWidth > 720) {

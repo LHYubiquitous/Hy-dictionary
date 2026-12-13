@@ -11,12 +11,15 @@
   const {
     getExt,
     sendMessage,
+    isMobileDevice,
     copyToClipboard,
     el,
     renderTranslationBlock,
     renderHitCard,
     renderAiBlock,
   } = shared;
+
+  const isMobile = typeof isMobileDevice === "function" && isMobileDevice();
 
   const ext = getExt();
   const HISTORY_KEY = "hy_extension_recent_queries";
@@ -545,8 +548,18 @@
     });
   }
 
-  refreshHealth(false);
+  // On mobile standalone browsers, Local OCR (macOS Apple Vision via desktop bridge) is unavailable.
+  if (isMobile && photoEngine) {
+    const localOpt = photoEngine.querySelector('option[value="apple-vision"]');
+    if (localOpt) localOpt.remove();
+  }
+
+  if (!isMobile) {
+    refreshHealth(false);
+  }
   loadHistory();
   consumePendingQuery();
-  queryInput.focus();
+  if (!isMobile) {
+    queryInput.focus();
+  }
 })();

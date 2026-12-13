@@ -41,8 +41,16 @@ try {
   const nsc = fs.readFileSync(path.join(path.dirname(a1.filePathsXml), "network_security_config.xml"), "utf8");
   assert.match(nsc, /<base-config cleartextTrafficPermitted="false">/);
   assert.match(nsc, /<domain includeSubdomains="true">localhost<\/domain>/);
+  assert.match(nsc, /<domain includeSubdomains="false">127\.0\.0\.1<\/domain>/);
+  // Every <domain> entry must declare includeSubdomains to pass Android lintVitalRelease.
+  assert.doesNotMatch(nsc, /<domain(?=[\s>])(?![^>]*includeSubdomains=)[^>]*>/);
   assert.doesNotMatch(nsc, /cleartextTrafficPermitted="true"[\s\S]*(<domain[^>]*>\*|10\.|192\.168)/);
   assert.doesNotMatch(nsc, /<certificates src="user"/);
+  const proguard = fs.readFileSync(a1.proguardPath, "utf8");
+  assert.match(proguard, /-keep class dev\.hy\.dictionary\.HyCt2Engine/);
+  assert.match(proguard, /@app\.tauri\.annotation\.TauriPlugin/);
+  assert.match(proguard, /@app\.tauri\.annotation\.Command/);
+  assert.match(proguard, /@app\.tauri\.annotation\.InvokeArg/);
   // A Tauri-generated manifest that already carries a blanket cleartext flag is tightened.
   const legacy = patchAndroidManifest(sampleManifest.replace("<application", '<application android:usesCleartextTraffic="true"'));
   assert.doesNotMatch(legacy, /usesCleartextTraffic="true"/);

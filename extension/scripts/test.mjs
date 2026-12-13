@@ -24,6 +24,7 @@ import {
   detectScriptLang,
   fetchStandaloneAiModels,
   isIOSDevice,
+  isMobileDevice,
   hybridAskAi,
   hybridLookup,
   hybridTranslate,
@@ -1791,7 +1792,199 @@ test("extension pages declare a mobile viewport and tag desktop-bridge UI as des
   assert.match(read("sidepanel/sidepanel.html"), /id="open-desktop" data-desktop-only/);
   assert.match(read("options/options.html"), /<section class="card-group" data-desktop-only>/);
   const css = read("ui.css");
-  assert.match(css, /\.hy-ios \[data-desktop-only\][^}]*display: none !important/);
+  assert.match(css, /\.hy-mobile \[data-desktop-only\],[\s\S]*\.hy-ios \[data-desktop-only\][^}]*display: none !important/);
   assert.match(css, /@media \(pointer: coarse\)[\s\S]*min-height: 44px/);
   assert.match(css, /env\(safe-area-inset-bottom\)/);
+});
+
+const ANDROID_FIREFOX_UA =
+  "Mozilla/5.0 (Android 14; Mobile; rv:128.0) Gecko/128.0 Firefox/128.0";
+const ANDROID_KIWI_UA =
+  "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36";
+const WINDOWS_TOUCH_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36";
+
+test("isMobileDevice detects iOS, iPadOS, and Android mobile browsers without matching desktop OSes", () => {
+  assert.equal(isMobileDevice({ userAgent: IPHONE_UA, maxTouchPoints: 5 }), true);
+  assert.equal(isMobileDevice({ userAgent: IPADOS_DESKTOP_UA, maxTouchPoints: 5 }), true);
+  assert.equal(isMobileDevice({ userAgent: ANDROID_FIREFOX_UA, maxTouchPoints: 5 }), true);
+  assert.equal(isMobileDevice({ userAgent: ANDROID_KIWI_UA, maxTouchPoints: 5 }), true);
+  assert.equal(isMobileDevice({ userAgent: "CustomBrowser/1.0", userAgentData: { mobile: true } }), true);
+
+  assert.equal(isMobileDevice({ userAgent: MAC_UA, maxTouchPoints: 0 }), false);
+  assert.equal(isMobileDevice({ userAgent: WINDOWS_TOUCH_UA, maxTouchPoints: 10, userAgentData: { mobile: false } }), false);
+  assert.equal(isMobileDevice({ userAgent: "Mozilla/5.0 (X11; Linux x86_64) Firefox/128.0", maxTouchPoints: 0 }), false);
+});
+
+test("Android mobile browsers force bridge off, skip 127.0.0.1, and omit desktop-app prompts", async () => {
+  const saved = { bridgeEnabled: true, bridgeToken: "a".repeat(64), standaloneOnlineEnabled: false };
+  await withNavigator({ userAgent: ANDROID_FIREFOX_UA, maxTouchPoints: 5 }, async () => {
+    assert.equal(normalizeSettings(saved).bridgeEnabled, false);
+    assert.equal(normalizeSettings({}).bridgeEnabled, false);
+
+    const calls = [];
+    const fetchImpl = async (url) => {
+      calls.push(String(url));
+      throw new Error("must not call 127.0.0.1 on Android");
+    };
+    const health = await checkBridgeHealth(saved, { fetchImpl });
+    assert.equal(health.online, false);
+    assert.equal(health.reason, "disabled");
+
+    const lookup = await hybridLookup("hello", saved, { fetchImpl });
+    assert.equal(lookup.mode, "standalone");
+    assert.equal(lookup.bridgeOnline, false);
+    assert.equal(lookup.status, "online_disabled");
+
+    const opened = await openInDesktop("hello", saved, { fetchImpl });
+    assert.equal(opened.ok, false);
+    assert.deepEqual(calls.filter((u) => u.includes("127.0.0.1")), []);
+
+    const photo = await hybridTranslatePhoto(
+      { imageDataUrl: "data:image/png;base64,AAAA", explicitUserAction: true },
+      saved,
+      { fetchImpl }
+    );
+    assert.equal(photo.status, "not_configured");
+    assert.doesNotMatch(photo.message, /Desktop App/i);
+  });
+});
+
+test("shared.js tags hy-mobile on Android, hy-mobile+hy-ios on iOS, and clamps within visualViewport offsets", () => {
+  function loadSharedWithEnv(nav) {
+    const classes = new Set();
+    const src = fs.readFileSync(path.join(EXT_ROOT, "src", "shared.js"), "utf8");
+    const sandbox = {
+      navigator: nav,
+      document: {
+        documentElement: {
+          classList: {
+            add: (c) => classes.add(c),
+            has: (c) => classes.has(c),
+          },
+        },
+      },
+      globalThis: null,
+    };
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(src, sandbox);
+    return { shared: sandbox.__HY_SHARED__, classes };
+  }
+
+  const android = loadSharedWithEnv({ userAgent: ANDROID_KIWI_UA, maxTouchPoints: 5 });
+  assert.equal(android.shared.isMobileDevice(), true);
+  assert.equal(android.shared.isIOSDevice(), false);
+  assert.equal(android.classes.has("hy-mobile"), true);
+  assert.equal(android.classes.has("hy-ios"), false);
+
+  const ios = loadSharedWithEnv({ userAgent: IPHONE_UA, maxTouchPoints: 5 });
+  assert.equal(ios.shared.isMobileDevice(), true);
+  assert.equal(ios.shared.isIOSDevice(), true);
+  assert.equal(ios.classes.has("hy-mobile"), true);
+  assert.equal(ios.classes.has("hy-ios"), true);
+
+  const mac = loadSharedWithEnv({ userAgent: MAC_UA, maxTouchPoints: 0 });
+  assert.equal(mac.shared.isMobileDevice(), false);
+  assert.equal(mac.classes.size, 0);
+
+  // visualViewport zoom offset clamping keeps popover inside [offsetLeft..offsetLeft+width]
+  const clamped = ios.shared.clampPopoverPosition(
+    { left: 500, top: 600, bottom: 620 },
+    { width: 320, height: 240 },
+    { width: 375, height: 500, offsetLeft: 100, offsetTop: 150 },
+    10,
+    8
+  );
+  assert.ok(clamped.left >= 110 && clamped.left + 320 <= 100 + 375 - 10, `left out of visualViewport: ${clamped.left}`);
+  assert.ok(clamped.top >= 160 && clamped.top + 240 <= 150 + 500 - 10, `top out of visualViewport: ${clamped.top}`);
+});
+
+test("Safari host Main.html separates iOS standalone copy from macOS MDX copy and uses safe-area viewport", () => {
+  const tmpProj = fs.mkdtempSync(path.join(os.tmpdir(), "hy-safari-ios-copy-"));
+  try {
+    const lprojDir = path.join(tmpProj, "Shared (App)", "Resources", "Base.lproj");
+    const resDir = path.join(tmpProj, "Shared (App)", "Resources");
+    fs.mkdirSync(lprojDir, { recursive: true });
+    fs.writeFileSync(path.join(lprojDir, "Main.html"), "<html></html>", "utf8");
+    fs.writeFileSync(path.join(resDir, "Style.css"), "", "utf8");
+
+    customizeSafariXcodeProject({
+      projectDir: tmpProj,
+      repoRoot: path.resolve(EXT_ROOT, ".."),
+      version: "0.3.3",
+    });
+
+    const html = fs.readFileSync(path.join(lprojDir, "Main.html"), "utf8");
+    const css = fs.readFileSync(path.join(resDir, "Style.css"), "utf8");
+    assert.match(html, /viewport-fit=cover/);
+    assert.doesNotMatch(html, /user-scalable=no/);
+    assert.match(html, /class="hy-ver platform-ios">v0\.3\.3 · Standalone Bilingual Translation/);
+    assert.match(html, /class="hy-ver platform-mac">v0\.3\.3 · Hybrid Local MDX/);
+    assert.match(css, /env\(safe-area-inset-bottom\)/);
+  } finally {
+    fs.rmSync(tmpProj, { recursive: true, force: true });
+  }
+});
+
+test("mobile extension UI avoids inline touch overrides, dead desktop controls, and touch races", () => {
+  const read = (rel) => fs.readFileSync(path.join(EXT_ROOT, "src", rel), "utf8");
+  const popupHtml = read("popup/popup.html");
+  const popupJs = read("popup/popup.js");
+  const sidepanelHtml = read("sidepanel/sidepanel.html");
+  const sidepanelJs = read("sidepanel/sidepanel.js");
+  const optionsJs = read("options/options.js");
+  const contentJs = read("content.js");
+  const contentCss = read("content.css");
+  const backgroundJs = read("background.js");
+
+  // No inline height/font-size on #ai-task or dynamic options inputs (allows 44pt / 16px touch CSS)
+  assert.doesNotMatch(popupHtml, /id="ai-task"[^>]*style=/);
+  assert.doesNotMatch(popupHtml, /autofocus/);
+  assert.doesNotMatch(sidepanelHtml, /autofocus/);
+  assert.doesNotMatch(optionsJs, /\.style\.height\s*=\s*["']30px["']/);
+
+  // Popup guards synchronous sidePanel.open throws and skips shortcut text on mobile
+  assert.match(popupJs, /if\s*\(!isMobile\s*&&\s*ext\?\.sidePanel\?\.open/);
+  assert.match(popupJs, /try\s*\{\s*const opened = ext\.sidePanel\.open/);
+
+  // Sidepanel removes desktop-only apple-vision OCR option on mobile
+  assert.match(sidepanelJs, /option\[value="apple-vision"\]/);
+
+  // Background clears offline badge when bridge is intentionally disabled / mobile standalone
+  assert.match(backgroundJs, /health\?\.online\s*\|\|\s*health\?\.reason\s*===\s*"disabled"/);
+
+  // Content script uses visualViewport, guards contextmenu vs long-press, and enforces scrollable fab panel
+  assert.match(contentJs, /window\.visualViewport/);
+  assert.match(contentJs, /clearFabLongPress\(\)/);
+  assert.match(contentJs, /if\s*\(fabLongPressed\)\s*\{\s*return;\s*\}/);
+  assert.match(contentJs, /dismissedOnTouchStart/);
+  assert.match(contentCss, /\.hy-fab-panel\s*\{[\s\S]*overflow-y:\s*auto/);
+  assert.match(contentCss, /@media \(hover: none\) and \(pointer: coarse\)[\s\S]*\.hy-trigger\s*\{[\s\S]*width:\s*36px/);
+});
+
+test("extension manifest version aligns with app version and release.yml mobile packaging ships iOS Safari IPA only", () => {
+  const repoRoot = path.resolve(EXT_ROOT, "..");
+  const extManifest = JSON.parse(fs.readFileSync(path.join(EXT_ROOT, "manifest.json"), "utf8"));
+  const tauriConf = JSON.parse(
+    fs.readFileSync(path.join(repoRoot, "app", "src-tauri", "tauri.conf.json"), "utf8")
+  );
+  assert.equal(extManifest.version, tauriConf.version);
+
+  const releaseYml = fs.readFileSync(path.join(repoRoot, ".github", "workflows", "release.yml"), "utf8");
+  // Mobile-only tags still reject source_run_id and require mobile_run_id, but accept extension_run_id
+  assert.match(
+    releaseYml,
+    /if \[ "\$VERSION" != "\$ASSET_VERSION" \]; then[\s\S]*if \[ -n "\$\{\{ inputs\.source_run_id \}\}" \] \|\| \[ -z "\$\{\{ inputs\.mobile_run_id \}\}" \]; then/
+  );
+  assert.doesNotMatch(
+    releaseYml,
+    /if \[ -n "\$\{\{ inputs\.source_run_id \}\}" \] \|\| \[ -n "\$\{\{ inputs\.extension_run_id \}\}" \]/
+  );
+  // Mobile-only extension copy selects only hy-dictionary-safari-ios-*.ipa (not desktop Chromium/macOS Safari)
+  assert.match(
+    releaseYml,
+    /if \[ "\$IS_MOBILE_ONLY" = "true" \]; then[\s\S]*-name 'hy-dictionary-safari-ios-\*\.ipa'[\s\S]*else[\s\S]*hy-dictionary-chromium-\*\.zip/
+  );
+  const verEsc = extManifest.version.replace(/\./g, "\\.");
+  assert.match(releaseYml, new RegExp(`hy-dictionary-safari-ios-v${verEsc}-unsigned\\.ipa`));
 });

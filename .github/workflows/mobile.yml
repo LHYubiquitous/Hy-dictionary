@@ -140,13 +140,14 @@ jobs:
             echo "built=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > /tmp/hy-release.keystore
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > /tmp/hy-release.keystore
           npx tauri android build --apk --target aarch64
-          UNSIGNED_APK=$(find src-tauri/gen/android/app/build/outputs/apk -path '*/release/*.apk' -type f 2>/dev/null | head -n 1)
+          UNSIGNED_APK=$(find src-tauri/gen/android/app/build/outputs/apk -path '*/release/*.apk' -type f 2>/dev/null | sort | head -n 1)
           if [ -z "$UNSIGNED_APK" ]; then
             echo "Release APK not found"
             exit 1
           fi
+          echo "Signing unsigned release APK: $UNSIGNED_APK"
           mkdir -p ../dist-android-release
           "$ANDROID_HOME/build-tools/35.0.0/zipalign" -f -p 4 "$UNSIGNED_APK" /tmp/hy-aligned.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
@@ -156,7 +157,7 @@ jobs:
             --key-pass env:ANDROID_KEY_PASSWORD \
             --out ../dist-android-release/Hy-dictionary-arm64-release.apk \
             /tmp/hy-aligned.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify ../dist-android-release/Hy-dictionary-arm64-release.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose ../dist-android-release/Hy-dictionary-arm64-release.apk
           rm -f /tmp/hy-release.keystore /tmp/hy-aligned.apk
           echo "built=true" >> "$GITHUB_OUTPUT"
 

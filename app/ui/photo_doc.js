@@ -140,8 +140,9 @@
   }
 
   function syncPlatformInfo(info) {
-    isMobilePlatform = Boolean(info && info.is_mobile);
-    hasNativeOcr = Boolean(info && info.has_native_ocr);
+    if (!info) return;
+    isMobilePlatform = Boolean(info.is_mobile);
+    hasNativeOcr = Boolean(info.has_native_ocr);
     if (isMobilePlatform) {
       if (photoEmptyTitle) photoEmptyTitle.textContent = 'Choose or take a photo';
       if (docEmptyTitle) docEmptyTitle.textContent = 'Choose a PDF, Markdown, TXT, or HTML file';
@@ -1346,4 +1347,6 @@
   };
 
   syncAiProfiles(ui.getAiConfig());
+  const info = ui.getPlatformInfo?.();
+  if (info && info.os) syncPlatformInfo(info);
 })();

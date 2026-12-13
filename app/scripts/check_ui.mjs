@@ -54,4 +54,31 @@ if (missing.length > 0) {
   process.exit(1);
 }
 
+const appJs = fs.readFileSync(path.join(root, "ui", "app.js"), "utf8");
+const photoDocJs = fs.readFileSync(path.join(root, "ui", "photo_doc.js"), "utf8");
+
+if (!/getPlatformInfo:\s*\(\)\s*=>\s*platformInfo/.test(appJs)) {
+  console.error("app.js must expose getPlatformInfo: () => platformInfo on window.__hyUi to avoid startup race.");
+  process.exit(1);
+}
+if (!appJs.includes("has_native_ocr: Boolean(info.has_native_ocr)") || !appJs.includes("native_ocr_label: info.native_ocr_label || ''")) {
+  console.error("app.js applyPlatformInfo must preserve has_native_ocr and native_ocr_label in platformInfo.");
+  process.exit(1);
+}
+if (!/ui\.getPlatformInfo\?\.\(\)/.test(photoDocJs) || !/if\s*\(\s*info\s*&&\s*info\.os\s*\)\s*syncPlatformInfo\(info\)/.test(photoDocJs)) {
+  console.error("photo_doc.js must pull ui.getPlatformInfo?.() on init and call syncPlatformInfo(info) when info.os is set.");
+  process.exit(1);
+}
+for (const selector of [".group-footer", ".ai-card-foot"]) {
+  const re = new RegExp(`\\${selector}\\s*\\{[^}]*flex-wrap:\\s*wrap`, "s");
+  if (!re.test(css)) {
+    console.error(`style.css ${selector} must allow flex-wrap: wrap so Save buttons never clip on long messages.`);
+    process.exit(1);
+  }
+}
+if (!css.includes("overflow-wrap: anywhere")) {
+  console.error("style.css must set overflow-wrap: anywhere on footer status messages.");
+  process.exit(1);
+}
+
 console.log(`UI syntax OK; verified ${allIds.size} DOM ID bindings across ${jsFiles.length} scripts and mobile responsive tokens.`);

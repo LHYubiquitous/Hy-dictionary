@@ -395,19 +395,32 @@
   }
 
   /** iPhone / iPad Safari (iPadOS reports a desktop-class Macintosh UA but has touch points). */
-  function isIOSDevice() {
-    const nav = root.navigator;
+  function isIOSDevice(nav = root.navigator) {
     if (!nav) return false;
     const ua = String(nav.userAgent || "");
     if (/iPhone|iPad|iPod/i.test(ua)) return true;
     return /Macintosh/i.test(ua) && Number(nav.maxTouchPoints) > 1;
   }
 
-  // iOS Safari extension pages run standalone: tag the document so desktop-bridge UI
+  /** Mobile browsers (iOS/iPadOS Safari and Android browsers): run standalone without desktop bridge. */
+  function isMobileDevice(nav = root.navigator) {
+    if (!nav) return false;
+    if (isIOSDevice(nav)) return true;
+    const ua = String(nav.userAgent || "");
+    if (/Android/i.test(ua)) return true;
+    return nav.userAgentData?.mobile === true;
+  }
+
+  // Mobile extension pages run standalone: tag the document so desktop-bridge UI
   // (`[data-desktop-only]`) is removed from layout and touch sizing applies.
   try {
-    if (isIOSDevice() && root.document?.documentElement) {
-      root.document.documentElement.classList.add("hy-ios");
+    if (root.document?.documentElement) {
+      if (isMobileDevice()) {
+        root.document.documentElement.classList.add("hy-mobile");
+      }
+      if (isIOSDevice()) {
+        root.document.documentElement.classList.add("hy-ios");
+      }
     }
   } catch {
     // Non-DOM contexts (background/content) skip page tagging.
@@ -500,32 +513,38 @@
   function clampPopoverPosition(anchorRect, boxSize, viewport, margin = 10, gap = 8) {
     const vw = Math.max(200, Number(viewport?.width || 1024));
     const vh = Math.max(200, Number(viewport?.height || 768));
+    const ox = Number.isFinite(Number(viewport?.offsetLeft)) ? Number(viewport.offsetLeft) : 0;
+    const oy = Number.isFinite(Number(viewport?.offsetTop)) ? Number(viewport.offsetTop) : 0;
     const bw = Math.min(Number(boxSize?.width || 360), vw - margin * 2);
     const bh = Math.min(Number(boxSize?.height || 260), vh - margin * 2);
 
-    const aLeft = Number(anchorRect?.left ?? margin);
-    const aTop = Number(anchorRect?.top ?? margin);
+    const aLeft = Number(anchorRect?.left ?? ox + margin);
+    const aTop = Number(anchorRect?.top ?? oy + margin);
     const aBottom = Number(anchorRect?.bottom ?? aTop + 20);
 
+    const minLeft = ox + margin;
+    const maxLeft = ox + vw - bw - margin;
     let left = aLeft;
-    if (left + bw + margin > vw) {
-      left = vw - bw - margin;
+    if (left > maxLeft) {
+      left = maxLeft;
     }
-    if (left < margin) {
-      left = margin;
+    if (left < minLeft) {
+      left = minLeft;
     }
 
+    const minTop = oy + margin;
+    const maxTop = oy + vh - bh - margin;
     let top = aBottom + gap;
-    if (top + bh + margin > vh) {
+    if (top > maxTop) {
       const above = aTop - bh - gap;
-      if (above >= margin) {
+      if (above >= minTop) {
         top = above;
       } else {
-        top = Math.max(margin, vh - bh - margin);
+        top = Math.max(minTop, maxTop);
       }
     }
-    if (top < margin) {
-      top = margin;
+    if (top < minTop) {
+      top = minTop;
     }
 
     return { left: Math.round(left), top: Math.round(top) };
@@ -886,6 +905,7 @@
     isTranslatableParagraph,
     isMacPlatform,
     isIOSDevice,
+    isMobileDevice,
     formatShortcut,
     matchesShortcut,
     shortcutFromKeyEvent,

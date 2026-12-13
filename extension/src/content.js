@@ -28,6 +28,7 @@
     sendMessage,
     normalizeSelectionText,
     isTranslatableParagraph,
+    isMobileDevice,
     formatShortcut,
     matchesShortcut,
     isHostBlocked,
@@ -46,6 +47,31 @@
       return false;
     }
   })();
+  const IS_MOBILE = typeof isMobileDevice === "function" && isMobileDevice();
+
+  function getViewportBox() {
+    const vv = window.visualViewport;
+    if (
+      vv &&
+      Number.isFinite(vv.width) &&
+      Number.isFinite(vv.height) &&
+      vv.width > 0 &&
+      vv.height > 0
+    ) {
+      return {
+        width: vv.width,
+        height: vv.height,
+        offsetLeft: Number.isFinite(vv.offsetLeft) ? vv.offsetLeft : 0,
+        offsetTop: Number.isFinite(vv.offsetTop) ? vv.offsetTop : 0,
+      };
+    }
+    return {
+      width: window.innerWidth || 1024,
+      height: window.innerHeight || 768,
+      offsetLeft: 0,
+      offsetTop: 0,
+    };
+  }
 
   const DEFAULT_SHORTCUTS = {
     lookupSelection: { altKey: true, ctrlKey: false, shiftKey: false, metaKey: false, code: "KeyD" },
@@ -236,6 +262,13 @@
       ev.preventDefault();
       ev.stopPropagation();
     });
+    triggerBtn.addEventListener(
+      "touchstart",
+      (ev) => {
+        ev.stopPropagation();
+      },
+      { passive: true }
+    );
     triggerBtn.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -307,7 +340,10 @@
         clearFabLongPress();
       }
       if (!dragged) return;
-      const nextTop = Math.min(window.innerHeight - 54, Math.max(48, dragStartTop + dy));
+      const vp = getViewportBox();
+      const minTop = vp.offsetTop + 48;
+      const maxTop = Math.max(minTop, vp.offsetTop + vp.height - 54);
+      const nextTop = Math.min(maxTop, Math.max(minTop, dragStartTop + dy));
       fabWrap.style.top = `${Math.round(nextTop)}px`;
     });
     const endFabDrag = (ev) => {
@@ -348,9 +384,17 @@
     fabBtn.addEventListener("contextmenu", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
+      clearFabLongPress();
       if (fabClickTimer) {
         clearTimeout(fabClickTimer);
         fabClickTimer = null;
+      }
+      // Avoid double-toggling when Android/mobile fires contextmenu alongside the touch long-press timer.
+      if (fabLongPressed) {
+        return;
+      }
+      if (Date.now() - lastTouchAt < 1500) {
+        fabLongPressed = true;
       }
       toggleFabPanel();
     });
@@ -614,10 +658,15 @@
       return;
     }
     renderFabPanel(false);
-    const fabRect = fabWrap.getBoundingClientRect();
-    const top = Math.min(window.innerHeight - 270, Math.max(12, fabRect.top - 90));
-    fabPanel.style.top = `${Math.round(top)}px`;
     fabPanel.classList.remove("hy-hidden");
+    const vp = getViewportBox();
+    const fabRect = fabWrap.getBoundingClientRect();
+    const measuredH = fabPanel.getBoundingClientRect().height || 320;
+    const clampedH = Math.min(measuredH, Math.max(120, vp.height - 24));
+    const minTop = vp.offsetTop + 12;
+    const maxTop = Math.max(minTop, vp.offsetTop + vp.height - clampedH - 12);
+    const top = Math.min(maxTop, Math.max(minTop, fabRect.top - 90));
+    fabPanel.style.top = `${Math.round(top)}px`;
   }
 
   function showToast(message, { showOptions = false, durationMs = 4500 } = {}) {
@@ -668,12 +717,20 @@
     fabBtn.classList.toggle("hy-fab-busy", pageTrActive && pageTrInflight > 0);
     fabBtn.classList.toggle("hy-fab-minimized", isMin);
     fabLabel.textContent = "Aa";
-    const scLabel = formatShortcut(publicConfig.shortcuts?.translatePage || DEFAULT_SHORTCUTS.translatePage);
-    fabBtn.title = isMin
-      ? "Click to expand Aa"
-      : pageTrActive
-        ? `Restore original (${scLabel}) · Double-click for settings`
-        : `Translate page (${scLabel}) · Double-click for settings`;
+    if (IS_MOBILE) {
+      fabBtn.title = isMin
+        ? "Tap to expand Aa"
+        : pageTrActive
+          ? "Tap to restore · Long-press for settings"
+          : "Tap to translate page · Long-press for settings";
+    } else {
+      const scLabel = formatShortcut(publicConfig.shortcuts?.translatePage || DEFAULT_SHORTCUTS.translatePage);
+      fabBtn.title = isMin
+        ? "Click to expand Aa"
+        : pageTrActive
+          ? `Restore original (${scLabel}) · Double-click for settings`
+          : `Translate page (${scLabel}) · Double-click for settings`;
+    }
     if (pageTrActive && pageTrTotal > 0 && !isMin) {
       fabCount.textContent = `${pageTrDone}/${pageTrTotal}`;
       fabCount.classList.remove("hy-hidden");
@@ -1395,10 +1452,12 @@
       top: rect.endTop ?? rect.top,
       bottom: (rect.endBottom ?? rect.bottom) + 2,
     };
+    const vp = getViewportBox();
+    const trigSize = IS_MOBILE || window.matchMedia?.("(pointer: coarse)")?.matches ? 36 : 22;
     const pos = clampPopoverPosition(
       anchor,
-      { width: 22, height: 22 },
-      { width: window.innerWidth, height: window.innerHeight },
+      { width: trigSize, height: trigSize },
+      vp,
       6,
       4
     );
@@ -1419,15 +1478,16 @@
     const seq = ++lookupSeq;
     aiSeq += 1;
 
+    const vp = getViewportBox();
     const rect = anchorRect || {
-      left: Math.max(16, window.innerWidth / 2 - 195),
-      top: 64,
-      bottom: 64,
+      left: Math.max(vp.offsetLeft + 16, vp.offsetLeft + vp.width / 2 - 195),
+      top: vp.offsetTop + 64,
+      bottom: vp.offsetTop + 64,
     };
     const pos = clampPopoverPosition(
       rect,
       { width: 390, height: 340 },
-      { width: window.innerWidth, height: window.innerHeight },
+      vp,
       10,
       8
     );
@@ -1580,7 +1640,7 @@
     const reclamped = clampPopoverPosition(
       rect,
       { width: measured.width || 390, height: measured.height || 340 },
-      { width: window.innerWidth, height: window.innerHeight },
+      getViewportBox(),
       10,
       8
     );
@@ -1632,19 +1692,36 @@
   }, { passive: true });
 
   document.addEventListener("mousedown", (ev) => {
+    if (Date.now() - lastTouchAt < 700) return;
     if (eventIsInsideHost(ev)) return;
     hideAll();
   });
 
   let touchSelectionTimer = null;
+  let selectionTriggerTimer = null;
   let lastTouchAt = 0;
+  let dismissedOnTouchStart = false;
+  let dismissedSelectionText = "";
+
+  function isOverlayOpen() {
+    return Boolean(
+      (cardEl && !cardEl.classList.contains("hy-hidden")) ||
+      (triggerBtn && !triggerBtn.classList.contains("hy-hidden")) ||
+      (fabPanel && !fabPanel.classList.contains("hy-hidden"))
+    );
+  }
 
   function triggerFromCurrentSelection(delayMs = 10) {
     if (isCurrentSiteBlocked()) return;
     const triggers = publicConfig.triggers || { icon: true, shortcut: true, instant: false };
     if (!triggers.icon && !triggers.instant) return;
+    if (selectionTriggerTimer) {
+      clearTimeout(selectionTriggerTimer);
+      selectionTriggerTimer = null;
+    }
 
-    setTimeout(() => {
+    selectionTriggerTimer = setTimeout(() => {
+      selectionTriggerTimer = null;
       const sel = readCurrentSelection();
       if (!sel) return;
       if (triggers.instant) {
@@ -1661,30 +1738,53 @@
 
   document.addEventListener("touchstart", (ev) => {
     lastTouchAt = Date.now();
+    dismissedOnTouchStart = false;
+    dismissedSelectionText = "";
     if (eventIsInsideHost(ev)) return;
-    hideAll();
+    if (isOverlayOpen()) {
+      dismissedOnTouchStart = true;
+      dismissedSelectionText = readCurrentSelection()?.text || "";
+      hideAll();
+    }
   }, { passive: true });
 
   document.addEventListener("touchend", (ev) => {
     lastTouchAt = Date.now();
     if (eventIsInsideHost(ev)) return;
     if (isEditableTarget(ev.target)) return;
+    if (dismissedOnTouchStart) {
+      dismissedOnTouchStart = false;
+      const currentText = readCurrentSelection()?.text || "";
+      if (!currentText || currentText === dismissedSelectionText) {
+        dismissedSelectionText = "";
+        return;
+      }
+      dismissedSelectionText = "";
+    }
     triggerFromCurrentSelection(80);
   }, { passive: true });
 
-  // iOS / iPadOS Safari adjusts text selection handles via selectionchange after touchend.
+  // iOS / iPadOS Safari & Android browsers adjust text selection handles via selectionchange.
   document.addEventListener("selectionchange", () => {
-    if (Date.now() - lastTouchAt > 4000) return;
+    if (!IS_MOBILE && Date.now() - lastTouchAt > 15000) return;
     if (isCurrentSiteBlocked()) return;
+    if (isEditableTarget(document.activeElement)) return;
     if (touchSelectionTimer) clearTimeout(touchSelectionTimer);
     touchSelectionTimer = setTimeout(() => {
       touchSelectionTimer = null;
+      if (isEditableTarget(document.activeElement)) return;
+      const sel = readCurrentSelection();
+      if (!sel) {
+        hideTrigger();
+        return;
+      }
       if (cardEl && !cardEl.classList.contains("hy-hidden")) return;
       triggerFromCurrentSelection(0);
     }, 260);
   });
 
   document.addEventListener("mouseup", (ev) => {
+    if (Date.now() - lastTouchAt < 700) return;
     if (ev.button !== 0) return;
     if (eventIsInsideHost(ev)) return;
     if (isCurrentSiteBlocked()) return;
