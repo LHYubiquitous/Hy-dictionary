@@ -6,7 +6,7 @@ use hy_core::structured::{self, StructuredEntry};
 use hy_core::{Dictionary, Hit, LookupError, MatchKind, RedirectStatus};
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tauri::http::{Response, StatusCode};
 use tauri::{Emitter, Manager};
@@ -2552,6 +2552,112 @@ fn load_translation_settings(path: &std::path::Path) -> TranslationSettings {
     settings
 }
 
+fn relocated_app_data_suffix(path: &Path, app_data_dir: &Path) -> Option<PathBuf> {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let container_marker = "/Containers/Data/Application/";
+    let (_, after_container_marker) = raw.split_once(container_marker)?;
+    let container_id = after_container_marker.split('/').next()?;
+    if container_id.is_empty() {
+        return None;
+    }
+
+    let app_data_name = app_data_dir.file_name()?.to_string_lossy();
+    let app_data_marker = format!("/Library/Application Support/{app_data_name}/");
+    let app_data_name_marker = format!("/{app_data_name}/");
+    let relative = raw
+        .rfind(&app_data_marker)
+        .map(|index| &raw[index + app_data_marker.len()..])
+        .or_else(|| {
+            raw.rfind(&app_data_name_marker)
+                .map(|index| &raw[index + app_data_name_marker.len()..])
+        })
+        .or_else(|| {
+            let marker = "/dictionaries/";
+            raw.rfind(marker)
+                .map(|index| &raw[index + 1..])
+        })?;
+    let relative = PathBuf::from(relative);
+    if relative.as_os_str().is_empty()
+        || !relative
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+    {
+        return None;
+    }
+    Some(relative)
+}
+
+fn resolve_catalog_path(
+    stored_path: &Path,
+    app_data_dir: &Path,
+    pack_id: Option<&str>,
+    is_builtin: bool,
+) -> PathBuf {
+    if stored_path.is_file() {
+        return stored_path.to_owned();
+    }
+    if let Some(relative) = relocated_app_data_suffix(stored_path, app_data_dir) {
+        let candidate = app_data_dir.join(relative);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+
+    let pack_id = pack_id
+        .filter(|id| dict_packs::is_valid_pack_id(id))
+        .or_else(|| is_builtin.then_some(dict_packs::STARTER_PACK_ID));
+    if let Some(pack_id) = pack_id {
+        if (is_builtin || pack_id == dict_packs::STARTER_PACK_ID)
+            && let Some(filename) = stored_path.file_name()
+        {
+            let candidate = app_data_dir
+                .join("dictionaries")
+                .join("packs")
+                .join(pack_id)
+                .join(filename);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    stored_path.to_owned()
+}
+
+fn repair_catalog_paths(catalog: &mut Catalog, app_data_dir: &Path) -> bool {
+    let sources: Vec<_> = catalog
+        .sources()
+        .iter()
+        .map(|source| {
+            (
+                source.id,
+                source.mdx.clone(),
+                source.mdd.clone(),
+                source.pack_id.clone(),
+                source.is_builtin,
+            )
+        })
+        .collect();
+    let mut repaired = false;
+    for (id, mdx, mdd, pack_id, is_builtin) in sources {
+        let is_starter = pack_id.as_deref() == Some(dict_packs::STARTER_PACK_ID);
+        let may_be_pack = is_builtin || is_starter;
+        let repaired_mdx = resolve_catalog_path(
+            &mdx,
+            app_data_dir,
+            pack_id.as_deref(),
+            may_be_pack,
+        );
+        let repaired_mdd = mdd.as_deref().map(|path| {
+            resolve_catalog_path(path, app_data_dir, pack_id.as_deref(), may_be_pack)
+        });
+        if repaired_mdx != mdx || repaired_mdd != mdd {
+            catalog.update_source_paths(id, repaired_mdx, repaired_mdd);
+            repaired = true;
+        }
+    }
+    repaired
+}
+
 #[cfg(test)]
 fn build_state(app_data_dir: PathBuf) -> AppState {
     build_state_with_resources(app_data_dir, None)
@@ -2569,6 +2675,7 @@ fn build_state_with_resources(app_data_dir: PathBuf, resource_dir: Option<PathBu
         Err(e) => (Catalog::default(), Some(e)),
     };
     if load_error.is_none() {
+        let mut catalog_changed = repair_catalog_paths(&mut catalog, &app_data_dir);
         if dict_packs::ensure_starter_dictionary(
             &app_data_dir,
             resource_dir.as_deref(),
@@ -2576,7 +2683,12 @@ fn build_state_with_resources(app_data_dir: PathBuf, resource_dir: Option<PathBu
         )
         .is_some()
         {
-            let _ = catalog.save(&catalog_path);
+            catalog_changed = true;
+        }
+        if catalog_changed {
+            if let Err(e) = catalog.save(&catalog_path) {
+                eprintln!("failed to persist repaired dictionary catalog: {e}");
+            }
         }
     }
     let mut open = HashMap::new();
@@ -3010,6 +3122,144 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn relocation_test_dir(label: &str) -> PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "hy-{label}-{}-{nonce}",
+            std::process::id()
+        ))
+    }
+
+    fn catalog_source(
+        mdx: PathBuf,
+        mdd: Option<PathBuf>,
+        pack_id: Option<&str>,
+        is_builtin: bool,
+    ) -> catalog::Source {
+        catalog::Source {
+            id: 0,
+            name: "relocation-test".to_owned(),
+            alias: None,
+            mdx,
+            mdd,
+            entry_count: 1,
+            resource_count: None,
+            controls: SourceControls::default(),
+            format: catalog::SourceFormat::Mdx,
+            pack_id: pack_id.map(str::to_owned),
+            license: None,
+            attribution_url: None,
+            is_builtin,
+        }
+    }
+
+    #[test]
+    fn catalog_paths_rebase_across_ios_container_uuid_changes_and_persist() {
+        let root = relocation_test_dir("ios-container-relocation");
+        let app_data_dir = root
+            .join("Containers/Data/Application/049C9AEE-7090-45FF-9859-27D2F8F9F936")
+            .join("Library/Application Support/dev.hy.dictionary");
+        let current_pack_dir = app_data_dir
+            .join("dictionaries/packs/custom-relocation-pack");
+        std::fs::create_dir_all(&current_pack_dir).unwrap();
+        let current_mdx = current_pack_dir.join("sample.mdx");
+        let current_mdd = current_pack_dir.join("sample.mdd");
+        std::fs::write(&current_mdx, b"mdx").unwrap();
+        std::fs::write(&current_mdd, b"mdd").unwrap();
+
+        let old_app_data = PathBuf::from(
+            "/var/mobile/Containers/Data/Application/EE7AEE87-FA38-408D-A954-3A9822FD509D/Library/Application Support/dev.hy.dictionary",
+        );
+        let old_mdx = old_app_data
+            .join("dictionaries/packs/custom-relocation-pack/sample.mdx");
+        let old_mdd = old_app_data
+            .join("dictionaries/packs/custom-relocation-pack/sample.mdd");
+        let catalog_path = app_data_dir.join("catalog.json");
+        let mut catalog = Catalog::default();
+        catalog
+            .add(catalog_source(old_mdx, Some(old_mdd), None, false))
+            .unwrap();
+        catalog.save(&catalog_path).unwrap();
+
+        let mut loaded = Catalog::load(&catalog_path).unwrap();
+        assert!(repair_catalog_paths(&mut loaded, &app_data_dir));
+        let repaired = loaded.sources().first().unwrap();
+        assert_eq!(repaired.mdx, current_mdx);
+        assert_eq!(repaired.mdd.as_deref(), Some(current_mdd.as_path()));
+        assert!(repaired.mdx.is_file());
+        assert!(repaired.mdd.as_ref().unwrap().is_file());
+        loaded.save(&catalog_path).unwrap();
+
+        let reloaded = Catalog::load(&catalog_path).unwrap();
+        let persisted = reloaded.sources().first().unwrap();
+        assert_eq!(persisted.mdx, current_mdx);
+        assert_eq!(persisted.mdd.as_deref(), Some(current_mdd.as_path()));
+        assert!(persisted.mdx.is_file());
+        assert!(persisted.mdd.as_ref().unwrap().is_file());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn missing_starter_pack_path_is_reseeded_under_the_current_container() {
+        let root = relocation_test_dir("ios-starter-relocation");
+        let app_data_dir = root
+            .join("Containers/Data/Application/049C9AEE-7090-45FF-9859-27D2F8F9F936")
+            .join("Library/Application Support/dev.hy.dictionary");
+        let old_mdx = PathBuf::from(
+            "/var/mobile/Containers/Data/Application/EE7AEE87-FA38-408D-A954-3A9822FD509D/Library/Application Support/dev.hy.dictionary/dictionaries/packs/hy-starter-en-zh/starter-en-zh.hydict.tsv.gz",
+        );
+        let catalog_path = app_data_dir.join("catalog.json");
+        let mut catalog = Catalog::default();
+        catalog.starter_initialized = true;
+        let id = catalog
+            .add(catalog_source(
+                old_mdx,
+                None,
+                Some(dict_packs::STARTER_PACK_ID),
+                true,
+            ))
+            .unwrap();
+        catalog.save(&catalog_path).unwrap();
+
+        let mut loaded = Catalog::load(&catalog_path).unwrap();
+        assert!(!repair_catalog_paths(&mut loaded, &app_data_dir));
+        assert_eq!(
+            dict_packs::ensure_starter_dictionary(&app_data_dir, None, &mut loaded),
+            Some(id)
+        );
+        let repaired = loaded.sources().first().unwrap();
+        assert!(repaired.mdx.is_file());
+        assert_eq!(
+            repaired.mdx,
+            app_data_dir
+                .join("dictionaries/packs/hy-starter-en-zh/starter-en-zh.hydict.tsv.gz")
+        );
+        loaded.save(&catalog_path).unwrap();
+        let reloaded = Catalog::load(&catalog_path).unwrap();
+        assert_eq!(reloaded.sources().first().unwrap().mdx, repaired.mdx);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn missing_external_desktop_dictionary_path_is_left_unchanged() {
+        let root = relocation_test_dir("external-dictionary-path");
+        std::fs::create_dir_all(&root).unwrap();
+        let app_data_dir = root.join("Library/Application Support/dev.hy.dictionary");
+        let external_path = PathBuf::from("/Users/alice/MyDicts/oald.mdx");
+        let mut catalog = Catalog::default();
+        catalog
+            .add(catalog_source(external_path.clone(), None, None, false))
+            .unwrap();
+
+        assert!(!repair_catalog_paths(&mut catalog, &app_data_dir));
+        assert_eq!(catalog.sources().first().unwrap().mdx, external_path);
+        assert!(!catalog.sources().first().unwrap().mdx.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn source_controls_and_broken_source_isolation() {

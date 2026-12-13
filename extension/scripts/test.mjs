@@ -1788,11 +1788,30 @@ test("extension pages declare a mobile viewport and tag desktop-bridge UI as des
   }
   assert.match(read("popup/popup.html"), /id="bridge-badge" data-desktop-only/);
   assert.match(read("popup/popup.html"), /id="desktop-bar" data-desktop-only/);
+  assert.match(read("popup/popup.html"), /id="open-sidepanel" data-desktop-only/);
   assert.match(read("sidepanel/sidepanel.html"), /id="bridge-badge" data-desktop-only/);
   assert.match(read("sidepanel/sidepanel.html"), /id="open-desktop" data-desktop-only/);
   assert.match(read("options/options.html"), /<section class="card-group" data-desktop-only>/);
   const css = read("ui.css");
   assert.match(css, /\.hy-mobile \[data-desktop-only\],[\s\S]*\.hy-ios \[data-desktop-only\][^}]*display: none !important/);
+  const narrowOptionsCss = css.slice(
+    css.indexOf("@media (max-width: 480px)"),
+    css.indexOf("@media (pointer: coarse)", css.indexOf("@media (max-width: 480px)")),
+  );
+  assert.ok(narrowOptionsCss.length > 0, "narrow options media query exists");
+  assert.match(narrowOptionsCss, /\.options-wrap\s*\{[^}]*max-width:\s*100%[^}]*padding-left:\s*12px[^}]*padding-right:\s*12px/);
+  assert.match(narrowOptionsCss, /body\.page-options \.form-row\s*\{[^}]*flex-wrap:\s*wrap/);
+  assert.match(narrowOptionsCss, /body\.page-options \.form-row\s*\{[^}]*gap:\s*6px 12px/);
+  const wideControlRule = narrowOptionsCss.match(
+    /body\.page-options \.form-row > \.form-control\.input-wide,\s*body\.page-options \.form-row > \.input-inline,\s*body\.page-options \.form-row > \.style-range-wrap,\s*body\.page-options \.form-row > \.style-color-controls\s*\{([^}]*)\}/,
+  );
+  assert.ok(wideControlRule, "all wide options controls share the stacking rule");
+  assert.match(wideControlRule[1], /flex:\s*1 1 100%/);
+  assert.match(wideControlRule[1], /width:\s*100%/);
+  assert.match(wideControlRule[1], /max-width:\s*100%/);
+  assert.match(wideControlRule[1], /min-width:\s*0/);
+  assert.match(narrowOptionsCss, /body\.page-options \.input-inline\s*\{[^}]*flex-wrap:\s*wrap/);
+  assert.match(narrowOptionsCss, /body\.page-options \.trigger-grid\s*\{[^}]*grid-template-columns:\s*1fr/);
   assert.match(css, /@media \(pointer: coarse\)[\s\S]*min-height: 44px/);
   assert.match(css, /env\(safe-area-inset-bottom\)/);
 });
@@ -1911,15 +1930,15 @@ test("Safari host Main.html separates iOS standalone copy from macOS MDX copy an
     customizeSafariXcodeProject({
       projectDir: tmpProj,
       repoRoot: path.resolve(EXT_ROOT, ".."),
-      version: "0.3.4",
+      version: "0.3.5",
     });
 
     const html = fs.readFileSync(path.join(lprojDir, "Main.html"), "utf8");
     const css = fs.readFileSync(path.join(resDir, "Style.css"), "utf8");
     assert.match(html, /viewport-fit=cover/);
     assert.doesNotMatch(html, /user-scalable=no/);
-    assert.match(html, /class="hy-ver platform-ios">v0\.3\.4 · Standalone Bilingual Translation/);
-    assert.match(html, /class="hy-ver platform-mac">v0\.3\.4 · Hybrid Local MDX/);
+    assert.match(html, /class="hy-ver platform-ios">v0\.3\.5 · Standalone Bilingual Translation/);
+    assert.match(html, /class="hy-ver platform-mac">v0\.3\.5 · Hybrid Local MDX/);
     assert.match(css, /env\(safe-area-inset-bottom\)/);
   } finally {
     fs.rmSync(tmpProj, { recursive: true, force: true });
@@ -1936,6 +1955,12 @@ test("mobile extension UI avoids inline touch overrides, dead desktop controls, 
   const contentJs = read("content.js");
   const contentCss = read("content.css");
   const backgroundJs = read("background.js");
+
+  assert.equal(DEFAULT_SETTINGS.immersiveFabState, "visible");
+  assert.match(popupJs, /patch:\s*\{\s*immersiveFabState:\s*nextState/);
+  assert.match(popupJs, /if\s*\(nextState === "visible"\)[\s\S]*HY_SHOW_FAB/);
+  assert.match(contentJs, /document\.addEventListener\("touchend"/);
+  assert.match(contentJs, /document\.addEventListener\("selectionchange"/);
 
   // No inline height/font-size on #ai-task or dynamic options inputs (allows 44pt / 16px touch CSS)
   assert.doesNotMatch(popupHtml, /id="ai-task"[^>]*style=/);

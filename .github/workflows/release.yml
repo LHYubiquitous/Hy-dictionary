@@ -45,7 +45,7 @@ jobs:
         run: |
           TAG="${{ inputs.tag }}"
           VERSION="${TAG#v}"
-          # Mobile-only tags (e.g. v0.3.4-mobile) ship assets named after the app version (0.3.4).
+          # Mobile-only tags (e.g. v0.3.5-mobile) ship assets named after the app version (0.3.5).
           ASSET_VERSION="${VERSION%-mobile}"
           IS_MOBILE_ONLY=false
           if [ "$VERSION" != "$ASSET_VERSION" ]; then
@@ -112,34 +112,30 @@ jobs:
           TITLE="${{ inputs.title }}"
           if [[ "$TAG" == *-mobile ]]; then
           cat > release-notes.md <<'EOF'
-          ## Hy-dictionary v0.3.4-mobile (Android Signed + iOS + iOS Safari Extension) / 移动端专版
+          ## Hy-dictionary v0.3.5-mobile (Android Signed + iOS + iOS Safari Extension) / 移动端专版
 
           **Mobile-only release.** No desktop installers or desktop browser-extension packages are attached; desktop [v0.3.1](https://github.com/LHYubiquitous/Hy-dictionary/releases/tag/v0.3.1) is unchanged.
           **仅移动端发布。** 本次不包含桌面安装包与桌面端浏览器扩展；桌面版仍为 [v0.3.1](https://github.com/LHYubiquitous/Hy-dictionary/releases/tag/v0.3.1)。
 
           ### Highlights & Fixes / 更新与修复
 
-          - **Per-chunk idle read timeout (fixes ~100 MB RU ↔ EN download abort)**: Replaced the cumulative 180 s `TotalTimeout` on streaming downloads with a 45 s per-operation idle read timeout (headers + each received chunk) and 30 s TCP keepalive, so slower mobile/Asia links downloading 149–187 MiB offline translation packs never time out while bytes are still flowing.
-          - **分块空闲读超时（修复俄中/俄英离线包约 100 MB 中断）**：将下载请求的 180 秒总时长硬超时替换为 45 秒单次响应头/分块空闲读超时与 30 秒 TCP 保活，只要数据持续传输，下载 149–187 MiB 大体积离线翻译模型不再被中途截断。
-          - **Resumable HTTP `Range` downloads & bounded retries**: Preserves partial `.dl-*.argosmodel` files across transient drops/timeouts, resumes via `Range` + `If-Range` (`206 Partial Content`, clean `200 OK` truncate fallback, `416` verification/reset), retries with cancel-aware exponential backoff (1s/2s/4s/8s; resets consecutive zero-progress count on ≥ 1 MiB forward progress, up to 20 segments), verifies final on-disk size, and computes full-file SHA-256 on resume.
-          - **HTTP `Range` 断点续传与有界重试**：网络抖动或单连接截断时保留已下载的 `.dl-*.argosmodel` 分片，通过 `Range` + `If-Range` 续传（支持 `206` 追加、`200` 截断重下、`416` 校验/重置），采用可随时取消的指数退避重试（1s/2s/4s/8s，每前进 ≥ 1 MiB 重置连续失败计数，单文件上限 20 段），并在完成后校验文件长度与完整 SHA-256。
-          - **Removed dead GitHub 404 fallback & aggregated host errors**: Removed the defunct `github.com/argosopentech/argospm-index` release URL that always returned HTTP 404 and masked upstream timeouts; errors from every attempted mirror are now aggregated (`; `) for clear diagnostics.
-          - **移除失效 GitHub 404 回退并聚合多镜像报错**：移除恒定返回 HTTP 404 且掩盖真实超时原因的失效 GitHub 回退源，按尝试顺序聚合所有镜像站报错信息。
-          - **Android / Xiaomi HyperOS download keep-awake**: Added reference-counted `FLAG_KEEP_SCREEN_ON` (`HyMobilePlugin.setKeepScreenOn`) wrapped in an RAII guard around active offline model and dictionary pack downloads so screen-off battery policies do not freeze download sockets mid-transfer.
-          - **Android / 小米澎湃 OS 下载防熄屏保活**：为离线模型与词典包下载新增引用计数 `FLAG_KEEP_SCREEN_ON` 原生插件与 RAII 守卫（下载完成、失败或取消时自动释放），防止熄屏后系统冻结后台连接。
-
+          - **iOS app-container UUID relocation recovery**: Repairs persisted dictionary paths after iOS reinstalls, updates, or re-signing move the app data container, and persists the repaired catalog.
+          - **iOS 应用容器 UUID 迁移恢复**：修复 iOS 重装、更新或重新签名导致应用数据容器迁移后的词典路径，并将修复后的目录写回本地。
+          - **Mobile browser extension UI fixes**: Hides the desktop-only Side Panel control on mobile and stacks Options labels and controls on narrow screens.
+          - **移动浏览器扩展界面修复**：在移动设备隐藏仅桌面端支持的侧栏按钮，并在窄屏设置页将标签与控件分行显示。
           ### Assets / 安装包
 
-          - **Android (arm64-v8a, Release Signed)**: `Hy-dictionary-0.3.4-android-arm64-release.apk` (`dev.hy.dictionary`, signed with release keystore; supports clean install and signed in-place upgrade). / 安卓 arm64 正式签名安装包。
-          - **iOS App (arm64, unsigned)**: `Hy-dictionary-0.3.4-ios-arm64-unsigned.ipa`, sideload with SideStore or Sideloadly. / iOS 主应用未签名 IPA，需自行侧载。
-          - **iOS Safari Extension (arm64, unsigned)**: `hy-dictionary-safari-ios-v0.3.4-unsigned.ipa`, sideload with SideStore or AltServer, then enable in **Settings → Apps → Safari → Extensions**. / iOS Safari 浏览器扩展未签名 IPA。
+          - **Android (arm64-v8a, Release Signed)**: `Hy-dictionary-0.3.5-android-arm64-release.apk` (`dev.hy.dictionary`, signed with release keystore; supports clean install and signed in-place upgrade). / 安卓 arm64 正式签名安装包。
+          - **iOS App (arm64, unsigned)**: `Hy-dictionary-0.3.5-ios-arm64-unsigned.ipa`, sideload with SideStore or Sideloadly. / iOS 主应用未签名 IPA，需自行侧载。
+          - **iOS Safari Extension (arm64, unsigned)**: `hy-dictionary-safari-ios-v0.3.5-unsigned.ipa`, sideload with SideStore or AltServer, then enable in **Settings → Apps → Safari → Extensions**. / iOS Safari 浏览器扩展未签名 IPA。
           - `SHA256SUMS.txt`: verify with `sha256sum -c SHA256SUMS.txt` (macOS: `shasum -a 256 -c SHA256SUMS.txt`).
 
           ### Verification Scope / 验证说明
 
-          - **Verified**: Offline loopback unit tests for idle-timeout survival, stalled-stream timeout, multi-segment `Range`/`If-Range`/`206` resume with full-file SHA-256, `200 OK` truncate fallback, `416` handling, cancel during stream/backoff, multi-host error aggregation, and mobile overlay/ProGuard checks; CI builds and signs Android arm64 Release APK (`lintVitalRelease` + `apksigner`) and unsigned iOS App & Safari Extension IPAs.
-          - **Not Tested**: Real physical Xiaomi HyperOS / Android / iOS device runtime verification is pending post-build testing.
-          - **验证范围**：已通过离线本地回环单元测试（分块空闲超时、卡死超时、多段 `Range`/`206` 续传与完整 SHA-256、`200` 截断回退、`416` 处理、流/退避中取消、多镜像报错聚合及移动端覆盖与 ProGuard 校验），并通过 CI 构建签名安卓正式包与 iOS 未签名 IPA；实体真机验证待安装包发布后进行。
+          - **Local verification (macOS)**: Rust catalog path-repair tests cover exact container UUID relocation for MDX/MDD, catalog save/reload, bundled starter recovery, and unchanged missing desktop paths; core/app suites, extension tests/build, and app UI regression checks pass.
+          - **Not tested**: Windows runtime verification and physical iOS/Android device verification; CI artifact builds and post-build simulator/AVD checks remain required.
+          - **本地验证（macOS）**：Rust 词典目录修复测试覆盖 MDX/MDD 容器 UUID 迁移、目录保存与重载、内置 starter 恢复，以及缺失桌面词典路径保持不变；core/app 测试、扩展测试与构建、应用 UI 回归检查均已通过。
+          - **尚未验证**：Windows 运行时及 iOS/Android 实体设备验证；仍需完成 CI 安装包构建和构建后的模拟器/AVD 检查。
           EOF
           else
           cat > release-notes.md <<'EOF'
