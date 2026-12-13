@@ -1,6 +1,15 @@
 # Project status
 
-Updated: 2026-12-13 (Asia/Shanghai). Latest: macOS installer release fallback and mobile release `Latest` protection; `v0.3.4-mobile` preparation follows below.
+Updated: 2026-12-14 (Asia/Shanghai). Latest: iOS container relocation recovery, mobile extension UI fixes, and `v0.3.5-mobile` preparation.
+
+## 2026-12-14: iOS container relocation and mobile extension UI (`v0.3.5-mobile`)
+
+- Rebase missing app-managed dictionary paths in loaded catalogs against the current iOS app-data directory; persist repaired paths, restore missing bundled pack paths, and leave external desktop paths unchanged. Offline model paths and other persisted settings/history do not store app-container absolute paths.
+- Hide the popup Side Panel control on mobile and stack Options setting labels and controls at widths up to 480px. Floating-ball default is visible (not off); the popup toggle persists visible/hidden and sends `HY_SHOW_FAB` when restoring. Mobile selection continues to use `touchend` and debounced `selectionchange`.
+- Bumped app/core/extension metadata and mobile-release assets to `0.3.5`; bilingual notes preserve the desktop `v0.3.1` cross-link and `--latest=false`.
+- **Local verification (macOS, project-local Rust 1.97.1, offline):** core 48 tests and app 96 tests passed; extension 34 tests and v0.3.5 build passed; app UI check (198 IDs), mobile overlays, Open Dictionary UI (9/9), macOS installer regression tests, and `git diff --check` passed.
+- **Tooling limitation:** Rust formatting check could not run because project-local Rust 1.97.1 has no `cargo-fmt`; no Rust components were installed. Windows runtime, iOS/Android simulator or device checks, PR, and CI remain pending.
+- **Next exact task:** commit this change, push the branch, open a PR against `main`, and actively watch all required CI jobs and artifact uploads without merging or tagging.
 
 ## 2026-12-13: macOS installer release fallback and mobile release `Latest` protection (`fix-macos-installer-latest`, macOS Apple Silicon)
 

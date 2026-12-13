@@ -1788,11 +1788,14 @@ test("extension pages declare a mobile viewport and tag desktop-bridge UI as des
   }
   assert.match(read("popup/popup.html"), /id="bridge-badge" data-desktop-only/);
   assert.match(read("popup/popup.html"), /id="desktop-bar" data-desktop-only/);
+  assert.match(read("popup/popup.html"), /id="open-sidepanel" data-desktop-only/);
   assert.match(read("sidepanel/sidepanel.html"), /id="bridge-badge" data-desktop-only/);
   assert.match(read("sidepanel/sidepanel.html"), /id="open-desktop" data-desktop-only/);
   assert.match(read("options/options.html"), /<section class="card-group" data-desktop-only>/);
   const css = read("ui.css");
   assert.match(css, /\.hy-mobile \[data-desktop-only\],[\s\S]*\.hy-ios \[data-desktop-only\][^}]*display: none !important/);
+  assert.match(css, /@media \(max-width: 480px\)[\s\S]*body\.page-options \.form-row > \.form-label[\s\S]*flex:\s*1 1 100%/);
+  assert.match(css, /body\.page-options \.form-row > \.form-control\.input-wide\s*\{[^}]*width:\s*100%/);
   assert.match(css, /@media \(pointer: coarse\)[\s\S]*min-height: 44px/);
   assert.match(css, /env\(safe-area-inset-bottom\)/);
 });
@@ -1911,15 +1914,15 @@ test("Safari host Main.html separates iOS standalone copy from macOS MDX copy an
     customizeSafariXcodeProject({
       projectDir: tmpProj,
       repoRoot: path.resolve(EXT_ROOT, ".."),
-      version: "0.3.4",
+      version: "0.3.5",
     });
 
     const html = fs.readFileSync(path.join(lprojDir, "Main.html"), "utf8");
     const css = fs.readFileSync(path.join(resDir, "Style.css"), "utf8");
     assert.match(html, /viewport-fit=cover/);
     assert.doesNotMatch(html, /user-scalable=no/);
-    assert.match(html, /class="hy-ver platform-ios">v0\.3\.4 · Standalone Bilingual Translation/);
-    assert.match(html, /class="hy-ver platform-mac">v0\.3\.4 · Hybrid Local MDX/);
+    assert.match(html, /class="hy-ver platform-ios">v0\.3\.5 · Standalone Bilingual Translation/);
+    assert.match(html, /class="hy-ver platform-mac">v0\.3\.5 · Hybrid Local MDX/);
     assert.match(css, /env\(safe-area-inset-bottom\)/);
   } finally {
     fs.rmSync(tmpProj, { recursive: true, force: true });
@@ -1936,6 +1939,12 @@ test("mobile extension UI avoids inline touch overrides, dead desktop controls, 
   const contentJs = read("content.js");
   const contentCss = read("content.css");
   const backgroundJs = read("background.js");
+
+  assert.equal(DEFAULT_SETTINGS.immersiveFabState, "visible");
+  assert.match(popupJs, /patch:\s*\{\s*immersiveFabState:\s*nextState/);
+  assert.match(popupJs, /if\s*\(nextState === "visible"\)[\s\S]*HY_SHOW_FAB/);
+  assert.match(contentJs, /document\.addEventListener\("touchend"/);
+  assert.match(contentJs, /document\.addEventListener\("selectionchange"/);
 
   // No inline height/font-size on #ai-task or dynamic options inputs (allows 44pt / 16px touch CSS)
   assert.doesNotMatch(popupHtml, /id="ai-task"[^>]*style=/);

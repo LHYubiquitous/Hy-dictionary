@@ -526,6 +526,15 @@ impl Catalog {
         true
     }
 
+    pub fn update_source_paths(&mut self, id: u32, mdx: PathBuf, mdd: Option<PathBuf>) -> bool {
+        let Some(src) = self.sources.iter_mut().find(|s| s.id == id) else {
+            return false;
+        };
+        src.mdx = mdx;
+        src.mdd = mdd;
+        true
+    }
+
     pub fn update_entry_count(&mut self, id: u32, entry_count: u64) -> bool {
         let Some(src) = self.sources.iter_mut().find(|s| s.id == id) else {
             return false;

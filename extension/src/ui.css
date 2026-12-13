@@ -1159,6 +1159,23 @@ body.page-sidepanel.drag-over {
   display: none !important;
 }
 
+@media (max-width: 480px) {
+  body.page-options .form-row {
+    align-items: flex-start;
+    gap: 6px;
+  }
+
+  body.page-options .form-row > .form-label,
+  body.page-options .form-row > .form-control.input-wide {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  body.page-options .form-row > .form-control.input-wide {
+    width: 100%;
+  }
+}
+
 @media (pointer: coarse) {
   html {
     -webkit-text-size-adjust: 100%;

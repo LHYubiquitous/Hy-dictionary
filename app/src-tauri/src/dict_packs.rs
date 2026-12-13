@@ -888,6 +888,7 @@ pub fn ensure_starter_dictionary(
         let current_sha = Sha256::hash_file(&existing_path).ok();
         if current_sha.as_deref() != Some(expected_sha.as_str()) {
             if let Ok(upgraded) = install_pack_to_storage(app_data_dir, resource_dir, spec, |_| {}) {
+                catalog.update_source_paths(src_id, upgraded.mdx.clone(), upgraded.mdd.clone());
                 catalog.update_entry_count(src_id, upgraded.entry_count);
                 changed_id = Some(src_id);
             }
