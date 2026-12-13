@@ -1911,15 +1911,15 @@ test("Safari host Main.html separates iOS standalone copy from macOS MDX copy an
     customizeSafariXcodeProject({
       projectDir: tmpProj,
       repoRoot: path.resolve(EXT_ROOT, ".."),
-      version: "0.3.2",
+      version: "0.3.3",
     });
 
     const html = fs.readFileSync(path.join(lprojDir, "Main.html"), "utf8");
     const css = fs.readFileSync(path.join(resDir, "Style.css"), "utf8");
     assert.match(html, /viewport-fit=cover/);
     assert.doesNotMatch(html, /user-scalable=no/);
-    assert.match(html, /class="hy-ver platform-ios">v0\.3\.2 · Standalone Bilingual Translation/);
-    assert.match(html, /class="hy-ver platform-mac">v0\.3\.2 · Hybrid Local MDX/);
+    assert.match(html, /class="hy-ver platform-ios">v0\.3\.3 · Standalone Bilingual Translation/);
+    assert.match(html, /class="hy-ver platform-mac">v0\.3\.3 · Hybrid Local MDX/);
     assert.match(css, /env\(safe-area-inset-bottom\)/);
   } finally {
     fs.rmSync(tmpProj, { recursive: true, force: true });
@@ -1985,5 +1985,6 @@ test("extension manifest version aligns with app version and release.yml mobile 
     releaseYml,
     /if \[ "\$IS_MOBILE_ONLY" = "true" \]; then[\s\S]*-name 'hy-dictionary-safari-ios-\*\.ipa'[\s\S]*else[\s\S]*hy-dictionary-chromium-\*\.zip/
   );
-  assert.match(releaseYml, /hy-dictionary-safari-ios-v0\.3\.2-unsigned\.ipa/);
+  const verEsc = extManifest.version.replace(/\./g, "\\.");
+  assert.match(releaseYml, new RegExp(`hy-dictionary-safari-ios-v${verEsc}-unsigned\\.ipa`));
 });

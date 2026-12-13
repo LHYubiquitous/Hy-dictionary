@@ -45,7 +45,7 @@ jobs:
         run: |
           TAG="${{ inputs.tag }}"
           VERSION="${TAG#v}"
-          # Mobile-only tags (e.g. v0.3.2-mobile) ship assets named after the app version (0.3.2).
+          # Mobile-only tags (e.g. v0.3.3-mobile) ship assets named after the app version (0.3.3).
           ASSET_VERSION="${VERSION%-mobile}"
           IS_MOBILE_ONLY=false
           if [ "$VERSION" != "$ASSET_VERSION" ]; then
@@ -112,30 +112,34 @@ jobs:
           TITLE="${{ inputs.title }}"
           if [[ "$TAG" == *-mobile ]]; then
           cat > release-notes.md <<'EOF'
-          ## Hy-dictionary v0.3.2-mobile (Android + iOS + iOS Safari Extension) / 移动端专版
+          ## Hy-dictionary v0.3.3-mobile (Android Signed + iOS + iOS Safari Extension) / 移动端专版
 
           **Mobile-only release.** No desktop installers or desktop browser-extension packages are attached; desktop v0.3.1 is unchanged.
           **仅移动端发布。** 本次不包含桌面安装包与桌面端浏览器扩展；桌面版仍为 v0.3.1。
 
-          ### Fixes / 修复
+          ### Highlights & Fixes / 更新与修复
 
-          - iOS: catalog refresh, ECDICT/CC-CEDICT downloads and the AI key test failed with `received fatal alert: UnsupportedCertificate` when an iOS Wi-Fi/VPN HTTP proxy was configured, because the app opened a TLS session to the plaintext proxy port itself. It now reaches the proxy over plain HTTP and tunnels with `CONNECT`, so TLS terminates at the real server with normal certificate verification (verification was not disabled).
-          - iOS：设置了 Wi-Fi / VPN HTTP 代理时，目录刷新、ECDICT/CC-CEDICT 下载与 AI 密钥测试会报 `UnsupportedCertificate`；原因是应用对明文代理端口发起了 TLS。现改为明文连接代理并用 `CONNECT` 隧道，证书校验保持开启。
-          - Android: cleartext HTTP is limited to `localhost`/`127.0.0.1` by a network-security-config (previously app-wide); only system CAs are trusted.
-          - Android：明文 HTTP 仅限 `localhost`/`127.0.0.1`（此前为全局允许），仅信任系统 CA。
-          - Offline translation & mobile layout: guards low-confidence Latin/Cyrillic language overrides and repeated CT2 fragments, and prevents narrow/large-text overflow in mobile translation/AI controls.
-          - 离线翻译与移动端排版：加固低置信度语种误判与 CT2 重复片段兜底，修复窄屏/大字号下翻译与 AI 控件溢出。
-          - Mobile browser extension (iOS Safari & Android browsers): runs standalone on mobile (no `127.0.0.1` bridge requests, desktop-only UI hidden), fixes `visualViewport` popover positioning, touch selection/long-press races, and touch form layouts.
-          - 移动端浏览器扩展（iOS Safari 与 Android 浏览器）：移动端默认独立运行（不请求 `127.0.0.1` 桥接、隐藏桌面专属 UI），修复 `visualViewport` 弹窗定位、触控划词/长按冲突与表单触控布局。
+          - **Signed Android Release APK & R8/ProGuard hardening**: Ships a release-signed ARM64 APK (`dev.hy.dictionary`) passing `lintVitalRelease` (`127.0.0.1` `includeSubdomains="false"` in `network_security_config`) with explicit ProGuard keep rules for `HyCt2Engine`, `HyMobilePlugin`, `@InvokeArg`, and `PendingLookupStore`.
+          - **安卓正式签名发布包与 R8/ProGuard 加固**：提供正式签名 ARM64 APK（`dev.hy.dictionary`），修复 `lintVitalRelease` 网络安全配置校验并为原生翻译与密钥桥接插件补充 ProGuard 保留规则。
+          - **Offline translation routing & large-text mobile layout**: Guards low-confidence Latin/Cyrillic language overrides and repeated CTranslate2 fragments, and prevents narrow-screen / 2.0× font-scale overflow in mobile translation and AI controls.
+          - **离线翻译路由与大字号移动端排版**：加固低置信度拉丁/西里尔语种误判与 CT2 重复片段兜底，修复窄屏与 2.0× 系统大字号下翻译与 AI 控件溢出。
+          - **Mobile startup race & Save button wrap fixes**: Eliminates a fast cold-boot race where Photo/Document tabs could miss `syncPlatformInfo()` and display desktop OCR/copy on Android; allows provider card and settings footers to wrap long API error messages without clipping the `Save` button.
+          - **移动端冷启动竞态与 Save 按钮截断修复**：修复高速冷启动下拍照/文档标签页漏收平台信息（误显桌面 OCR 与提示文案）的竞态问题；修复长 API 报错信息在窄屏下将 `Save` 按钮挤出卡片边界的问题。
+          - **Mobile browser extension (iOS Safari & Android browsers)**: Generalized mobile standalone detection (no `127.0.0.1` bridge calls, desktop-only UI hidden), separated iOS/macOS Safari host instructions with safe-area layout, and fixed `visualViewport` popover clamping, touch selection/long-press races, and 44 pt touch form targets.
+          - **移动端浏览器扩展（iOS Safari 与 Android 浏览器）**：扩展移动端独立运行检测（不请求 `127.0.0.1`、隐藏桌面专属 UI），分离 iOS/macOS Safari 容器说明并适配安全区，修复 `visualViewport` 弹窗定位、触控划词/长按冲突与 44 pt 触控表单布局。
 
           ### Assets / 安装包
 
-          - **Android (arm64-v8a)**: `Hy-dictionary-0.3.2-android-arm64-*.apk` (debug-signed unless a release keystore was configured). / 安卓 arm64 安装包。
-          - **iOS App (arm64, unsigned)**: `Hy-dictionary-0.3.2-ios-arm64-unsigned.ipa`, sideload with SideStore or Sideloadly. / iOS 主应用未签名 IPA，需自行侧载。
-          - **iOS Safari Extension (arm64, unsigned)**: `hy-dictionary-safari-ios-v0.3.2-unsigned.ipa`, sideload with SideStore or AltServer, then enable in **Settings → Apps → Safari → Extensions**. / iOS Safari 浏览器扩展未签名 IPA。
-          - `SHA256SUMS.txt`: verify with `sha256sum -c SHA256SUMS.txt`.
+          - **Android (arm64-v8a, Release Signed)**: `Hy-dictionary-0.3.3-android-arm64-release.apk` (`dev.hy.dictionary`, signed with release keystore; supports clean install and signed in-place upgrade). / 安卓 arm64 正式签名安装包。
+          - **iOS App (arm64, unsigned)**: `Hy-dictionary-0.3.3-ios-arm64-unsigned.ipa`, sideload with SideStore or Sideloadly. / iOS 主应用未签名 IPA，需自行侧载。
+          - **iOS Safari Extension (arm64, unsigned)**: `hy-dictionary-safari-ios-v0.3.3-unsigned.ipa`, sideload with SideStore or AltServer, then enable in **Settings → Apps → Safari → Extensions**. / iOS Safari 浏览器扩展未签名 IPA。
+          - `SHA256SUMS.txt`: verify with `sha256sum -c SHA256SUMS.txt` (macOS: `shasum -a 256 -c SHA256SUMS.txt`).
 
-          Real-device verification was not performed for this release. / 本版本未经真机验证。
+          ### Verification Scope / 验证说明
+
+          - **Verified**: Android Release APK verified end-to-end on Android 13 (API 33) and Android 16 (API 36) ARM64 AVDs (clean install, `apksigner` v2+v3, EN/ZH/DE/RU dictionaries + mutable CC-CEDICT, offline CTranslate2 across 6 directions, Android Keystore + HTTPS TLS, `hydict://` deep link, SAF document import/translation, 2.0× font scale, and signed in-place upgrade).
+          - **Not Tested**: Real physical Android / iOS devices were not tested for this release.
+          - **验证范围**：安卓正式签名包已在 Android 13（API 33）与 Android 16（API 36）ARM64 模拟器完成端到端验证；本版本未经物理真机验证。
           EOF
           else
           cat > release-notes.md <<'EOF'

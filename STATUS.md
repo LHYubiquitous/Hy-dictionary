@@ -1,6 +1,17 @@
 # Project status
 
-Updated: 2026-12-13 (Asia/Shanghai). Latest: `codex/mobile-final-regressions` wrap-up & mobile browser extension/release audit below; older milestones follow.
+Updated: 2026-12-13 (Asia/Shanghai). Latest: `v0.3.3-mobile` release prep (dual-AVD verification, UI startup-race & footer-wrap fixes, 0.3.3 bump) below; older milestones follow.
+
+## 2026-12-13: Dual-AVD Release APK verification, UI polish fixes, and `v0.3.3-mobile` prep (`codex/mobile-final-regressions`, Apple Silicon macOS)
+
+- **Dual-AVD end-to-end verification of PR #13 signed Android Release APK (`0f1e6c67`, CI run `49064425153`)**:
+  - Passed static audit (`apksigner` v2+v3 verified, `aapt2` non-debuggable `dev.hy.dictionary`, `libapp_lib.so` + `libhy_ct2.so` + `libc++_shared.so`, scoped `network_security_config`) and end-to-end gates on both Android 13 (`Redmi_Note_12_Turbo_API_33`) and Android 16 (`Redmi_Note_17_Pro_API_36`): clean install, zero crash/R8/JNI errors, `2.0x` font-scale wrapping, `http://hyres.localhost` lookups (EN/ZH/DE/RU), HTTPS catalog refresh + mutable CC-CEDICT + 4 packs, offline CTranslate2 across all 6 directions with zero `▁` markers, Android Keystore + DeepSeek HTTPS TLS 401 check, `hydict://` `singleTask` deep link, SAF document import/translation, and signed in-place upgrade.
+- **2 UI fixes applied from dual-AVD findings**:
+  - **Photo/Document startup race (`app/ui/app.js`, `app/ui/photo_doc.js`)**: stored `has_native_ocr` and `native_ocr_label` in `platformInfo`, exposed `getPlatformInfo: () => platformInfo` on `window.__hyUi`, and pulled `ui.getPlatformInfo?.()` in `photo_doc.js` init (calling idempotent `syncPlatformInfo(info)` when `info.os` is resolved) so fast cold boots cannot miss mobile OCR/copy/SAF-accept setup.
+  - **Provider card & settings footer Save button clipping (`app/ui/style.css`)**: added `flex-wrap: wrap` on `.group-footer` and `.ai-card-foot` with `flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere` on message spans and `flex-shrink: 0; margin-left: auto` on buttons so long DeepSeek error JSON wraps inside card bounds on narrow screens without regressing desktop layout.
+  - Added regression assertions in `app/scripts/check_ui.mjs`.
+- **Version bump `0.3.2` → `0.3.3` & `v0.3.3-mobile` release notes**: bumped `app/src-tauri/tauri.conf.json`, `app/src-tauri/Cargo.toml`, `app/src-tauri/Cargo.lock`, `core/Cargo.toml`, `core/Cargo.lock`, `app/ui/index.html`, `extension/manifest.json`, `extension/scripts/test.mjs`, and updated `.github/workflows/release.yml` bilingual `-mobile` notes for `v0.3.3-mobile`.
+- **Explicitly `NOT_RUN`**: re-running dual-AVD on the rebuilt `0.3.3` APK after the small UI fix; physical Android/iOS device testing.
 
 ## 2026-12-13: Mobile final regressions, mobile browser extension audit & mobile-only release packaging (`codex/mobile-final-regressions`, Apple Silicon macOS)
 
