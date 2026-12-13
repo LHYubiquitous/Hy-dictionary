@@ -83,6 +83,12 @@ struct Ct2TranslateResponse {
     translations: Vec<String>,
 }
 
+#[cfg(target_os = "android")]
+#[derive(serde::Serialize)]
+struct KeepScreenOnPayload {
+    enabled: bool,
+}
+
 /// Initializes the `hy-mobile` Tauri plugin.
 /// On Android, attaches to Kotlin `dev.hy.dictionary.HyMobilePlugin`.
 pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
@@ -303,6 +309,47 @@ pub fn android_ct2_clear_cache() {
     }
 }
 
+/// Toggles the reference-counted Android `FLAG_KEEP_SCREEN_ON` window flag while active
+/// downloads run. Safe no-op on desktop and iOS.
+pub fn set_keep_screen_on(enabled: bool) {
+    #[cfg(target_os = "android")]
+    {
+        if let Some(handle) = ANDROID_HANDLE.get() {
+            let _ = handle.run_mobile_plugin::<OkResponse>(
+                "setKeepScreenOn",
+                KeepScreenOnPayload { enabled },
+            );
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = enabled;
+    }
+}
+
+/// RAII guard that keeps the Android screen awake during an active offline model or dictionary
+/// pack download and always releases its reference count on drop (success, error, cancel, or unwind).
+/// Safe no-op on desktop and iOS.
+pub struct KeepScreenOnGuard {
+    active: bool,
+}
+
+impl KeepScreenOnGuard {
+    pub fn acquire() -> Self {
+        set_keep_screen_on(true);
+        Self { active: true }
+    }
+}
+
+impl Drop for KeepScreenOnGuard {
+    fn drop(&mut self) {
+        if self.active {
+            self.active = false;
+            set_keep_screen_on(false);
+        }
+    }
+}
+
 /// Decodes percent-encoded UTF-8 query values (e.g. `back%20out%20of` or `back+out+of`).
 pub fn percent_decode_query(raw: &str) -> String {
     let bytes = raw.as_bytes();
@@ -407,5 +454,14 @@ mod tests {
         set_pending_lookup("  ephemeral  ".to_owned());
         assert_eq!(take_pending_lookup(), Some("ephemeral".to_owned()));
         assert_eq!(take_pending_lookup(), None);
+    }
+
+    #[test]
+    fn keep_screen_on_guard_is_safe_noop_on_non_android() {
+        let g1 = KeepScreenOnGuard::acquire();
+        let g2 = KeepScreenOnGuard::acquire();
+        drop(g1);
+        drop(g2);
+        set_keep_screen_on(false);
     }
 }

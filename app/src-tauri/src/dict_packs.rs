@@ -632,7 +632,7 @@ where
         let dl_res = crate::http::download_to_file_with_progress(
             url,
             &staged_file,
-            900,
+            45,
             MAX_PACK_DOWNLOAD_BYTES,
             no_proxy,
             is_mutable_cedict(pack).then_some(CEDICT_URL),

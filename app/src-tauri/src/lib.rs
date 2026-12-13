@@ -517,6 +517,7 @@ async fn install_dict_pack(
         pack_id: pack_id.clone(),
         token: Arc::clone(&cancel_flag),
     };
+    let _keep_screen_on = mobile_bridge::KeepScreenOnGuard::acquire();
 
     let app_for_ev = app.clone();
     let app_data_for_task = app_data_dir.clone();
@@ -1181,6 +1182,7 @@ async fn install_offline_model(
         pack_id: cancel_key,
         token: Arc::clone(&cancel_flag),
     };
+    let _keep_screen_on = mobile_bridge::KeepScreenOnGuard::acquire();
     let app_clone = app.clone();
     let cancel_for_task = Arc::clone(&cancel_flag);
     let status = tauri::async_runtime::spawn_blocking(move || {

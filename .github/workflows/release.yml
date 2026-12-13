@@ -45,7 +45,7 @@ jobs:
         run: |
           TAG="${{ inputs.tag }}"
           VERSION="${TAG#v}"
-          # Mobile-only tags (e.g. v0.3.3-mobile) ship assets named after the app version (0.3.3).
+          # Mobile-only tags (e.g. v0.3.4-mobile) ship assets named after the app version (0.3.4).
           ASSET_VERSION="${VERSION%-mobile}"
           IS_MOBILE_ONLY=false
           if [ "$VERSION" != "$ASSET_VERSION" ]; then
@@ -112,34 +112,34 @@ jobs:
           TITLE="${{ inputs.title }}"
           if [[ "$TAG" == *-mobile ]]; then
           cat > release-notes.md <<'EOF'
-          ## Hy-dictionary v0.3.3-mobile (Android Signed + iOS + iOS Safari Extension) / 移动端专版
+          ## Hy-dictionary v0.3.4-mobile (Android Signed + iOS + iOS Safari Extension) / 移动端专版
 
           **Mobile-only release.** No desktop installers or desktop browser-extension packages are attached; desktop v0.3.1 is unchanged.
           **仅移动端发布。** 本次不包含桌面安装包与桌面端浏览器扩展；桌面版仍为 v0.3.1。
 
           ### Highlights & Fixes / 更新与修复
 
-          - **Signed Android Release APK & R8/ProGuard hardening**: Ships a release-signed ARM64 APK (`dev.hy.dictionary`) passing `lintVitalRelease` (`127.0.0.1` `includeSubdomains="false"` in `network_security_config`) with explicit ProGuard keep rules for `HyCt2Engine`, `HyMobilePlugin`, `@InvokeArg`, and `PendingLookupStore`.
-          - **安卓正式签名发布包与 R8/ProGuard 加固**：提供正式签名 ARM64 APK（`dev.hy.dictionary`），修复 `lintVitalRelease` 网络安全配置校验并为原生翻译与密钥桥接插件补充 ProGuard 保留规则。
-          - **Offline translation routing & large-text mobile layout**: Guards low-confidence Latin/Cyrillic language overrides and repeated CTranslate2 fragments, and prevents narrow-screen / 2.0× font-scale overflow in mobile translation and AI controls.
-          - **离线翻译路由与大字号移动端排版**：加固低置信度拉丁/西里尔语种误判与 CT2 重复片段兜底，修复窄屏与 2.0× 系统大字号下翻译与 AI 控件溢出。
-          - **Mobile startup race & Save button wrap fixes**: Eliminates a fast cold-boot race where Photo/Document tabs could miss `syncPlatformInfo()` and display desktop OCR/copy on Android; allows provider card and settings footers to wrap long API error messages without clipping the `Save` button.
-          - **移动端冷启动竞态与 Save 按钮截断修复**：修复高速冷启动下拍照/文档标签页漏收平台信息（误显桌面 OCR 与提示文案）的竞态问题；修复长 API 报错信息在窄屏下将 `Save` 按钮挤出卡片边界的问题。
-          - **Mobile browser extension (iOS Safari & Android browsers)**: Generalized mobile standalone detection (no `127.0.0.1` bridge calls, desktop-only UI hidden), separated iOS/macOS Safari host instructions with safe-area layout, and fixed `visualViewport` popover clamping, touch selection/long-press races, and 44 pt touch form targets.
-          - **移动端浏览器扩展（iOS Safari 与 Android 浏览器）**：扩展移动端独立运行检测（不请求 `127.0.0.1`、隐藏桌面专属 UI），分离 iOS/macOS Safari 容器说明并适配安全区，修复 `visualViewport` 弹窗定位、触控划词/长按冲突与 44 pt 触控表单布局。
+          - **Per-chunk idle read timeout (fixes ~100 MB RU ↔ EN download abort)**: Replaced the cumulative 180 s `TotalTimeout` on streaming downloads with a 45 s per-operation idle read timeout (headers + each received chunk) and 30 s TCP keepalive, so slower mobile/Asia links downloading 149–187 MiB offline translation packs never time out while bytes are still flowing.
+          - **分块空闲读超时（修复俄中/俄英离线包约 100 MB 中断）**：将下载请求的 180 秒总时长硬超时替换为 45 秒单次响应头/分块空闲读超时与 30 秒 TCP 保活，只要数据持续传输，下载 149–187 MiB 大体积离线翻译模型不再被中途截断。
+          - **Resumable HTTP `Range` downloads & bounded retries**: Preserves partial `.dl-*.argosmodel` files across transient drops/timeouts, resumes via `Range` + `If-Range` (`206 Partial Content`, clean `200 OK` truncate fallback, `416` verification/reset), retries with cancel-aware exponential backoff (1s/2s/4s/8s; resets consecutive zero-progress count on ≥ 1 MiB forward progress, up to 20 segments), verifies final on-disk size, and computes full-file SHA-256 on resume.
+          - **HTTP `Range` 断点续传与有界重试**：网络抖动或单连接截断时保留已下载的 `.dl-*.argosmodel` 分片，通过 `Range` + `If-Range` 续传（支持 `206` 追加、`200` 截断重下、`416` 校验/重置），采用可随时取消的指数退避重试（1s/2s/4s/8s，每前进 ≥ 1 MiB 重置连续失败计数，单文件上限 20 段），并在完成后校验文件长度与完整 SHA-256。
+          - **Removed dead GitHub 404 fallback & aggregated host errors**: Removed the defunct `github.com/argosopentech/argospm-index` release URL that always returned HTTP 404 and masked upstream timeouts; errors from every attempted mirror are now aggregated (`; `) for clear diagnostics.
+          - **移除失效 GitHub 404 回退并聚合多镜像报错**：移除恒定返回 HTTP 404 且掩盖真实超时原因的失效 GitHub 回退源，按尝试顺序聚合所有镜像站报错信息。
+          - **Android / Xiaomi HyperOS download keep-awake**: Added reference-counted `FLAG_KEEP_SCREEN_ON` (`HyMobilePlugin.setKeepScreenOn`) wrapped in an RAII guard around active offline model and dictionary pack downloads so screen-off battery policies do not freeze download sockets mid-transfer.
+          - **Android / 小米澎湃 OS 下载防熄屏保活**：为离线模型与词典包下载新增引用计数 `FLAG_KEEP_SCREEN_ON` 原生插件与 RAII 守卫（下载完成、失败或取消时自动释放），防止熄屏后系统冻结后台连接。
 
           ### Assets / 安装包
 
-          - **Android (arm64-v8a, Release Signed)**: `Hy-dictionary-0.3.3-android-arm64-release.apk` (`dev.hy.dictionary`, signed with release keystore; supports clean install and signed in-place upgrade). / 安卓 arm64 正式签名安装包。
-          - **iOS App (arm64, unsigned)**: `Hy-dictionary-0.3.3-ios-arm64-unsigned.ipa`, sideload with SideStore or Sideloadly. / iOS 主应用未签名 IPA，需自行侧载。
-          - **iOS Safari Extension (arm64, unsigned)**: `hy-dictionary-safari-ios-v0.3.3-unsigned.ipa`, sideload with SideStore or AltServer, then enable in **Settings → Apps → Safari → Extensions**. / iOS Safari 浏览器扩展未签名 IPA。
+          - **Android (arm64-v8a, Release Signed)**: `Hy-dictionary-0.3.4-android-arm64-release.apk` (`dev.hy.dictionary`, signed with release keystore; supports clean install and signed in-place upgrade). / 安卓 arm64 正式签名安装包。
+          - **iOS App (arm64, unsigned)**: `Hy-dictionary-0.3.4-ios-arm64-unsigned.ipa`, sideload with SideStore or Sideloadly. / iOS 主应用未签名 IPA，需自行侧载。
+          - **iOS Safari Extension (arm64, unsigned)**: `hy-dictionary-safari-ios-v0.3.4-unsigned.ipa`, sideload with SideStore or AltServer, then enable in **Settings → Apps → Safari → Extensions**. / iOS Safari 浏览器扩展未签名 IPA。
           - `SHA256SUMS.txt`: verify with `sha256sum -c SHA256SUMS.txt` (macOS: `shasum -a 256 -c SHA256SUMS.txt`).
 
           ### Verification Scope / 验证说明
 
-          - **Verified**: Android Release APK verified end-to-end on Android 13 (API 33) and Android 16 (API 36) ARM64 AVDs (clean install, `apksigner` v2+v3, EN/ZH/DE/RU dictionaries + mutable CC-CEDICT, offline CTranslate2 across 6 directions, Android Keystore + HTTPS TLS, `hydict://` deep link, SAF document import/translation, 2.0× font scale, and signed in-place upgrade).
-          - **Not Tested**: Real physical Android / iOS devices were not tested for this release.
-          - **验证范围**：安卓正式签名包已在 Android 13（API 33）与 Android 16（API 36）ARM64 模拟器完成端到端验证；本版本未经物理真机验证。
+          - **Verified**: Offline loopback unit tests for idle-timeout survival, stalled-stream timeout, multi-segment `Range`/`If-Range`/`206` resume with full-file SHA-256, `200 OK` truncate fallback, `416` handling, cancel during stream/backoff, multi-host error aggregation, and mobile overlay/ProGuard checks; CI builds and signs Android arm64 Release APK (`lintVitalRelease` + `apksigner`) and unsigned iOS App & Safari Extension IPAs.
+          - **Not Tested**: Real physical Xiaomi HyperOS / Android / iOS device runtime verification is pending post-build testing.
+          - **验证范围**：已通过离线本地回环单元测试（分块空闲超时、卡死超时、多段 `Range`/`206` 续传与完整 SHA-256、`200` 截断回退、`416` 处理、流/退避中取消、多镜像报错聚合及移动端覆盖与 ProGuard 校验），并通过 CI 构建签名安卓正式包与 iOS 未签名 IPA；实体真机验证待安装包发布后进行。
           EOF
           else
           cat > release-notes.md <<'EOF'

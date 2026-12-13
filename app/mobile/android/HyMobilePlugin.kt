@@ -9,6 +9,7 @@ import android.provider.OpenableColumns
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.view.WindowManager
 import androidx.core.content.FileProvider
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -18,8 +19,10 @@ import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
+import java.lang.ref.WeakReference
 import java.security.KeyStore
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -51,6 +54,65 @@ class Ct2TranslateArgs {
     var spmPath: String = ""
     var targetPrefix: String = ""
     var sentences: Array<String> = emptyArray()
+}
+
+@InvokeArg
+class KeepScreenOnArgs {
+    var enabled: Boolean = false
+}
+
+/**
+ * Process-wide keep-awake state shared across MainActivity recreations.
+ */
+object KeepScreenOnStore {
+    private val refs = AtomicInteger(0)
+    private val currentActivityRef = AtomicReference<WeakReference<Activity>?>(null)
+
+    fun attach(activity: Activity) {
+        currentActivityRef.set(WeakReference(activity))
+        if (refs.get() > 0) {
+            apply(activity)
+        }
+    }
+
+    fun detach(activity: Activity) {
+        val current = currentActivityRef.get() ?: return
+        if (current.get() === activity) {
+            currentActivityRef.compareAndSet(current, null)
+        }
+    }
+
+    fun current(fallback: Activity): Activity {
+        val tracked = currentActivityRef.get()?.get()
+        return if (tracked != null && !tracked.isFinishing && !tracked.isDestroyed) {
+            tracked
+        } else {
+            fallback
+        }
+    }
+
+    fun update(enabled: Boolean, fallbackActivity: Activity): Int {
+        val count = if (enabled) {
+            refs.incrementAndGet()
+        } else {
+            refs.updateAndGet { current -> if (current > 0) current - 1 else 0 }
+        }
+        val target = current(fallbackActivity)
+        if (!target.isFinishing && !target.isDestroyed) {
+            target.runOnUiThread { apply(target) }
+        }
+        return count
+    }
+
+    private fun apply(activity: Activity) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        val window = activity.window ?: return
+        if (refs.get() > 0) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
 }
 
 /**
@@ -278,8 +340,14 @@ class HyMobilePlugin(private val activity: Activity) : Plugin(activity) {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             val chooser = Intent.createChooser(sendIntent, safeName)
-            activity.runOnUiThread {
-                activity.startActivity(chooser)
+            val target = KeepScreenOnStore.current(activity)
+            target.runOnUiThread {
+                if (target.isFinishing || target.isDestroyed) {
+                    chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    activity.applicationContext.startActivity(chooser)
+                } else {
+                    target.startActivity(chooser)
+                }
             }
 
             val res = JSObject()
@@ -334,6 +402,24 @@ class HyMobilePlugin(private val activity: Activity) : Plugin(activity) {
             val res = JSObject()
             res.put("ok", true)
             invoke.resolve(res)
+        }
+    }
+
+    /**
+     * Reference-counted screen keep-awake toggled during active offline model or dictionary pack
+     * downloads so Xiaomi HyperOS / Android screen-off power management does not freeze sockets.
+     */
+    @Command
+    fun setKeepScreenOn(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(KeepScreenOnArgs::class.java)
+            val count = KeepScreenOnStore.update(args.enabled, activity)
+            val res = JSObject()
+            res.put("ok", true)
+            res.put("activeCount", count)
+            invoke.resolve(res)
+        } catch (e: Exception) {
+            invoke.reject("Failed to update keep-screen-on state: ${e.message}")
         }
     }
 }

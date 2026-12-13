@@ -245,6 +245,10 @@ export const ANDROID_PROGUARD_RULES = `# Hy-dictionary Android release R8/ProGua
 -keep class dev.hy.dictionary.PendingLookupStore {
   *;
 }
+
+-keep class dev.hy.dictionary.KeepScreenOnStore {
+  *;
+}
 `;
 
 export function applyAndroidOverlay(genAndroidDir, mobileSrcDir = path.join(appRoot, "mobile", "android")) {

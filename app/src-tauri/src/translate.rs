@@ -932,7 +932,7 @@ pub fn parse_yandex_response(body: &[u8]) -> Result<Vec<String>, String> {
 
 /// Builds the ordered list of download URLs for an `.argosmodel` pack.
 /// When `custom_mirror` is configured (e.g. a mirror accessible inside Russia/China), it is tried first,
-/// followed by official Argos CDN hosts and GitHub release fallback.
+/// followed by the official Argos CDN hosts.
 pub fn build_argos_model_urls(filename: &str, custom_mirror: &str) -> Vec<(String, String)> {
     let mut urls = Vec::new();
     let trimmed = custom_mirror.trim().trim_end_matches('/');
@@ -952,11 +952,35 @@ pub fn build_argos_model_urls(filename: &str, custom_mirror: &str) -> Vec<(Strin
         "data.argosopentech.com".to_owned(),
         format!("https://data.argosopentech.com/argospm/v1/{filename}"),
     ));
-    urls.push((
-        "github.com/argosopentech".to_owned(),
-        format!("https://github.com/argosopentech/argospm-index/releases/download/v1/{filename}"),
-    ));
     urls
+}
+
+/// Attempts each Argos download host in order, aggregating errors from every failed host
+/// (joined with `"; "`) so earlier timeouts/disconnects are never masked by a later host.
+/// Aborts immediately when `cancel` is set or an attempt returns `DOWNLOAD_CANCELLED_ERR`.
+#[cfg_attr(target_os = "ios", allow(dead_code))]
+fn download_across_argos_hosts<F>(
+    model_urls: &[(String, String)],
+    cancel: Option<&AtomicBool>,
+    mut attempt_host: F,
+) -> Result<(), String>
+where
+    F: FnMut(usize, &str, &str) -> Result<(), String>,
+{
+    let mut host_errors: Vec<String> = Vec::new();
+    for (idx, (host, model_url)) in model_urls.iter().enumerate() {
+        check_model_cancel(cancel)?;
+        match attempt_host(idx, host, model_url) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                if err == crate::http::DOWNLOAD_CANCELLED_ERR {
+                    return Err(err);
+                }
+                host_errors.push(format!("{host}: {err}"));
+            }
+        }
+    }
+    Err(host_errors.join("; "))
 }
 
 fn check_model_cancel(cancel: Option<&AtomicBool>) -> Result<(), String> {
@@ -2586,78 +2610,76 @@ where
         );
         let model_file = app_data_dir.join(format!(".dl-{}", spec.filename));
         let model_urls = build_argos_model_urls(spec.filename, custom_mirror);
-        let mut downloaded = false;
-        let mut last_dl_err = String::new();
-
-        for (idx, (host, model_url)) in model_urls.iter().enumerate() {
-            check_model_cancel(cancel.as_deref())?;
-            if idx > 0 {
-                emit(
-                    "downloading",
-                    Some(slice_start.min(99) as u8),
-                    format!(
-                        "Host failed, retrying {} ({step_num}/{total_models}) via {host}…",
-                        spec.label
-                    ),
-                );
-            }
-            let mut last_emitted_bytes: u64 = 0;
-            match crate::http::download_to_file_with_progress(
-                model_url,
-                &model_file,
-                180,
-                256 * 1024 * 1024,
-                false,
-                None,
-                cancel.clone(),
-                |dl, total| {
-                    if dl > 0 && dl.saturating_sub(last_emitted_bytes) < 256 * 1024 && total.is_none_or(|t| dl < t) {
-                        return;
-                    }
-                    last_emitted_bytes = dl;
-                    let dl_mb = dl as f64 / (1024.0 * 1024.0);
-                    let (pct_in_file, detail) = if let Some(t) = total.filter(|&v| v > 0) {
-                        let p = ((dl.saturating_mul(100)) / t).min(100) as u32;
-                        let tot_mb = t as f64 / (1024.0 * 1024.0);
-                        (
-                            p,
-                            format!(
-                                "Downloading {} ({step_num}/{total_models}): {dl_mb:.1}M / {tot_mb:.1}M ({p}%)",
-                                spec.label
-                            ),
-                        )
-                    } else {
-                        (
-                            0,
-                            format!(
-                                "Downloading {} ({step_num}/{total_models}): {dl_mb:.1}M",
-                                spec.label
-                            ),
-                        )
-                    };
-                    let overall = slice_start + (slice_len * 86 * pct_in_file) / 10000;
-                    emit("downloading", Some(overall.min(98) as u8), detail);
-                },
-            ) {
-                Ok(_) => {
-                    downloaded = true;
-                    break;
+        let dl_outcome = download_across_argos_hosts(
+            &model_urls,
+            cancel.as_deref(),
+            |idx, host, model_url| {
+                if idx > 0 {
+                    emit(
+                        "downloading",
+                        Some(slice_start.min(99) as u8),
+                        format!(
+                            "Host failed, retrying {} ({step_num}/{total_models}) via {host}…",
+                            spec.label
+                        ),
+                    );
                 }
-                Err(err) => {
-                    let _ = std::fs::remove_file(&model_file);
-                    if err == crate::http::DOWNLOAD_CANCELLED_ERR {
-                        return Err(err);
-                    }
-                    last_dl_err = format!("{host}: {err}");
-                }
-            }
-        }
+                let mut last_emitted_bytes: u64 = 0;
+                crate::http::download_to_file_with_progress(
+                    model_url,
+                    &model_file,
+                    45,
+                    256 * 1024 * 1024,
+                    false,
+                    None,
+                    cancel.clone(),
+                    |dl, total| {
+                        if dl > 0
+                            && dl >= last_emitted_bytes
+                            && dl - last_emitted_bytes < 256 * 1024
+                            && total.is_none_or(|t| dl < t)
+                        {
+                            return;
+                        }
+                        last_emitted_bytes = dl;
+                        let dl_mb = dl as f64 / (1024.0 * 1024.0);
+                        let (pct_in_file, detail) = if let Some(t) = total.filter(|&v| v > 0) {
+                            let p = ((dl.saturating_mul(100)) / t).min(100) as u32;
+                            let tot_mb = t as f64 / (1024.0 * 1024.0);
+                            (
+                                p,
+                                format!(
+                                    "Downloading {} ({step_num}/{total_models}): {dl_mb:.1}M / {tot_mb:.1}M ({p}%)",
+                                    spec.label
+                                ),
+                            )
+                        } else {
+                            (
+                                0,
+                                format!(
+                                    "Downloading {} ({step_num}/{total_models}): {dl_mb:.1}M",
+                                    spec.label
+                                ),
+                            )
+                        };
+                        let overall = slice_start + (slice_len * 86 * pct_in_file) / 10000;
+                        emit("downloading", Some(overall.min(98) as u8), detail);
+                    },
+                )
+                .map(|_| ())
+            },
+        );
 
-        if !downloaded {
-            let suffix = if last_dl_err.is_empty() {
+        if let Err(err) = dl_outcome {
+            if err == crate::http::DOWNLOAD_CANCELLED_ERR {
+                let _ = std::fs::remove_file(&model_file);
+                return Err(err);
+            }
+            // Keep partial `.dl-<filename>` on disk across transient errors so the next retry can resume.
+            let suffix = if err.is_empty() {
                 String::new()
             } else {
-                format!(" ({last_dl_err})")
+                format!(" ({err})")
             };
             return Err(format!(
                 "Failed to download {} model{suffix}. Tip: set a Custom Model Mirror URL or use 'Import .argosmodel' for 100% offline installation.",
@@ -3403,76 +3425,77 @@ where
         );
         let model_file = app_data_dir.join(spec.filename);
         let model_urls = build_argos_model_urls(spec.filename, custom_mirror);
-        let mut downloaded = false;
-        let mut last_dl_err = String::new();
-        for (idx, (host, model_url)) in model_urls.iter().enumerate() {
-            check_model_cancel(cancel.as_deref())?;
-            if idx > 0 {
-                emit(
-                    "downloading",
-                    Some(slice_start.min(99) as u8),
-                    format!(
-                        "Primary model host failed, retrying {} ({step_num}/{total_models}) via {host}…",
-                        spec.label
-                    ),
-                );
-            }
-            let download_result = if cancel.is_some() {
-                crate::http::download_to_file_with_progress(
-                    model_url,
-                    &model_file,
-                    600,
-                    256 * 1024 * 1024,
-                    false,
-                    None,
-                    cancel.clone(),
-                    |received, total| {
-                        let file_pct = total.filter(|&n| n > 0)
-                            .map(|n| ((received.saturating_mul(100)) / n).min(100) as u32)
-                            .unwrap_or(0);
-                        let overall = slice_start + (slice_len * 88 * file_pct) / 10000;
-                        let total_label = total.map(|n| format!(" / {:.1} MiB", n as f64 / 1048576.0)).unwrap_or_default();
-                        emit("downloading", Some(overall.min(98) as u8), format!(
-                            "Downloading {} ({step_num}/{total_models}): {:.1} MiB{total_label} ({file_pct}%)",
-                            spec.label, received as f64 / 1048576.0,
-                        ));
-                    },
-                ).map(|_| ())
-            } else {
-                download_with_curl_progress(model_url, &model_file, |cp| {
-                    let overall = slice_start + (slice_len * 88 * u32::from(cp.percent)) / 10000;
-                    let mut detail = format!(
-                        "Downloading {} ({step_num}/{total_models}): {} / {} ({}%)",
-                        spec.label, cp.received, cp.total, cp.percent
+        let dl_outcome = download_across_argos_hosts(
+            &model_urls,
+            cancel.as_deref(),
+            |idx, host, model_url| {
+                if idx > 0 {
+                    emit(
+                        "downloading",
+                        Some(slice_start.min(99) as u8),
+                        format!(
+                            "Primary model host failed, retrying {} ({step_num}/{total_models}) via {host}…",
+                            spec.label
+                        ),
                     );
-                    if !cp.speed.is_empty() {
-                        detail.push_str(&format!(" · {}/s", cp.speed));
-                    }
-                    if !cp.eta.is_empty() {
-                        detail.push_str(&format!(" · ETA {}", cp.eta));
-                    }
-                    emit("downloading", Some(overall.min(98) as u8), detail);
-                })
-            };
-            match download_result {
-                Ok(()) => {
-                    downloaded = true;
-                    break;
                 }
-                Err(err) => {
-                    if err == crate::http::DOWNLOAD_CANCELLED_ERR {
-                        let _ = std::fs::remove_file(&model_file);
-                        return Err(err);
-                    }
-                    last_dl_err = format!("{host}: {err}");
+                if cancel.is_some() {
+                    crate::http::download_to_file_with_progress(
+                        model_url,
+                        &model_file,
+                        45,
+                        256 * 1024 * 1024,
+                        false,
+                        None,
+                        cancel.clone(),
+                        |received, total| {
+                            let file_pct = total
+                                .filter(|&n| n > 0)
+                                .map(|n| ((received.saturating_mul(100)) / n).min(100) as u32)
+                                .unwrap_or(0);
+                            let overall = slice_start + (slice_len * 88 * file_pct) / 10000;
+                            let total_label = total
+                                .map(|n| format!(" / {:.1} MiB", n as f64 / 1048576.0))
+                                .unwrap_or_default();
+                            emit(
+                                "downloading",
+                                Some(overall.min(98) as u8),
+                                format!(
+                                    "Downloading {} ({step_num}/{total_models}): {:.1} MiB{total_label} ({file_pct}%)",
+                                    spec.label,
+                                    received as f64 / 1048576.0,
+                                ),
+                            );
+                        },
+                    )
+                    .map(|_| ())
+                } else {
+                    download_with_curl_progress(model_url, &model_file, |cp| {
+                        let overall = slice_start + (slice_len * 88 * u32::from(cp.percent)) / 10000;
+                        let mut detail = format!(
+                            "Downloading {} ({step_num}/{total_models}): {} / {} ({}%)",
+                            spec.label, cp.received, cp.total, cp.percent
+                        );
+                        if !cp.speed.is_empty() {
+                            detail.push_str(&format!(" · {}/s", cp.speed));
+                        }
+                        if !cp.eta.is_empty() {
+                            detail.push_str(&format!(" · ETA {}", cp.eta));
+                        }
+                        emit("downloading", Some(overall.min(98) as u8), detail);
+                    })
                 }
+            },
+        );
+        if let Err(err) = dl_outcome {
+            if err == crate::http::DOWNLOAD_CANCELLED_ERR {
+                let _ = std::fs::remove_file(&model_file);
+                return Err(err);
             }
-        }
-        if !downloaded {
-            let suffix = if last_dl_err.is_empty() {
+            let suffix = if err.is_empty() {
                 String::new()
             } else {
-                format!(" ({last_dl_err})")
+                format!(" ({err})")
             };
             return Err(format!(
                 "Failed to download Argos {} model{suffix}. Check network/proxy and retry.",
@@ -5020,10 +5043,13 @@ mod tests {
     #[test]
     fn builds_multi_mirror_argos_urls_with_custom_mirror_priority() {
         let default_urls = build_argos_model_urls("translate-ru_en-1_9.argosmodel", "");
-        assert_eq!(default_urls.len(), 3);
-        assert!(default_urls[0].1.starts_with("https://argos-net.com/"));
+        assert_eq!(default_urls.len(), 2);
+        assert_eq!(default_urls[0].0, "argos-net.com");
+        assert!(default_urls[0].1.starts_with("https://argos-net.com/v1/"));
+        assert_eq!(default_urls[1].0, "data.argosopentech.com");
+        assert!(default_urls[1].1.starts_with("https://data.argosopentech.com/argospm/v1/"));
         assert!(!default_urls.iter().any(|(_, u)| u.contains("www.argosopentech.com")));
-        assert!(default_urls
+        assert!(!default_urls
             .iter()
             .any(|(_, u)| u.contains("github.com/argosopentech/argospm-index")));
 
@@ -5031,12 +5057,64 @@ mod tests {
             "translate-ru_en-1_9.argosmodel",
             "https://mirror.example.ru/argos/",
         );
-        assert_eq!(custom_urls.len(), 4);
+        assert_eq!(custom_urls.len(), 3);
         assert_eq!(custom_urls[0].0, "custom mirror");
         assert_eq!(
             custom_urls[0].1,
             "https://mirror.example.ru/argos/translate-ru_en-1_9.argosmodel"
         );
+        assert!(!custom_urls
+            .iter()
+            .any(|(_, u)| u.contains("github.com/argosopentech/argospm-index")));
+    }
+
+    #[test]
+    fn aggregates_multi_host_argos_download_errors_without_masking() {
+        let urls = build_argos_model_urls("translate-ru_en-1_9.argosmodel", "");
+        let mut switched = Vec::new();
+        let err = download_across_argos_hosts(
+            &urls,
+            None,
+            |idx, host, _| {
+                if idx > 0 {
+                    switched.push(host.to_owned());
+                }
+                match host {
+                    "argos-net.com" => Err("Download stream interrupted: idle read timeout".to_owned()),
+                    "data.argosopentech.com" => Err("Download failed with HTTP 503".to_owned()),
+                    _ => Err("unexpected host".to_owned()),
+                }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(switched, vec!["data.argosopentech.com"]);
+        assert_eq!(
+            err,
+            "argos-net.com: Download stream interrupted: idle read timeout; data.argosopentech.com: Download failed with HTTP 503"
+        );
+
+        // Failover to second host succeeds cleanly.
+        let mut tried = Vec::new();
+        download_across_argos_hosts(&urls, None, |_idx, host, _| {
+            tried.push(host.to_owned());
+            if host == "argos-net.com" {
+                Err("connection reset".to_owned())
+            } else {
+                Ok(())
+            }
+        })
+        .expect("second host should succeed");
+        assert_eq!(tried, vec!["argos-net.com", "data.argosopentech.com"]);
+
+        // Cancellation stops immediately without trying fallback hosts.
+        let mut tried_cancel = Vec::new();
+        let cancel_err = download_across_argos_hosts(&urls, None, |_idx, host, _| {
+            tried_cancel.push(host.to_owned());
+            Err(crate::http::DOWNLOAD_CANCELLED_ERR.to_owned())
+        })
+        .unwrap_err();
+        assert_eq!(cancel_err, crate::http::DOWNLOAD_CANCELLED_ERR);
+        assert_eq!(tried_cancel, vec!["argos-net.com"]);
     }
 
     #[test]
