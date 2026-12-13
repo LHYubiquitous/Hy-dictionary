@@ -1980,6 +1980,16 @@ test("extension manifest version aligns with app version and release.yml mobile 
     releaseYml,
     /if \[ -n "\$\{\{ inputs\.source_run_id \}\}" \] \|\| \[ -n "\$\{\{ inputs\.extension_run_id \}\}" \]/
   );
+  assert.match(
+    releaseYml,
+    /if \[\[ "\$TAG" == \*-mobile \]\]; then[\s\S]*LATEST_FLAG="--latest=false"/
+  );
+  assert.match(releaseYml, /gh release edit "\$TAG"[^\n]*\$LATEST_FLAG/);
+  assert.match(releaseYml, /gh release create "\$TAG"[\s\S]*\$LATEST_FLAG/);
+  assert.match(
+    releaseYml,
+    /desktop \[v0\.3\.1\]\(https:\/\/github\.com\/LHYubiquitous\/Hy-dictionary\/releases\/tag\/v0\.3\.1\) is unchanged/
+  );
   // Mobile-only extension copy selects only hy-dictionary-safari-ios-*.ipa (not desktop Chromium/macOS Safari)
   assert.match(
     releaseYml,
