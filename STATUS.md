@@ -8,8 +8,9 @@ Updated: 2026-12-14 (Asia/Shanghai). Latest: iOS container relocation recovery, 
 - Hide the popup Side Panel control on mobile and stack Options setting labels and controls at widths up to 480px. Floating-ball default is visible (not off); the popup toggle persists visible/hidden and sends `HY_SHOW_FAB` when restoring. Mobile selection continues to use `touchend` and debounced `selectionchange`.
 - Bumped app/core/extension metadata and mobile-release assets to `0.3.5`; bilingual notes preserve the desktop `v0.3.1` cross-link and `--latest=false`.
 - **Local verification (macOS, project-local Rust 1.97.1, offline):** core 48 tests and app 96 tests passed; extension 34 tests and v0.3.5 build passed; app UI check (198 IDs), mobile overlays, Open Dictionary UI (9/9), macOS installer regression tests, and `git diff --check` passed.
-- **Tooling limitation:** Rust formatting check could not run because project-local Rust 1.97.1 has no `cargo-fmt`; no Rust components were installed. Windows runtime, iOS/Android simulator or device checks, PR, and CI remain pending.
-- **Next exact task:** commit this change, push the branch, open a PR against `main`, and actively watch all required CI jobs and artifact uploads without merging or tagging.
+- **Tooling limitation:** Rust formatting check could not run because project-local Rust 1.97.1 has no `cargo-fmt`; no Rust components were installed. Windows runtime and iOS/Android simulator or device checks remain unverified.
+- **PR/CI:** PR #16 is open, unmerged, and untagged. At implementation HEAD `a905748`, Mobile CI `49138414667`, Desktop CI `49138414758`, Phase 0 probes `49138415104`, and Browser Extension CI `49138415414` passed; required artifacts uploaded: iOS simulator app `16686378550`, signed Android APK `16686971819`, iOS arm64 IPA `16686544377`, Chromium extension `16686845181`, and iOS Safari extension IPA `16685823719`.
+- **Next exact task:** Phase 2: re-verify the CI-built `v0.3.5` artifacts on the iOS 27.2 Simulator and Android AVD before considering merge or release.
 
 ## 2026-12-13: macOS installer release fallback and mobile release `Latest` protection (`fix-macos-installer-latest`, macOS Apple Silicon)
 
