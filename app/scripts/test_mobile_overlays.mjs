@@ -62,6 +62,11 @@ try {
   assert.ok(fs.existsSync(path.join(a1.pkgDir, "HyCt2Engine.kt")));
   assert.ok(fs.existsSync(path.join(a1.pkgDir, "HyMobilePlugin.kt")));
   assert.ok(fs.existsSync(path.join(a1.pkgDir, "MainActivity.kt")));
+  const pluginKt = fs.readFileSync(path.join(a1.pkgDir, "HyMobilePlugin.kt"), "utf8");
+  assert.match(pluginKt, /@InvokeArg\s+class KeepScreenOnArgs/);
+  assert.match(pluginKt, /@Command\s+fun setKeepScreenOn\(invoke: Invoke\)/);
+  assert.match(pluginKt, /FLAG_KEEP_SCREEN_ON/);
+  assert.match(pluginKt, /keepScreenOnRefs/);
   const fp1 = fs.readFileSync(a1.filePathsXml, "utf8");
   assert.match(fp1, /name="hy_exports"/);
   assert.equal(patchAndroidFilePaths(fp1), fp1);

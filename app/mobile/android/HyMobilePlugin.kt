@@ -9,6 +9,7 @@ import android.provider.OpenableColumns
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.view.WindowManager
 import androidx.core.content.FileProvider
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -20,6 +21,7 @@ import app.tauri.plugin.Plugin
 import java.io.File
 import java.security.KeyStore
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -51,6 +53,11 @@ class Ct2TranslateArgs {
     var spmPath: String = ""
     var targetPrefix: String = ""
     var sentences: Array<String> = emptyArray()
+}
+
+@InvokeArg
+class KeepScreenOnArgs {
+    var enabled: Boolean = false
 }
 
 /**
@@ -99,6 +106,8 @@ class HyMobilePlugin(private val activity: Activity) : Plugin(activity) {
     init {
         PendingLookupStore.attach(this)
     }
+
+    private val keepScreenOnRefs = AtomicInteger(0)
 
     fun notifyQuickLookup(query: String) {
         val data = JSObject()
@@ -334,6 +343,36 @@ class HyMobilePlugin(private val activity: Activity) : Plugin(activity) {
             val res = JSObject()
             res.put("ok", true)
             invoke.resolve(res)
+        }
+    }
+
+    /**
+     * Reference-counted screen keep-awake toggled during active offline model or dictionary pack
+     * downloads so Xiaomi HyperOS / Android screen-off power management does not freeze sockets.
+     */
+    @Command
+    fun setKeepScreenOn(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(KeepScreenOnArgs::class.java)
+            val count = if (args.enabled) {
+                keepScreenOnRefs.incrementAndGet()
+            } else {
+                keepScreenOnRefs.updateAndGet { cur -> if (cur > 0) cur - 1 else 0 }
+            }
+            activity.runOnUiThread {
+                val window = activity.window ?: return@runOnUiThread
+                if (keepScreenOnRefs.get() > 0) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+            val res = JSObject()
+            res.put("ok", true)
+            res.put("activeCount", count)
+            invoke.resolve(res)
+        } catch (e: Exception) {
+            invoke.reject("Failed to update keep-screen-on state: ${e.message}")
         }
     }
 }
