@@ -632,6 +632,12 @@ body.page-options {
   gap: 8px;
 }
 
+.ai-task-select {
+  height: 26px;
+  padding: 2px 6px;
+  font-size: 11.5px;
+}
+
 .ai-chips {
   display: flex;
   flex-wrap: wrap;
@@ -930,6 +936,7 @@ textarea.form-control {
   gap: 7px;
 }
 
+.item-card .form-control,
 .item-grid .form-control {
   width: 100%;
   height: 30px;
@@ -1143,10 +1150,11 @@ body.page-sidepanel.drag-over {
 }
 
 /* ------------------------------------------------------------------
- * Mobile / iOS Safari adaptation (no effect on pointer: fine desktops).
- * `.hy-ios` is set by shared.js on iPhone/iPad; the desktop bridge UI is
- * not applicable there because the iOS extension runs standalone.
+ * Mobile adaptation (iOS/iPadOS Safari & Android browsers; no effect on pointer: fine desktops).
+ * `.hy-mobile` / `.hy-ios` is set by shared.js on mobile browsers; desktop-bridge UI
+ * (`[data-desktop-only]`) is hidden because mobile extensions run standalone.
  * ------------------------------------------------------------------ */
+.hy-mobile [data-desktop-only],
 .hy-ios [data-desktop-only] {
   display: none !important;
 }
@@ -1156,12 +1164,14 @@ body.page-sidepanel.drag-over {
     -webkit-text-size-adjust: 100%;
   }
 
-  /* Popup fills the iOS sheet instead of a fixed 400px desktop width. */
+  /* Popup fills the mobile sheet instead of a fixed 400px desktop width. */
   body.page-popup {
     width: 100%;
     max-width: 100vw;
     max-height: none;
     min-height: 100vh;
+    min-height: 100dvh;
+    overflow-x: hidden;
     padding-left: env(safe-area-inset-left);
     padding-right: env(safe-area-inset-right);
     padding-bottom: env(safe-area-inset-bottom);
@@ -1169,13 +1179,26 @@ body.page-sidepanel.drag-over {
 
   body.page-sidepanel,
   body.page-options {
+    overflow-x: hidden;
     padding-left: env(safe-area-inset-left);
     padding-right: env(safe-area-inset-right);
     padding-bottom: env(safe-area-inset-bottom);
   }
 
+  .main-scroll {
+    -webkit-overflow-scrolling: touch;
+  }
+
   .topbar {
     padding-top: max(9px, env(safe-area-inset-top));
+  }
+
+  .quick-bar,
+  .quick-bar-group,
+  .ai-panel-head,
+  .card-group-head,
+  .sub-section-head {
+    flex-wrap: wrap;
   }
 
   /* 44pt minimum touch targets (Apple HIG). */
@@ -1183,8 +1206,11 @@ body.page-sidepanel.drag-over {
   .bridge-badge,
   .search-bar select,
   .form-control,
+  .ai-task-select,
   .search-bar.sidepanel-search .hy-btn,
+  .item-card .form-control,
   .item-grid .form-control {
+    height: auto;
     min-height: 44px;
   }
 
@@ -1197,13 +1223,16 @@ body.page-sidepanel.drag-over {
   input[type="radio"] {
     width: 24px;
     height: 24px;
+    flex-shrink: 0;
   }
 
   /* 16px inputs prevent iOS Safari's focus auto-zoom. */
   .search-bar textarea,
   .search-bar select,
   .form-control,
+  .ai-task-select,
   textarea.form-control,
+  .item-card .form-control,
   .item-grid .form-control {
     font-size: 16px;
   }
@@ -1227,9 +1256,31 @@ body.page-sidepanel.drag-over {
     flex-wrap: wrap;
   }
 
+  .input-inline {
+    flex-wrap: wrap;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .input-inline > .form-control {
+    flex: 1 1 160px;
+    min-width: 0;
+  }
+
   .input-wide,
-  .form-control.input-wide {
+  .form-control.input-wide,
+  .style-range-wrap,
+  .style-color-controls {
+    width: 100%;
     max-width: 100%;
+  }
+
+  .item-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .trigger-grid {
+    grid-template-columns: 1fr;
   }
 
   /* Never rely on :hover for state that touch cannot reach. */

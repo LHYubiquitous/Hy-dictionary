@@ -169,7 +169,7 @@ export function buildHostMainHtml(version) {
 <head>
   <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'">
-  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <link rel="stylesheet" href="../Style.css">
   <script src="../Script.js" defer></script>
   <title>Hy-dictionary for Safari</title>
@@ -178,7 +178,8 @@ export function buildHostMainHtml(version) {
   <div class="hy-shell">
     <img class="hy-logo" src="../Icon.png" width="96" height="96" alt="Hy-dictionary Icon">
     <h1 class="hy-title">Hy-dictionary for Safari</h1>
-    <div class="hy-ver">v${version} · Hybrid Local MDX &amp; Bilingual Translation</div>
+    <div class="hy-ver platform-ios">v${version} · Standalone Bilingual Translation &amp; Manual AI</div>
+    <div class="hy-ver platform-mac">v${version} · Hybrid Local MDX &amp; Bilingual Translation</div>
 
     <p class="platform-ios">
       Enable <strong>Hy-dictionary</strong> in iOS <strong>Settings → Apps → Safari → Extensions</strong> and allow website access. Standalone translation &amp; manual AI work directly on iPhone and iPad.
@@ -254,7 +255,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
 }
 
 .hy-shell {

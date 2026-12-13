@@ -337,7 +337,7 @@ function attachBrowserRuntime() {
   async function updateActionBadge(health) {
     if (!ext.action?.setBadgeText) return;
     try {
-      if (health?.online) {
+      if (health?.online || health?.reason === "disabled") {
         await ext.action.setBadgeText({ text: "" });
       } else {
         await ext.action.setBadgeBackgroundColor?.({ color: "#6b7280" });

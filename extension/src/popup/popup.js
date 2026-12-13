@@ -12,6 +12,7 @@
   const {
     getExt,
     sendMessage,
+    isMobileDevice,
     formatShortcut,
     isHostBlocked,
     el,
@@ -19,6 +20,8 @@
     renderHitCard,
     renderAiBlock,
   } = shared;
+
+  const isMobile = typeof isMobileDevice === "function" && isMobileDevice();
 
   const ext = getExt();
   const PENDING_SIDEPANEL_QUERY_KEY = "hy_sidepanel_pending_query";
@@ -54,8 +57,9 @@
   let isComposing = false;
 
   function autoGrow() {
-    queryInput.style.height = "34px";
-    const h = Math.min(110, Math.max(34, queryInput.scrollHeight));
+    const baseMin = isMobile ? 44 : 34;
+    queryInput.style.height = "auto";
+    const h = Math.min(110, Math.max(baseMin, queryInput.scrollHeight));
     queryInput.style.height = `${h}px`;
     queryInput.style.overflowY = h >= 110 ? "auto" : "hidden";
   }
@@ -92,6 +96,12 @@
 
   function renderPageTranslateBtn(active) {
     if (!translatePageBtn) return;
+    if (isMobile) {
+      translatePageBtn.title = active ? "Restore original" : "Translate full page";
+      translatePageBtn.textContent = active ? "Restore 还原原文" : "Translate 整页翻译";
+      translatePageBtn.classList.toggle("hy-btn-primary", !active);
+      return;
+    }
     const sc = settings?.shortcuts?.translatePage
       ? formatShortcut(settings.shortcuts.translatePage)
       : formatShortcut({ altKey: true, code: "KeyT" });
@@ -235,22 +245,39 @@
   }
 
   bridgeBadge.addEventListener("click", () => refreshHealth(true));
-  openOptionsBtn.addEventListener("click", () => sendMessage({ type: "HY_OPEN_OPTIONS" }));
+  openOptionsBtn.addEventListener("click", () => {
+    const req = sendMessage({ type: "HY_OPEN_OPTIONS" });
+    if (isMobile) {
+      req.finally(() => window.close());
+    }
+  });
 
   // CRITICAL: Call `ext.sidePanel.open({ windowId })` synchronously inside the user gesture!
   openSidepanelBtn.addEventListener("click", () => {
     const q = queryInput.value.trim() || currentQuery;
     if (q && ext?.storage?.local?.set) {
-      ext.storage.local.set({ [PENDING_SIDEPANEL_QUERY_KEY]: q }).catch?.(() => {});
+      try {
+        ext.storage.local.set({ [PENDING_SIDEPANEL_QUERY_KEY]: q })?.catch?.(() => {});
+      } catch {
+        // Ignore storage write errors on restricted contexts
+      }
     }
-    if (ext?.sidePanel?.open && activeWindowId != null) {
-      ext.sidePanel
-        .open({ windowId: activeWindowId })
-        .then(() => window.close())
-        .catch(() => {
-          sendMessage({ type: "HY_OPEN_SIDEPANEL", query: q }).finally(() => window.close());
-        });
-      return;
+    if (!isMobile && ext?.sidePanel?.open && activeWindowId != null) {
+      try {
+        const opened = ext.sidePanel.open({ windowId: activeWindowId });
+        if (opened && typeof opened.then === "function") {
+          opened
+            .then(() => window.close())
+            .catch(() => {
+              sendMessage({ type: "HY_OPEN_SIDEPANEL", query: q }).finally(() => window.close());
+            });
+          return;
+        }
+        window.close();
+        return;
+      } catch {
+        // Fall through to background window/tab fallback
+      }
     }
     sendMessage({ type: "HY_OPEN_SIDEPANEL", query: q }).finally(() => window.close());
   });
@@ -352,8 +379,12 @@
     }
   });
 
-  refreshHealth(false);
+  if (!isMobile) {
+    refreshHealth(false);
+  }
   loadSettings();
   detectActiveTab();
-  queryInput.focus();
+  if (!isMobile) {
+    queryInput.focus();
+  }
 })();

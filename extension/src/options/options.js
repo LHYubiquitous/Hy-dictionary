@@ -199,7 +199,6 @@
         const inp = el(document, "input", "form-control mono");
         inp.type = "password";
         inp.style.flex = "1";
-        inp.style.height = "30px";
         inp.autocomplete = "off";
         inp.placeholder = "DeepL API key (:fx for Free)";
         inp.value = p.apiKey || "";
@@ -218,7 +217,6 @@
       } else if (p.type === "custom-http") {
         const inp = el(document, "input", "form-control mono");
         inp.type = "url";
-        inp.style.height = "30px";
         inp.placeholder = "https://example.com/translate";
         inp.value = p.endpoint || "";
         inp.addEventListener("input", () => { p.endpoint = inp.value.trim(); scheduleAutoSave(); });
@@ -339,7 +337,6 @@
 
       const fetchRow = el(document, "div", "ai-fetch-row hy-hidden");
       const fetchSelect = el(document, "select", "form-control mono");
-      fetchSelect.style.height = "30px";
       fetchSelect.style.width = "100%";
       fetchSelect.setAttribute("aria-label", "Fetched AI models");
       fetchSelect.addEventListener("change", () => {
@@ -481,8 +478,22 @@
     }
   });
   immersiveStylePreview.addEventListener("pointerleave", () => {
-    if (immersiveStylePreview.getAttribute("data-hy-blur-hover") === "1") {
+    if (
+      immersiveStylePreview.getAttribute("data-hy-blur-hover") === "1" &&
+      immersiveStylePreview.getAttribute("data-hy-blur-revealed") !== "1"
+    ) {
       immersiveStylePreview.style.filter = "blur(4.5px)";
+    }
+  });
+  immersiveStylePreview.addEventListener("click", () => {
+    if (immersiveStylePreview.getAttribute("data-hy-blur-hover") !== "1") return;
+    const locked = immersiveStylePreview.getAttribute("data-hy-blur-revealed") === "1";
+    if (locked) {
+      immersiveStylePreview.removeAttribute("data-hy-blur-revealed");
+      immersiveStylePreview.style.filter = "blur(4.5px)";
+    } else {
+      immersiveStylePreview.setAttribute("data-hy-blur-revealed", "1");
+      immersiveStylePreview.style.filter = "none";
     }
   });
 

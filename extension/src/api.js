@@ -13,16 +13,29 @@
 export const DEFAULT_BRIDGE_URL = "http://127.0.0.1:18423";
 
 /**
- * True on iPhone / iPad Safari. A Safari App Extension on iOS cannot use the desktop
- * loopback bridge (the desktop app is not running on the device), so the iOS extension
- * always runs standalone: bridge settings are forced off and no 127.0.0.1 request is made.
- * iPadOS reports a desktop-class "Macintosh" user agent, hence the touch-point check.
+ * True on iPhone / iPad Safari. iPadOS reports a desktop-class "Macintosh" user agent,
+ * hence the touch-point check.
  */
 export function isIOSDevice(nav = globalThis.navigator) {
   if (!nav) return false;
   const ua = String(nav.userAgent || "");
   if (/iPhone|iPad|iPod/i.test(ua)) return true;
   return /Macintosh/i.test(ua) && Number(nav.maxTouchPoints) > 1;
+}
+
+/**
+ * True on mobile browsers (iOS/iPadOS Safari and Android browsers such as Firefox Android,
+ * Kiwi, Edge Android). A mobile browser extension cannot reach the desktop loopback bridge
+ * (the desktop app is not running on the phone/tablet), so mobile always runs standalone:
+ * bridge settings are forced off and no 127.0.0.1 request is made. Desktop macOS, Windows
+ * (including touch laptops), and Linux remain unaffected.
+ */
+export function isMobileDevice(nav = globalThis.navigator) {
+  if (!nav) return false;
+  if (isIOSDevice(nav)) return true;
+  const ua = String(nav.userAgent || "");
+  if (/Android/i.test(ua)) return true;
+  return nav.userAgentData?.mobile === true;
 }
 export const DEFAULT_HEALTH_TIMEOUT_MS = 1200;
 export const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
@@ -296,7 +309,7 @@ export function normalizeSettings(raw = {}) {
   }
 
   return {
-    bridgeEnabled: isIOSDevice()
+    bridgeEnabled: isMobileDevice()
       ? false
       : src.bridgeEnabled === undefined
         ? true
@@ -1852,7 +1865,9 @@ export async function hybridTranslatePhoto(params, rawSettings, opts = {}) {
       segments: [],
       source_text: "",
       translation_text: "",
-      message: "Connect Desktop App or enable a Standalone AI vision model in Options.",
+      message: isMobileDevice()
+        ? "Enable a Standalone AI vision model in Options."
+        : "Connect Desktop App or enable a Standalone AI vision model in Options.",
       cached: false,
     };
   }

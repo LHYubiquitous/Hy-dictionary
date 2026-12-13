@@ -16,7 +16,7 @@ on:
         required: false
         default: ''
       extension_run_id:
-        description: 'Optional completed Browser Extension CI run ID whose Chromium & Safari packages will be published'
+        description: 'Optional completed Browser Extension CI run ID (full releases publish Chromium & Safari packages; -mobile releases publish only hy-dictionary-safari-ios-*.ipa)'
         required: false
         default: ''
       mobile_run_id:
@@ -47,9 +47,11 @@ jobs:
           VERSION="${TAG#v}"
           # Mobile-only tags (e.g. v0.3.2-mobile) ship assets named after the app version (0.3.2).
           ASSET_VERSION="${VERSION%-mobile}"
+          IS_MOBILE_ONLY=false
           if [ "$VERSION" != "$ASSET_VERSION" ]; then
-            if [ -n "${{ inputs.source_run_id }}" ] || [ -n "${{ inputs.extension_run_id }}" ] || [ -z "${{ inputs.mobile_run_id }}" ]; then
-              echo "Mobile-only release requires mobile_run_id and no desktop/extension run IDs" >&2
+            IS_MOBILE_ONLY=true
+            if [ -n "${{ inputs.source_run_id }}" ] || [ -z "${{ inputs.mobile_run_id }}" ]; then
+              echo "Mobile-only release requires mobile_run_id (with optional extension_run_id for iOS Safari IPA) and no source_run_id" >&2
               exit 1
             fi
           fi
@@ -67,7 +69,15 @@ jobs:
           fi
           if [ -n "${{ inputs.extension_run_id }}" ]; then
             gh run download "${{ inputs.extension_run_id }}" --dir release-ext
-            find release-ext -type f \( -name 'hy-dictionary-chromium-*.zip' -o -name 'hy-dictionary-safari-*.zip' -o -name 'hy-dictionary-safari-*.dmg' -o -name 'hy-dictionary-safari-*.ipa' \) -exec cp -v {} release-assets/ \;
+            if [ "$IS_MOBILE_ONLY" = "true" ]; then
+              find release-ext -type f -name 'hy-dictionary-safari-ios-*.ipa' -exec cp -v {} release-assets/ \;
+              if [ -z "$(find release-assets -maxdepth 1 -type f -name 'hy-dictionary-safari-ios-*.ipa' -print -quit)" ]; then
+                echo "No iOS Safari extension IPA found in extension run ${{ inputs.extension_run_id }}" >&2
+                exit 1
+              fi
+            else
+              find release-ext -type f \( -name 'hy-dictionary-chromium-*.zip' -o -name 'hy-dictionary-safari-*.zip' -o -name 'hy-dictionary-safari-*.dmg' -o -name 'hy-dictionary-safari-*.ipa' \) -exec cp -v {} release-assets/ \;
+            fi
           fi
           if [ -n "${{ inputs.mobile_run_id }}" ]; then
             gh run download "${{ inputs.mobile_run_id }}" --dir release-mobile
@@ -102,10 +112,10 @@ jobs:
           TITLE="${{ inputs.title }}"
           if [[ "$TAG" == *-mobile ]]; then
           cat > release-notes.md <<'EOF'
-          ## Hy-dictionary v0.3.2-mobile (Android + iOS only) / 移动端专版
+          ## Hy-dictionary v0.3.2-mobile (Android + iOS + iOS Safari Extension) / 移动端专版
 
-          **Mobile-only release.** No desktop installers or browser-extension packages are attached; desktop v0.3.1 is unchanged.
-          **仅移动端发布。** 本次不包含桌面安装包与浏览器扩展；桌面版仍为 v0.3.1。
+          **Mobile-only release.** No desktop installers or desktop browser-extension packages are attached; desktop v0.3.1 is unchanged.
+          **仅移动端发布。** 本次不包含桌面安装包与桌面端浏览器扩展；桌面版仍为 v0.3.1。
 
           ### Fixes / 修复
 
@@ -113,13 +123,16 @@ jobs:
           - iOS：设置了 Wi-Fi / VPN HTTP 代理时，目录刷新、ECDICT/CC-CEDICT 下载与 AI 密钥测试会报 `UnsupportedCertificate`；原因是应用对明文代理端口发起了 TLS。现改为明文连接代理并用 `CONNECT` 隧道，证书校验保持开启。
           - Android: cleartext HTTP is limited to `localhost`/`127.0.0.1` by a network-security-config (previously app-wide); only system CAs are trusted.
           - Android：明文 HTTP 仅限 `localhost`/`127.0.0.1`（此前为全局允许），仅信任系统 CA。
-          - iOS Safari extension: runs standalone; desktop-bridge settings and status are hidden on iPhone/iPad. Mobile layout: viewport, safe areas, 44 pt touch targets, long-press for floating-ball settings.
-          - iOS Safari 扩展：独立运行，iPhone/iPad 上不再显示桌面桥接设置与状态；移动端布局适配（视口、安全区、44pt 触控、悬浮球长按设置）。
+          - Offline translation & mobile layout: guards low-confidence Latin/Cyrillic language overrides and repeated CT2 fragments, and prevents narrow/large-text overflow in mobile translation/AI controls.
+          - 离线翻译与移动端排版：加固低置信度语种误判与 CT2 重复片段兜底，修复窄屏/大字号下翻译与 AI 控件溢出。
+          - Mobile browser extension (iOS Safari & Android browsers): runs standalone on mobile (no `127.0.0.1` bridge requests, desktop-only UI hidden), fixes `visualViewport` popover positioning, touch selection/long-press races, and touch form layouts.
+          - 移动端浏览器扩展（iOS Safari 与 Android 浏览器）：移动端默认独立运行（不请求 `127.0.0.1` 桥接、隐藏桌面专属 UI），修复 `visualViewport` 弹窗定位、触控划词/长按冲突与表单触控布局。
 
           ### Assets / 安装包
 
           - **Android (arm64-v8a)**: `Hy-dictionary-0.3.2-android-arm64-*.apk` (debug-signed unless a release keystore was configured). / 安卓 arm64 安装包。
-          - **iOS (arm64, unsigned)**: `Hy-dictionary-0.3.2-ios-arm64-unsigned.ipa`, sideload with SideStore or Sideloadly. / 未签名 IPA，需自行侧载。
+          - **iOS App (arm64, unsigned)**: `Hy-dictionary-0.3.2-ios-arm64-unsigned.ipa`, sideload with SideStore or Sideloadly. / iOS 主应用未签名 IPA，需自行侧载。
+          - **iOS Safari Extension (arm64, unsigned)**: `hy-dictionary-safari-ios-v0.3.2-unsigned.ipa`, sideload with SideStore or AltServer, then enable in **Settings → Apps → Safari → Extensions**. / iOS Safari 浏览器扩展未签名 IPA。
           - `SHA256SUMS.txt`: verify with `sha256sum -c SHA256SUMS.txt`.
 
           Real-device verification was not performed for this release. / 本版本未经真机验证。

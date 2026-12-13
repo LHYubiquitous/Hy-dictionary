@@ -1,6 +1,25 @@
 # Project status
 
-Updated: 2026-12-13 (Asia/Shanghai). Latest: v0.3.2-mobile work below; older milestones follow.
+Updated: 2026-12-13 (Asia/Shanghai). Latest: `codex/mobile-final-regressions` wrap-up & mobile browser extension/release audit below; older milestones follow.
+
+## 2026-12-13: Mobile final regressions, mobile browser extension audit & mobile-only release packaging (`codex/mobile-final-regressions`, Apple Silicon macOS)
+
+- **Ported `011ee0b` (`fix(translation): guard low-confidence routing and mobile large text`) onto `origin/main` (`7954c7d`)**: resolved the conflict in `app/src-tauri/src/translate.rs` (keeping `sanitize_ct2_hop_output` from `main` alongside `has_repeated_short_fragment`, low-confidence Latin/Cyrillic guards, and regression assertions) and retained the `app/ui/style.css` `@media (max-width: 480px)` large-text wrapping rules and status note.
+- **Disposition of `0b8bcab` (`fix(packs): pin verified CC-CEDICT snapshot`)**: **intentionally not ported** (superseded by PR #10 `27f8389` on `main`, which validates the official mutable MDBG CC-CEDICT export structurally without a brittle third-party byte pin).
+- **Mobile-only release packaging (`.github/workflows/release.yml`, `extension/manifest.json`)**:
+  - Updated `.github/workflows/release.yml` so `-mobile` tags accept `extension_run_id` (while still requiring `mobile_run_id` and rejecting `source_run_id`), copy **only** `hy-dictionary-safari-ios-*.ipa` from `extension_run_id` (excluding desktop Chromium `.zip` and macOS Safari `.dmg`/`.zip`), verify IPA presence and `ASSET_VERSION` match, include it in `SHA256SUMS.txt`, and list `hy-dictionary-safari-ios-v0.3.2-unsigned.ipa` in the bilingual `-mobile` release notes.
+  - Bumped `extension/manifest.json` from `0.3.1` to `0.3.2` so the iOS Safari IPA filename, Safari Xcode `MARKETING_VERSION`, and Safari host `Main.html` align with `0.3.2` mobile releases.
+- **Mobile browser extension audit & fixes (`extension/src/*`, `extension/scripts/build_safari.mjs`)**:
+  - Generalized standalone mobile detection from iOS-only to `isMobileDevice()` (iOS/iPadOS Safari + Android Firefox/Kiwi/Edge + `userAgentData.mobile`) while keeping desktop macOS/Windows/Linux untouched; forces `bridgeEnabled=false`, prevents any `127.0.0.1` loopback request, tags `.hy-mobile` (and `.hy-ios` on iOS) to hide `[data-desktop-only]` UI, clears the offline `"·"` toolbar badge when bridge is disabled, hides desktop-only `apple-vision` OCR option on mobile sidepanel, and removes "Connect Desktop App" from mobile photo-translate errors.
+  - Fixed Safari container `Main.html` to separate iOS standalone subtitle from macOS Hybrid Local MDX copy and use `viewport-fit=cover` + safe-area insets without `user-scalable=no`.
+  - Fixed mobile popup/options/sidepanel/content UI & touch bugs: removed inline height/font-size on `#ai-task` and dynamic Options inputs so 44 pt touch targets & 16 px font apply cleanly; stopped auto-focusing search input on mobile open; guarded synchronous `sidePanel.open()` throws and dismissed mobile popup when opening Options; omitted desktop shortcut hint in mobile popup button; added single-column narrow mobile grids for `.item-grid` and `.trigger-grid`; updated `clampPopoverPosition` and `content.js` to honor `window.visualViewport` (`offsetLeft`/`offsetTop`/`width`/`height`); made `.hy-fab-panel` scrollable within `100dvh`; enlarged touch `.hy-trigger` (36×36) and minimized `.hy-fab` (24 px); fixed Android `contextmenu` vs touch long-press double-toggle race and touch selection dismiss/re-open/synthetic mouse event races.
+- **Local verification (Apple Silicon macOS, project-local Rust 1.97.1 offline)**:
+  - `node --test extension/scripts/test.mjs` (and `node extension/scripts/test.mjs`): **34/34 passed**; `node extension/scripts/build.mjs` built `hy-dictionary-chromium-v0.3.2.zip` (`unzip -t` clean) and classic Safari MV3 bundle.
+  - `node app/scripts/test_mobile_overlays.mjs`: passed (Android + iOS idempotent overlay patching).
+  - `node app/scripts/check_ui.mjs`: passed (198 DOM ID bindings); `node app/scripts/test_open_dict_ui.mjs`: passed (9/9).
+  - `cargo +1.97.1 test --locked --offline --manifest-path core/Cargo.toml`: **48/48 passed** (38 unit + 2 DSL + 5 open-dict + 3 P1).
+  - `cargo +1.97.1 test --locked --offline --manifest-path app/src-tauri/Cargo.toml --lib`: **84/84 passed**.
+- **Explicitly `NOT_RUN` locally**: physical iPhone/iPad/Android device runtime testing; local Xcode iOS Safari `.ipa` / iOS Simulator build (no full Xcode SDK on host; covered by CI `Browser Extension CI` and `Mobile CI`); Windows/Linux local GUI runs (covered by CI `Desktop CI` and `Browser Extension CI`).
 
 ## 2026-12-13: v0.3.2-mobile (iOS/Android TLS, iOS Safari standalone, mobile UI)
 
