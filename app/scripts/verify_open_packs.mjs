@@ -6,8 +6,8 @@
  *
  *   node app/scripts/verify_open_packs.mjs [--offline]   # --offline: schema checks only
  *
- * The mutable official CC-CEDICT export is intentionally not byte-pinned (see dict_packs.rs);
- * it is checked for reachability, gzip validity and a CC-CEDICT header instead.
+ * CC-CEDICT uses a fixed GitHub release asset because the MDBG download page
+ * prohibits scripted access. Its bytes and structure are both checked.
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -31,8 +31,7 @@ for (const p of manifest.packs) {
   if (seen.has(p.id)) fail(p.id, "duplicate id");
   seen.add(p.id);
   if (!/^[a-z0-9][a-z0-9-]*$/.test(p.id)) fail(p.id, "invalid id");
-  // The official CC-CEDICT export is mutable and validated by content, not by a byte pin.
-  if (p.id !== "cc-cedict" && !/^[0-9a-f]{64}$/.test(p.sha256 || "")) fail(p.id, "sha256 is not 64 hex chars");
+  if (!/^[0-9a-f]{64}$/.test(p.sha256 || "")) fail(p.id, "sha256 is not 64 hex chars");
   if (!String(p.download_url || "").startsWith("https://")) fail(p.id, "download_url is not https");
   if (!Number.isInteger(p.size_bytes) || p.size_bytes <= 0) fail(p.id, "size_bytes missing");
 }
@@ -49,7 +48,6 @@ if (!offline) {
       }
       const buf = Buffer.from(await res.arrayBuffer());
       const sha = crypto.createHash("sha256").update(buf).digest("hex");
-      const mutable = p.id === "cc-cedict";
       const shaOk = sha === p.sha256;
       const sizeOk = buf.length === p.size_bytes;
       let note = "";
@@ -57,12 +55,12 @@ if (!offline) {
         try {
           const txt = zlib.gunzipSync(buf).toString("utf8");
           note = ` gunzip=ok lines=${txt.split("\n").length}`;
-          if (mutable && !/CC-CEDICT/.test(txt.slice(0, 4000))) fail(p.id, "missing CC-CEDICT header");
+          if (p.id === "cc-cedict" && !/CC-CEDICT/.test(txt.slice(0, 4000))) fail(p.id, "missing CC-CEDICT header");
         } catch (e) {
           fail(p.id, `gzip invalid: ${e.message}`);
         }
       }
-      const verdict = shaOk && sizeOk ? "OK" : mutable ? "OK(mutable, validated by content)" : "MISMATCH";
+      const verdict = shaOk && sizeOk ? "OK" : "MISMATCH";
       if (verdict === "MISMATCH") fail(p.id, `sha=${sha} size=${buf.length}`);
       console.log(
         `${verdict.padEnd(8)} ${p.id.padEnd(18)} ${String(buf.length).padStart(10)} B  sha256=${sha.slice(0, 12)}…${note} (${Date.now() - started} ms)`
