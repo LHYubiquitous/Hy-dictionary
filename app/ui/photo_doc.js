@@ -723,6 +723,7 @@
       renderPhotoResult();
     } catch (e) {
       if (reqId !== photoReqId) return;
+      pendingPhotoTranslation = null;
       const errText = String(e);
       photoRes = photoOcrRes ? { ...photoOcrRes, message: errText } : {
         status: /No AI profile/i.test(errText) ? 'not_configured' : 'error',
@@ -739,6 +740,7 @@
   photoRunBtn.addEventListener('click', runPhotoTranslate);
   photoStopBtn.addEventListener('click', () => {
     photoReqId += 1;
+    pendingPhotoTranslation = null;
     photoStopBtn.classList.add('hidden');
     photoRes = photoOcrRes;
     if (photoOcrRes) renderPhotoResult();

@@ -1,5 +1,13 @@
 # Project status
 
+## iOS Photo OCR/translation follow-up (2026-12-19, `fix/ios-photo-timeout`)
+
+- **Gate and PR:** Owner confirmed 40% remaining in the current five-hour Codex window. Draft [PR #19](https://github.com/LHYubiquitous/Hy-dictionary/pull/19) was OPEN at exact local/remote HEAD `7b4489621d37d64d51094332848a5ff708ed0264`; all 29 reported checks were `SUCCESS`, with zero reviews and zero review threads. No merge or publication.
+- **Simulator attempt (macOS, iOS 27.2):** The isolated iPhone 17e simulator `DF00AB24-4D52-4451-9ECD-67B6E8192B28` remained booted; `xcrun simctl io ... screenshot` showed the installed app's working homepage. The available computer-use app inventory exposed no Simulator window, and `simctl io` offers framebuffer capture but no touch input. The prior XCTest idle/accessibility snapshot stalls remain unresolved. In-app photo selection, live OCR/translation stages, timeout, Stop waiting, Retry, and clipboard interaction on the simulator remain `NOT_RUN`; the synthetic `/tmp/hy-ios-photo-timeout/test-zh.png` was not uploaded.
+- **Concrete defect and fix:** The deterministic UI harness found that “Stop waiting” left a stalled `pendingPhotoTranslation` cached, causing Retry to reuse the old request. The UI now drops that reference on Stop waiting and on a timed-out/error request, while retaining `photoOcrRes` and copy controls. A later native completion is ignored by the request ID; the underlying native work may still finish in the background.
+- **Verification (macOS Node VM harness, not simulator interaction):** `node app/scripts/test_photo_doc_drop.mjs` passed. It now holds translation pending to assert OCR text and stage feedback are visible first, checks the iOS Chinese→Russian no-offline-pack notice on failure, copies OCR text after failure and timeout, and asserts Stop waiting followed by Retry issues a new translation call without redoing OCR. `npm test --prefix app` passed UI bindings and mobile overlays; `git diff --check` passed.
+- **Next exact task:** Use a working simulator touch/WebView instrumentation path or a physical iPhone with the local synthetic image to verify the actual photo picker, OCR and translation stage timing, clipboard, timeout, Stop waiting, Retry, and offline-disabled behavior. Keep PR #19 draft until these in-app checks are observed.
+
 ## iOS Photo OCR/translation timeout work (2026-12-18, `fix/ios-photo-timeout`)
 
 - **Scope and source:** Isolated `.tools/wt-ios-photo-timeout` from `origin/main` `f21d55c`; the main worktree stayed untouched. The owner reported 44% remaining in the current five-hour Codex window. No user photo or derived text was copied into this branch.
