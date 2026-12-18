@@ -89,7 +89,7 @@ if [ ! -d "$SPM_DIR/.git" ]; then
     https://github.com/google/sentencepiece.git "$SPM_DIR"
 fi
 
-GENERATOR_ARGS=()
+GENERATOR_ARGS=(-G "Unix Makefiles")
 if command -v ninja >/dev/null 2>&1; then
   GENERATOR_ARGS=(-G Ninja)
 fi
