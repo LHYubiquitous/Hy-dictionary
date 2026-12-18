@@ -527,6 +527,14 @@ pub fn run_native_ocr_translate(
     app_data_dir: &Path,
     ai_profile: Option<&AiProfile>,
 ) -> PhotoTranslateResponse {
+    let ocr = run_native_ocr(image_data_url);
+    if ocr.status != "ok" {
+        return ocr;
+    }
+    translate_native_ocr(ocr.segments, target_lang, settings, app_data_dir, ai_profile)
+}
+
+pub fn run_native_ocr(image_data_url: &str) -> PhotoTranslateResponse {
     let prov = native_ocr_provenance();
     let display = native_ocr_display_name();
     let fail = |status: &'static str, msg: String| PhotoTranslateResponse {
@@ -557,6 +565,45 @@ pub fn run_native_ocr_translate(
         return fail("empty", "No readable text detected in the image.".to_owned());
     }
 
+    let segments: Vec<PhotoSegment> = groups
+        .into_iter()
+        .map(|group| PhotoSegment {
+            prefix: String::new(),
+            source: group.text,
+            translation: String::new(),
+            line_break: true,
+            kind: "paragraph".to_owned(),
+            bbox: Some(group.bbox),
+        })
+        .collect();
+    let source_text = segments
+        .iter()
+        .map(|s| s.source.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    PhotoTranslateResponse {
+        status: "ok",
+        provenance: prov,
+        profile_name: display.to_owned(),
+        model: "offline-ocr".to_owned(),
+        detected_lang: translate::detect_language(&source_text).as_code().to_owned(),
+        segments,
+        source_text: source_text.clone(),
+        translation_text: source_text,
+        message: None,
+        cached: false,
+    }
+}
+
+pub fn translate_native_ocr(
+    ocr_segments: Vec<PhotoSegment>,
+    target_lang: &str,
+    settings: &TranslationSettings,
+    app_data_dir: &Path,
+    ai_profile: Option<&AiProfile>,
+) -> PhotoTranslateResponse {
+    let prov = native_ocr_provenance();
+    let display = native_ocr_display_name();
     let mut segments = Vec::new();
     let mut tr_provider = String::new();
     let mut tr_warning: Option<String> = None;
@@ -565,8 +612,8 @@ pub fn run_native_ocr_translate(
         if t.is_empty() { None } else { Some(t) }
     };
 
-    for group in &groups {
-        let sentences = doc_translate::split_sentences(&group.text);
+    for group in &ocr_segments {
+        let sentences = doc_translate::split_sentences(&group.source);
         let joined = sentences.join("\n");
         let res = translate::translate_sentence_with_ai_target(
             &joined,
@@ -596,17 +643,17 @@ pub fn run_native_ocr_translate(
                         translation: tr.clone(),
                         line_break: idx == 0,
                         kind: "paragraph".to_owned(),
-                        bbox: if idx == 0 { Some(group.bbox) } else { None },
+                        bbox: if idx == 0 { group.bbox } else { None },
                     });
                 }
             } else {
                 segments.push(PhotoSegment {
                     prefix: String::new(),
-                    source: group.text.clone(),
+                    source: group.source.clone(),
                     translation: res.translation.trim().to_owned(),
                     line_break: true,
                     kind: "paragraph".to_owned(),
-                    bbox: Some(group.bbox),
+                    bbox: group.bbox,
                 });
             }
         } else {
@@ -623,7 +670,7 @@ pub fn run_native_ocr_translate(
                     translation: String::new(),
                     line_break: idx == 0,
                     kind: "paragraph".to_owned(),
-                    bbox: if idx == 0 { Some(group.bbox) } else { None },
+                    bbox: if idx == 0 { group.bbox } else { None },
                 });
             }
         }
@@ -1021,6 +1068,32 @@ mod tests {
         let groups = group_ocr_lines(lines);
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].text, "This is an algorithm test.");
+    }
+
+    #[test]
+    fn offline_translation_failure_keeps_recognized_text() {
+        let mut settings = TranslationSettings::default();
+        settings.online_enabled = false;
+        settings.offline_engine = "none".to_owned();
+        let source = "你好，今天下雪了。";
+        let result = translate_native_ocr(
+            vec![PhotoSegment {
+                prefix: String::new(),
+                source: source.to_owned(),
+                translation: String::new(),
+                line_break: true,
+                kind: "paragraph".to_owned(),
+                bbox: Some([0.1, 0.2, 0.8, 0.1]),
+            }],
+            "ru",
+            &settings,
+            std::path::Path::new("/tmp"),
+            None,
+        );
+        assert_eq!(result.status, "ok");
+        assert_eq!(result.source_text, source);
+        assert!(result.message.is_some());
+        assert!(result.segments.iter().all(|s| s.translation.is_empty()));
     }
 
     #[test]

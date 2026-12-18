@@ -2332,6 +2332,47 @@ async fn translate_photo(
     Ok(res)
 }
 
+/// Exposes the local OCR result before any translation network request starts.
+#[tauri::command]
+async fn recognize_photo(image_data_url: String) -> Result<PhotoTranslateResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || vision::run_native_ocr(&image_data_url))
+        .await
+        .map_err(|e| format!("Apple Vision OCR task failed: {e}"))
+}
+
+#[tauri::command]
+async fn translate_ocr_photo(
+    segments: Vec<vision::PhotoSegment>,
+    target_lang: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<PhotoTranslateResponse, String> {
+    if segments.is_empty() || segments.len() > 200
+        || segments.iter().map(|s| s.source.len()).sum::<usize>() > 128_000
+        || segments.iter().any(|s| s.source.len() > 12_000)
+    {
+        return Err("Invalid OCR text for translation.".to_owned());
+    }
+    let (settings, app_data_dir, ai_profile) = {
+        let inner = lock(&state)?;
+        (
+            inner.translation.clone(),
+            inner.app_data_dir.clone(),
+            active_translation_ai_profile(&inner),
+        )
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        vision::translate_native_ocr(
+            segments,
+            &target_lang,
+            &settings,
+            &app_data_dir,
+            ai_profile.as_ref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("Photo translation task failed: {e}"))
+}
+
 /// Reads a local image file dropped into Photo Translate over Tauri 2 binary IPC (`ArrayBuffer`).
 #[tauri::command]
 async fn load_local_photo_bytes(path: String) -> Result<tauri::ipc::Response, String> {
@@ -3075,6 +3116,8 @@ pub fn run() {
             set_bridge_settings,
             regenerate_bridge_token,
             translate_photo,
+            recognize_photo,
+            translate_ocr_photo,
             load_local_photo_bytes,
             load_text_document,
             parse_text_document,

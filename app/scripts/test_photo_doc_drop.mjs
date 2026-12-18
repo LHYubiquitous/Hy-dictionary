@@ -113,11 +113,14 @@ let pdfOpenShouldFail = false;
 const pdfOpenedPaths = [];
 let nativeDragHandler = null;
 const loadedPhotoFiles = [];
+let translationResult = { status: "ok", provenance: "ocr-apple-vision", profile_name: "Apple Vision", model: "offline-ocr", cached: false, source_text: "你好", segments: [{ source: "你好", translation: "", kind: "paragraph", line_break: true }], message: "Online translation timed out." };
 
 const sandbox = {
   console,
   setTimeout,
   clearTimeout,
+  setInterval,
+  clearInterval,
   Uint8Array,
   ArrayBuffer,
   File: class MockFile {
@@ -196,6 +199,10 @@ sandbox.__hyUi = {
     if (cmd === "translate_photo") {
       return { status: "ok", segments: [], source_text: "", provenance: "ocr-apple-vision", profile_name: "Apple Vision", model: "local", cached: false };
     }
+    if (cmd === "recognize_photo") {
+      return { status: "ok", provenance: "ocr-apple-vision", profile_name: "Apple Vision", model: "offline-ocr", cached: false, source_text: "你好", segments: [{ source: "你好", translation: "", kind: "paragraph", line_break: true }], message: null };
+    }
+    if (cmd === "translate_ocr_photo") return translationResult;
     return null;
   },
   copyText: async () => true,
@@ -310,6 +317,38 @@ assert.ok(invokes.some((i) => i.cmd === "load_local_photo_bytes" && i.args.path 
 assert.equal(loadedPhotoFiles.length, 1);
 assert.equal(loadedPhotoFiles[0].name, "shot.png");
 assert.equal(loadedPhotoFiles[0].type, "image/png");
+assert.match(photoStatus.textContent, /Image ready/);
+assert.equal(invokes.some((i) => i.cmd === "recognize_photo"), false, "Photo upload must wait for explicit action");
+
+// Native OCR is surfaced before translation, and failed translation retains copyable source.
+sandbox.__hyPhotoDoc.syncPlatformInfo({ os: "ios", is_mobile: true, has_native_ocr: true });
+byId.get("photo-run-btn").click();
+await new Promise((r) => setTimeout(r, 15));
+assert.ok(invokes.some((i) => i.cmd === "recognize_photo"));
+assert.ok(invokes.some((i) => i.cmd === "translate_ocr_photo"));
+assert.equal(byId.get("photo-copy-src").disabled, false);
+
+assert.match(byId.get("photo-output").children[0].children[0].textContent, /OCR succeeded/);
+translationResult = { ...translationResult, message: null, segments: [{ source: "你好", translation: "Привет", kind: "paragraph", line_break: true }] };
+const ocrCount = invokes.filter((i) => i.cmd === "recognize_photo").length;
+byId.get("photo-output").children[0].children[1].children[1].click();
+await new Promise((r) => setTimeout(r, 15));
+assert.equal(invokes.filter((i) => i.cmd === "recognize_photo").length, ocrCount, "Retry translation must reuse OCR");
+assert.equal(byId.get("photo-copy-src").disabled, false);
+assert.equal(byId.get("photo-output").children[0].children[1].children[0].textContent, "Привет");
+
+// A stalled online provider stops the visible wait and preserves the OCR result.
+translationResult = new Promise(() => {});
+sandbox.setTimeout = (fn, ms) => setTimeout(fn, ms >= 35000 ? 20 : ms);
+byId.get("photo-run-btn").click();
+await new Promise((r) => setTimeout(r, 1));
+assert.match(photoStatus.textContent, /Translating recognized text/i);
+assert.equal(byId.get("photo-stop-btn").classList.contains("hidden"), false);
+await new Promise((r) => setTimeout(r, 30));
+assert.match(photoStatus.textContent, /translation unavailable/i);
+assert.equal(byId.get("photo-copy-src").disabled, false);
+assert.equal(byId.get("photo-stop-btn").classList.contains("hidden"), true);
+assert.match(byId.get("photo-output").children[0].children[0].textContent, /timed out/i);
 
 // 9. Drop .svg in Photo workspace -> rejected locally without calling backend
 const invokesBeforeSvg = invokes.length;
@@ -318,4 +357,4 @@ await new Promise((r) => setTimeout(r, 15));
 assert.equal(invokes.length, invokesBeforeSvg);
 assert.match(photoStatus.textContent, /SVG images are not supported/);
 
-console.log("All 9 native drag-and-drop scenarios passed.");
+console.log("Native drag-and-drop and photo stage scenarios passed.");
