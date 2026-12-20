@@ -11,8 +11,9 @@ const jsFiles = [
   path.join(root, "ui", "photo_doc.js"),
   path.join(root, "ui", "pdf_reader.js"),
 ];
+const popupJsPath = path.join(root, "ui", "popup.js");
 
-for (const jsPath of jsFiles) {
+for (const jsPath of [...jsFiles, popupJsPath]) {
   execFileSync(process.execPath, ["--check", jsPath], { stdio: "inherit" });
 }
 
@@ -43,10 +44,14 @@ for (const jsPath of jsFiles) {
       missing.push(`${path.basename(jsPath)}:#${id}`);
     }
   }
-  if ((path.basename(jsPath) === "photo_doc.js" || path.basename(jsPath) === "pdf_reader.js") && /\.innerHTML\b/.test(js)) {
+  if (/\.innerHTML\b/.test(js)) {
     console.error(`Security audit failed: ${path.basename(jsPath)} must not use innerHTML`);
     process.exit(1);
   }
+}
+if (/\.innerHTML\b/.test(fs.readFileSync(popupJsPath, "utf8"))) {
+  console.error("Security audit failed: popup.js must not use innerHTML");
+  process.exit(1);
 }
 
 if (missing.length > 0) {
@@ -80,5 +85,17 @@ if (!css.includes("overflow-wrap: anywhere")) {
   console.error("style.css must set overflow-wrap: anywhere on footer status messages.");
   process.exit(1);
 }
+for (const uxToken of [":focus-visible", ".status-pill.ok", ".status-pill.warn", ".status-pill.err", ".settings-disclosure", ".empty-recovery-card", ".tr-error-card"]) {
+  if (!css.includes(uxToken)) {
+    console.error(`style.css is missing required UX/readability/guidance token: ${uxToken}`);
+    process.exit(1);
+  }
+}
+for (const uxId of ["home-guide", "home-readiness-pills", "home-setup-callout", "tr-advanced-offline"]) {
+  if (!htmlIds.has(uxId)) {
+    console.error(`index.html is missing required UX guidance element: #${uxId}`);
+    process.exit(1);
+  }
+}
 
-console.log(`UI syntax OK; verified ${allIds.size} DOM ID bindings across ${jsFiles.length} scripts and mobile responsive tokens.`);
+console.log(`UI syntax OK; verified ${allIds.size} DOM ID bindings across ${jsFiles.length} scripts, zero-innerHTML, and UX/mobile tokens.`);

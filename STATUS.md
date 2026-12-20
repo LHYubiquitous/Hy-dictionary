@@ -1,6 +1,24 @@
 # Project status
 
-Updated: 2026-12-14 (Asia/Shanghai). Latest: iOS container relocation recovery, mobile extension UI fixes, and `v0.3.5-mobile` preparation.
+Updated: 2026-12-20 (Asia/Shanghai). Latest: cross-page UI usability, readability, visual hierarchy, and action-guidance polish (`feat/ui-usability-readability-guidance`).
+
+## 2026-12-20: Cross-page UI usability, readability, visual hierarchy & action guidance (`feat/ui-usability-readability-guidance`, Apple Silicon macOS)
+
+- **Design system, readability & contrast (`app/ui/style.css`, `app/ui/popup.css`)**: Established elevated card surfaces (`--card-bg`) over a calm neutral canvas (`--bg`) across light and dark themes, upgraded secondary/muted ink to WCAG-AA contrast (`#4b5565` light / `#a8b2c3` dark), replaced flat blue-only pills with semantic color-coded status pills (`.ok`, `.warn`, `.err`, `.neutral`), added visible `:focus-visible` outlines and `prefers-reduced-motion` support, and refined Copy Popup typography and header touch spacing.
+- **Header & Mobile 360–412px ergonomics (`app/ui/index.html`, `app/ui/style.css`, `app/ui/app.js`)**: Replaced icon-only mobile quick-action buttons with stacked icon + visible short labels (`Photo`, `Document`, `History`, `Paste`, `Settings`), fixed `#q` placeholder/multi-line vertical clipping via responsive `autoGrowInput()`, changed `#go` label to `"Search"`, and ensured all mobile interactive targets across Search, Translation, Photo, Document, and Settings meet ≥ 40–44px tap heights with zero horizontal overflow (`overflowX=0`, `clipped=0`).
+- **Action guidance, empty states & error recovery (`app/ui/index.html`, `app/ui/app.js`, `app/ui/photo_doc.js`, `app/ui/pdf_reader.js`, `app/ui/popup.js`)**:
+  - Added `#home-guide` on empty/new tabs with live readiness pills, zero-dictionary / missing-translation callout banners with 1-click CTAs, 4 quick-action cards, and sample lookup chips (auto-hides on query, restores on Clear/new tab).
+  - Added structured no-match recovery cards (1-click **Translate as Sentence** + **Browse Open Dictionaries**), translation failure / missing-pack recovery cards (1-click **Install Offline Pack** / **Open Translation Settings** + **Retry**), AI error recovery cards (keeping AI strictly manual-only), Photo idle/missing-API-key guidance, PDF scanned-page OCR guidance, History empty/filter-reset guidance, and Copy Popup no-match/error recovery actions.
+  - Separated primary reading content (headword, phonetics directly under headword, definitions, bilingual translations) from technical metadata (engine IDs, match/redirect pills).
+- **Settings progressive disclosure (`app/ui/index.html`, `app/ui/app.js`, `app/ui/style.css`)**: Grouped Settings → Translation into primary everyday setup (Languages + Offline Translation Packs with semantic status pills) and a collapsible `<details id="tr-advanced-offline">` for advanced engine/local `.argosmodel` import/mirror URL/Local LLM options (auto-expands when non-default engine or mirror is configured); added `Active ✓` / `Use` + `Key saved` / `Needs API key` badges to AI Providers cards and collapsible Advanced Bridge Port in Browser Extension.
+- **Security & test invariants (`app/scripts/check_ui.mjs`)**: Extended `check_ui.mjs` to enforce zero-`innerHTML` across all 4 UI scripts (`app.js`, `photo_doc.js`, `pdf_reader.js`, `popup.js`) plus UX/accessibility/progressive-disclosure token checks (207 DOM ID bindings verified).
+- **Local verification (Apple Silicon macOS, project-local Rust 1.97.1 `--locked --offline`, headless Chrome 390×844 & 1280×860 Light/Dark screenshots)**:
+  - `cargo +1.97.1 test --locked --offline --manifest-path core/Cargo.toml`: **48/48 passed**.
+  - `cargo +1.97.1 test --locked --offline --manifest-path app/src-tauri/Cargo.toml --lib -- --skip apple_vision`: **94/94 passed** (2 Apple Vision tests filtered).
+  - `node app/scripts/check_ui.mjs`, `node app/scripts/test_open_dict_ui.mjs` (9/9), `node app/scripts/test_mobile_overlays.mjs`, `node app/scripts/test_photo_doc_drop.mjs` (9/9), `npm test --prefix app`, `node extension/scripts/test.mjs` (34/34), and `git diff --check`: **all passed**.
+  - Headless Chrome CDP Before/After audit across 14 mobile (390×844) + 11 desktop (1280×860) + 2 popup (420×340) Light/Dark screenshots confirmed `overflowX=0`, `clipped=0`, and `smallTargets=0` across all 14 mobile screens.
+- **Explicitly `NOT_RUN` locally**: Physical macOS/Windows/Linux GUI runs, physical Android/iOS devices, Android AVD runtime capture, and `cargo fmt --check` (absent from local toolchain).
+- **Next exact task**: Review PR CI results across Desktop, Mobile, Phase 0, and Extension workflows before merge.
 
 ## 2026-12-14: iOS container relocation and mobile extension UI (`v0.3.5-mobile`)
 

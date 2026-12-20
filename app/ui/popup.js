@@ -59,10 +59,17 @@ function renderTranslationCard(tr) {
   head.className = 'pop-tr-head';
   const tag = document.createElement('span');
   tag.className = 'pop-tr-tag';
-  const dir = (tr.source_lang && tr.target_lang)
-    ? `${tr.source_lang.toUpperCase()} → ${tr.target_lang.toUpperCase()} · `
-    : '';
-  tag.textContent = `${dir}${tr.provider} · ${tr.network}`;
+  if (tr.source_lang && tr.target_lang) {
+    const dirEl = document.createElement('span');
+    dirEl.className = 'pop-pill';
+    dirEl.textContent = `${tr.source_lang.toUpperCase()} → ${tr.target_lang.toUpperCase()}`;
+    tag.append(dirEl);
+  }
+  const netEl = document.createElement('span');
+  const isOffline = String(tr.network || '').toLowerCase() === 'offline';
+  netEl.className = `pop-pill ${tr.translation ? (isOffline ? 'ok' : '') : 'err'}`;
+  netEl.textContent = isOffline ? 'Offline' : 'Online';
+  tag.append(netEl);
   head.append(tag);
 
   if (tr.translation) {
@@ -243,10 +250,22 @@ async function runPopupLookup(rawQuery) {
       bodyEl.append(renderTopDictHit(res.hits));
       sourceEl.textContent = res.hits[0].source_name;
     } else if (!isMultiWord) {
-      const none = document.createElement('div');
-      none.className = 'pop-muted';
-      none.textContent = `No dictionary result for “${query}”. Click “Open in New Tab ↗” to ask AI.`;
-      bodyEl.append(none);
+      const card = document.createElement('div');
+      card.className = 'pop-empty-card';
+      const title = document.createElement('strong');
+      title.textContent = `No local entry for “${query}”`;
+      const desc = document.createElement('div');
+      desc.className = 'pop-muted';
+      desc.textContent = 'Open in the main window to translate, ask AI, or install additional dictionaries.';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pop-primary-btn';
+      btn.textContent = 'Open in Main Window ↗';
+      btn.addEventListener('click', () => {
+        invoke('open_in_main_tab', { query }).catch(() => {});
+      });
+      card.append(title, desc, btn);
+      bodyEl.append(card);
       sourceEl.textContent = 'No local match';
     } else {
       sourceEl.textContent = 'Phrase translation';
@@ -254,10 +273,20 @@ async function runPopupLookup(rawQuery) {
   } catch (e) {
     if (id !== reqSeq) return;
     bodyEl.replaceChildren();
+    const card = document.createElement('div');
+    card.className = 'pop-empty-card';
+    const title = document.createElement('strong');
+    title.textContent = 'Lookup could not complete';
     const err = document.createElement('div');
     err.className = 'pop-muted';
-    err.textContent = `Lookup error: ${e}`;
-    bodyEl.append(err);
+    err.textContent = String(e);
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'pop-primary-btn';
+    retryBtn.textContent = 'Retry';
+    retryBtn.addEventListener('click', () => runPopupLookup(query));
+    card.append(title, err, retryBtn);
+    bodyEl.append(card);
   }
 }
 

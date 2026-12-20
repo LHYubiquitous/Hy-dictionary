@@ -12,52 +12,52 @@
 <nav id="tab-bar" class="tab-bar" aria-label="Open tabs"></nav>
 <header>
   <div class="header-search-row">
-    <select id="query-mode" aria-label="Query mode">
+    <select id="query-mode" aria-label="Query mode" title="Choose Auto, Word lookup, or Sentence translation">
       <option value="auto">Auto</option>
       <option value="word">Word</option>
       <option value="sentence">Sentence</option>
     </select>
-    <textarea id="q" rows="1" autofocus autocomplete="off" spellcheck="false" placeholder="Search a word, phrase, or sentence…"></textarea>
-    <button id="go" type="button" class="btn-primary">Enter</button>
+    <textarea id="q" rows="1" autofocus autocomplete="off" spellcheck="false" placeholder="Word, phrase, or sentence…"></textarea>
+    <button id="go" type="button" class="btn-primary">Search</button>
     <button id="clear" type="button">Clear</button>
   </div>
   <div class="header-actions-row" aria-label="Quick tools">
     <div class="header-actions-group">
-      <button id="photo-open" type="button" class="quick-action-btn" aria-label="Photo Translate" aria-pressed="false" title="照片导入翻译：粘贴截图、选图或拍照识别">
+      <button id="photo-open" type="button" class="quick-action-btn" aria-label="Photo Translate" aria-pressed="false" title="Photo Translate: paste screenshot, pick image, or take photo">
         <span class="quick-icon" aria-hidden="true">📷</span>
         <span class="quick-copy">
-          <span class="quick-label">照片导入</span>
-          <span class="quick-hint">截图 / 选图</span>
+          <span class="quick-label">Photo</span>
+          <span class="quick-hint">OCR &amp; Image</span>
         </span>
       </button>
-      <button id="doc-open" type="button" class="quick-action-btn" aria-label="Document Translate" aria-pressed="false" title="文档导入翻译：导入 PDF / MD / TXT / HTML 句句对译">
+      <button id="doc-open" type="button" class="quick-action-btn" aria-label="Document Translate" aria-pressed="false" title="Document Translate: PDF, Markdown, TXT, or HTML bilingual reader">
         <span class="quick-icon" aria-hidden="true">📄</span>
         <span class="quick-copy">
-          <span class="quick-label">文档导入</span>
+          <span class="quick-label">Document</span>
           <span class="quick-hint">PDF / MD / TXT</span>
         </span>
       </button>
-      <button id="history-toggle" type="button" class="quick-action-btn" aria-label="Search History" title="查看历史：最近查词记录与筛选">
+      <button id="history-toggle" type="button" class="quick-action-btn" aria-label="Search History" title="Search History: recent lookups and filter">
         <span class="quick-icon" aria-hidden="true">🕒</span>
         <span class="quick-copy">
-          <span class="quick-label">查看历史</span>
-          <span class="quick-hint">查词记录</span>
+          <span class="quick-label">History</span>
+          <span class="quick-hint">Recent</span>
         </span>
       </button>
     </div>
     <div class="header-actions-group header-actions-right">
-      <button id="clipboard-toggle" type="button" class="quick-action-btn" aria-label="Clipboard Watch" aria-pressed="false" title="剪贴板读取：开启后复制文本自动查询">
+      <button id="clipboard-toggle" type="button" class="quick-action-btn" aria-label="Clipboard Watch" aria-pressed="false" title="Copy Popup: automatically look up copied text">
         <span class="quick-icon" aria-hidden="true">📋</span>
         <span class="quick-copy">
-          <span class="quick-label">剪贴板读取</span>
-          <span id="clipboard-hint" class="quick-hint">复制即查 · 关</span>
+          <span id="clipboard-label" class="quick-label">Copy Popup</span>
+          <span id="clipboard-hint" class="quick-hint">Off</span>
         </span>
       </button>
-      <button id="settings-open" type="button" class="quick-action-btn" aria-label="Settings" title="设置：词典、显示、翻译引擎与 AI 配置">
+      <button id="settings-open" type="button" class="quick-action-btn" aria-label="Settings" title="Settings: dictionaries, offline packs, display, and AI">
         <span class="quick-icon" aria-hidden="true">⚙</span>
         <span class="quick-copy">
-          <span class="quick-label">设置</span>
-          <span class="quick-hint">词典 / 翻译 / AI</span>
+          <span class="quick-label">Settings</span>
+          <span class="quick-hint">Dicts &amp; Packs</span>
         </span>
       </button>
     </div>
@@ -77,13 +77,62 @@
 </div>
 
 <div id="dict-view" class="page-wrap">
+  <section id="home-guide" class="home-guide" aria-label="Getting started">
+    <div class="home-guide-head">
+      <div>
+        <h1 class="home-guide-title">Offline-first Dictionary &amp; Translation</h1>
+        <p id="home-guide-sub" class="home-guide-sub">Look up words, translate sentences, or scan photos and documents.</p>
+      </div>
+      <div id="home-readiness-pills" class="home-readiness-pills"></div>
+    </div>
+    <div id="home-setup-callout" class="guide-callout hidden"></div>
+    <div class="home-quick-grid">
+      <button id="home-open-dicts" type="button" class="home-action-card">
+        <span class="home-action-icon" aria-hidden="true">📚</span>
+        <span class="home-action-body">
+          <span class="home-action-title">Dictionaries &amp; Open Packs</span>
+          <span class="home-action-desc">Install free dictionaries or import MDX / DSL / CSV</span>
+        </span>
+      </button>
+      <button id="home-open-tr" type="button" class="home-action-card">
+        <span class="home-action-icon" aria-hidden="true">🌐</span>
+        <span class="home-action-body">
+          <span class="home-action-title">Offline Translation Packs</span>
+          <span class="home-action-desc">Manage EN↔ZH, RU↔EN, DE↔EN packs &amp; online fallback</span>
+        </span>
+      </button>
+      <button id="home-open-photo" type="button" class="home-action-card">
+        <span class="home-action-icon" aria-hidden="true">📷</span>
+        <span class="home-action-body">
+          <span class="home-action-title">Photo Translate</span>
+          <span class="home-action-desc">Paste a screenshot or pick a photo for bilingual output</span>
+        </span>
+      </button>
+      <button id="home-open-doc" type="button" class="home-action-card">
+        <span class="home-action-icon" aria-hidden="true">📄</span>
+        <span class="home-action-body">
+          <span class="home-action-title">Document &amp; PDF Reader</span>
+          <span class="home-action-desc">Read PDF, Markdown, TXT, or HTML side-by-side</span>
+        </span>
+      </button>
+    </div>
+    <div class="home-samples">
+      <span class="home-samples-label">Try a lookup:</span>
+      <button type="button" class="sample-chip" data-sample-query="resilience">resilience</button>
+      <button type="button" class="sample-chip" data-sample-query="Good typography guides the eye effortlessly.">Sample sentence</button>
+    </div>
+  </section>
+
   <section id="sentence-box" class="hidden"></section>
   <p id="status" role="status"></p>
   <main id="results"></main>
 
   <section id="ai-bar" class="hidden">
     <div class="ai-bar-head">
-      <span class="ai-bar-label">AI Supplement</span>
+      <div class="ai-bar-title-wrap">
+        <span class="ai-bar-label">AI Supplement</span>
+        <span class="ai-bar-note">Runs only when you click Ask AI</span>
+      </div>
       <div class="ai-bar-right">
         <select id="ai-active-profile" aria-label="AI Profile"></select>
         <button id="ai-run" type="button" class="btn-primary">Ask AI</button>
@@ -131,11 +180,12 @@
         <input id="photo-file-input" type="file" accept="image/*" class="hidden">
         <input id="photo-camera-input" type="file" accept="image/*" capture="environment" class="hidden">
         <div id="photo-empty" class="photo-empty">
-          <div class="photo-empty-icon">📷</div>
+          <div class="photo-empty-icon" aria-hidden="true">📷</div>
           <div id="photo-empty-title" class="photo-empty-title">Paste (⌘/Ctrl+V), drop, or choose a photo</div>
+          <div id="photo-empty-hint" class="photo-empty-hint">Recognizes text from screenshots, signs, or book pages and shows bilingual output.</div>
           <div class="ws-inline-actions">
-            <button id="photo-pick-btn" type="button" class="btn-primary">Choose Photo 选择图片</button>
-            <button id="photo-camera-btn" type="button">Take Photo 拍照</button>
+            <button id="photo-pick-btn" type="button" class="btn-primary">Choose Photo</button>
+            <button id="photo-camera-btn" type="button">Take Photo</button>
           </div>
         </div>
         <div id="photo-stage" class="photo-stage hidden">
@@ -223,8 +273,9 @@
   </div>
 
   <div id="doc-dropzone" class="doc-empty">
-    <div class="photo-empty-icon">📄</div>
+    <div class="photo-empty-icon" aria-hidden="true">📄</div>
     <div id="doc-empty-title" class="photo-empty-title">Drop or choose a PDF, Markdown, TXT, or HTML file</div>
+    <div class="photo-empty-hint">Read side-by-side bilingual translations, click any word for instant lookup, and export to Markdown or HTML.</div>
     <button id="doc-empty-import-btn" type="button" class="btn-primary">Choose File</button>
   </div>
 
@@ -340,9 +391,9 @@
                 <tr>
                   <th class="col-order">Order</th>
                   <th>Dictionary</th>
-                  <th class="center">Search</th>
-                  <th class="center">Display</th>
-                  <th class="center">Top N</th>
+                  <th class="center" title="Include this dictionary when searching">Search</th>
+                  <th class="center" title="Show entries from this dictionary">Display</th>
+                  <th class="center" title="Maximum matches shown per search (blank = all)">Max Hits</th>
                   <th class="center">Action</th>
                 </tr>
               </thead>
@@ -548,21 +599,13 @@
           </div>
 
           <div id="tr-offline-group" class="settings-group">
-            <div class="settings-group-title">Offline Engine</div>
-            <div class="setting-row">
-              <div class="setting-label">
-                <div>Engine</div>
-                <div class="settings-hint">Runs locally on-device first.</div>
-              </div>
-              <select id="tr-offline-engine" aria-label="Offline translation engine">
-                <option value="argos-local">Argos Local (Offline NMT)</option>
-                <option value="ollama-local">Local LLM (Ollama / LM Studio)</option>
-                <option value="custom-local">Custom Local Engine</option>
-              </select>
+            <div class="settings-group-head">
+              <div class="settings-group-title">Offline Translation Packs</div>
+              <span class="settings-hint">Download once to translate without internet.</span>
             </div>
             <div id="offline-pkg-row" class="setting-row">
               <div class="setting-label">
-                <div>EN ↔ ZH Pack <span id="offline-pkg-pill" class="status-pill" style="margin-left:6px;">Checking…</span></div>
+                <div class="setting-label-row"><span>EN ↔ ZH Pack</span> <span id="offline-pkg-pill" class="status-pill neutral">Checking…</span></div>
                 <div id="offline-pkg-detail" class="settings-hint">Checking local installation…</div>
                 <div id="offline-pkg-progress-wrap" class="offline-progress-wrap hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
                   <div id="offline-pkg-progress-bar" class="offline-progress-bar"></div>
@@ -576,7 +619,7 @@
             </div>
             <div id="offline-ru-pkg-row" class="setting-row">
               <div class="setting-label">
-                <div>Russian Pack (RU ↔ EN) <span id="offline-ru-pkg-pill" class="status-pill" style="margin-left:6px;">Checking…</span></div>
+                <div class="setting-label-row"><span>Russian Pack (RU ↔ EN)</span> <span id="offline-ru-pkg-pill" class="status-pill neutral">Checking…</span></div>
                 <div id="offline-ru-pkg-detail" class="settings-hint">Optional (~336 MB RU ↔ EN; pivots RU ↔ ZH offline when EN ↔ ZH is installed)</div>
                 <div id="offline-ru-pkg-progress-wrap" class="offline-progress-wrap hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
                   <div id="offline-ru-pkg-progress-bar" class="offline-progress-bar"></div>
@@ -590,7 +633,7 @@
             </div>
             <div id="offline-de-pkg-row" class="setting-row">
               <div class="setting-label">
-                <div>German Pack (DE ↔ EN) <span id="offline-de-pkg-pill" class="status-pill" style="margin-left:6px;">Checking…</span></div>
+                <div class="setting-label-row"><span>German Pack (DE ↔ EN)</span> <span id="offline-de-pkg-pill" class="status-pill neutral">Checking…</span></div>
                 <div id="offline-de-pkg-detail" class="settings-hint">Optional (~287 MB DE ↔ EN; pivots DE ↔ ZH offline when EN ↔ ZH is installed)</div>
                 <div id="offline-de-pkg-progress-wrap" class="offline-progress-wrap hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
                   <div id="offline-de-pkg-progress-bar" class="offline-progress-bar"></div>
@@ -602,41 +645,60 @@
                 <button id="offline-de-pkg-remove" type="button" class="hidden">Remove</button>
               </div>
             </div>
-            <div id="offline-pkg-import-row" class="setting-row">
-              <div class="setting-label">
-                <div>Offline Package Import 导入本地模型</div>
-                <div id="offline-pkg-import-msg" class="settings-hint">Import a local .argosmodel file (USB / AirDrop / WeChat) with zero internet.</div>
+            <details id="tr-advanced-offline" class="settings-disclosure">
+              <summary class="settings-disclosure-summary">
+                <span>Advanced Offline Options</span>
+                <span class="settings-disclosure-sub">Engine, local .argosmodel import, mirror URL, Local LLM</span>
+              </summary>
+              <div class="settings-disclosure-body">
+                <div class="setting-row">
+                  <div class="setting-label">
+                    <div>Engine</div>
+                    <div class="settings-hint">Runs locally on-device first.</div>
+                  </div>
+                  <select id="tr-offline-engine" aria-label="Offline translation engine">
+                    <option value="argos-local">Argos Local (Offline NMT)</option>
+                    <option value="ollama-local">Local LLM (Ollama / LM Studio)</option>
+                    <option value="custom-local">Custom Local Engine</option>
+                  </select>
+                </div>
+                <div id="offline-pkg-import-row" class="setting-row">
+                  <div class="setting-label">
+                    <div>Import Local Model (.argosmodel)</div>
+                    <div id="offline-pkg-import-msg" class="settings-hint">Import a local .argosmodel file (USB / AirDrop / WeChat) with zero internet.</div>
+                  </div>
+                  <div class="history-limit-ctrl">
+                    <button id="offline-pkg-import" type="button" class="btn-sm">Import .argosmodel…</button>
+                    <button id="offline-pkg-import-cancel" type="button" class="btn-sm pack-cancel-btn hidden">Cancel</button>
+                  </div>
+                </div>
+                <div id="tr-model-mirror-row" class="setting-row">
+                  <div class="setting-label">
+                    <div>Model Mirror URL (Optional)</div>
+                    <div class="settings-hint">HTTP(S) mirror base URL tried first before official Argos hosts (helpful in RU / CN).</div>
+                  </div>
+                  <input id="tr-model-mirror" class="tr-url-input" type="url" placeholder="https://mirror.example/argos/v1">
+                </div>
+                <div id="tr-offline-endpoint-row" class="setting-row hidden">
+                  <div class="setting-label">
+                    <div>Local Endpoint URL</div>
+                    <div class="settings-hint">e.g. http://127.0.0.1:11434/v1 (Ollama) or LibreTranslate URL.</div>
+                  </div>
+                  <input id="tr-offline-endpoint" class="tr-url-input" type="url" placeholder="http://127.0.0.1:11434/v1">
+                </div>
+                <div id="tr-offline-model-row" class="setting-row hidden">
+                  <div class="setting-label">
+                    <div>Local Model ID</div>
+                    <div class="settings-hint">Supports EN / ZH / RU / DE (e.g. qwen2.5:7b, gemma3:4b).</div>
+                  </div>
+                  <input id="tr-offline-model" class="tr-url-input" type="text" placeholder="qwen2.5:7b">
+                </div>
+                <div class="group-footer">
+                  <span id="tr-offline-msg" class="settings-hint"></span>
+                  <button id="tr-offline-save" type="button" class="btn-primary">Save Offline</button>
+                </div>
               </div>
-              <div class="history-limit-ctrl">
-                <button id="offline-pkg-import" type="button" class="btn-sm">Import .argosmodel…</button>
-                <button id="offline-pkg-import-cancel" type="button" class="btn-sm pack-cancel-btn hidden">Cancel</button>
-              </div>
-            </div>
-            <div id="tr-model-mirror-row" class="setting-row">
-              <div class="setting-label">
-                <div>Model Mirror URL 模型镜像源 (可选)</div>
-                <div class="settings-hint">Optional HTTP(S) mirror base URL tried first before official Argos hosts (helpful in RU / CN).</div>
-              </div>
-              <input id="tr-model-mirror" class="tr-url-input" type="url" placeholder="https://mirror.example/argos/v1">
-            </div>
-            <div id="tr-offline-endpoint-row" class="setting-row hidden">
-              <div class="setting-label">
-                <div>Local Endpoint URL</div>
-                <div class="settings-hint">e.g. http://127.0.0.1:11434/v1 (Ollama) or LibreTranslate URL.</div>
-              </div>
-              <input id="tr-offline-endpoint" class="tr-url-input" type="url" placeholder="http://127.0.0.1:11434/v1">
-            </div>
-            <div id="tr-offline-model-row" class="setting-row hidden">
-              <div class="setting-label">
-                <div>Local Model ID</div>
-                <div class="settings-hint">Supports EN / ZH / RU / DE (e.g. qwen2.5:7b, gemma3:4b).</div>
-              </div>
-              <input id="tr-offline-model" class="tr-url-input" type="text" placeholder="qwen2.5:7b">
-            </div>
-            <div class="group-footer">
-              <span id="tr-offline-msg" class="settings-hint"></span>
-              <button id="tr-offline-save" type="button" class="btn-primary">Save Offline</button>
-            </div>
+            </details>
           </div>
 
           <div class="settings-group">
@@ -679,10 +741,13 @@
 
         <!-- Tab 4: AI Providers -->
         <section class="settings-panel hidden" data-panel="ai">
+          <div class="guide-banner">
+            <strong>Manual-only AI:</strong> AI runs only when you click <em>Ask AI</em> or choose Vision AI in Photo Translate. API keys stay in OS secure storage.
+          </div>
           <div class="panel-toolbar">
             <div class="toolbar-info">
               <div class="settings-group-title">AI Providers</div>
-              <div id="ai-profiles-hint" class="settings-hint">Click a card to expand; drag to reorder.</div>
+              <div id="ai-profiles-hint" class="settings-hint">Click a card to configure API key &amp; model; drag to reorder.</div>
             </div>
             <div class="ai-add-bar">
               <select id="ai-preset-select" aria-label="Provider preset">
@@ -705,7 +770,10 @@
         <!-- Tab 5: Browser Extension -->
         <section class="settings-panel hidden" data-panel="extension">
           <div class="settings-group">
-            <div class="settings-group-title">Local Loopback Bridge <span id="bridge-status-pill" class="status-pill" style="margin-left:6px;">Stopped</span></div>
+            <div class="settings-group-title setting-label-row">
+              <span>Local Loopback Bridge</span>
+              <span id="bridge-status-pill" class="status-pill neutral">Stopped</span>
+            </div>
             <div class="settings-hint" style="margin-bottom: 10px;">
               Binds strictly to <code>127.0.0.1</code> and accepts only extension origins with your pairing token.
             </div>
@@ -715,16 +783,6 @@
                 <div id="bridge-url-hint" class="settings-hint">Off by default; allows the browser extension to use offline MDX dictionaries and translation.</div>
               </div>
               <input id="bridge-enabled" type="checkbox">
-            </div>
-            <div class="setting-row">
-              <div class="setting-label">
-                <div>Loopback port</div>
-                <div class="settings-hint">Default 18423 (range 1024–65535).</div>
-              </div>
-              <div class="history-limit-ctrl">
-                <input id="bridge-port" type="number" class="num-input" min="1024" max="65535" value="18423" style="width: 88px;">
-                <button id="bridge-save" type="button" class="btn-primary">Save</button>
-              </div>
             </div>
             <div class="setting-row">
               <div class="setting-label">
@@ -738,6 +796,24 @@
                 <button id="bridge-token-regen" type="button">Regenerate</button>
               </div>
             </div>
+            <details class="settings-disclosure">
+              <summary class="settings-disclosure-summary">
+                <span>Advanced Bridge Port</span>
+                <span class="settings-disclosure-sub">Default 18423 (loopback only)</span>
+              </summary>
+              <div class="settings-disclosure-body">
+                <div class="setting-row">
+                  <div class="setting-label">
+                    <div>Loopback port</div>
+                    <div class="settings-hint">Default 18423 (range 1024–65535).</div>
+                  </div>
+                  <div class="history-limit-ctrl">
+                    <input id="bridge-port" type="number" class="num-input" min="1024" max="65535" value="18423" style="width: 88px;">
+                    <button id="bridge-save" type="button" class="btn-primary">Save</button>
+                  </div>
+                </div>
+              </div>
+            </details>
             <div class="group-footer">
               <span id="bridge-msg" class="settings-hint"></span>
             </div>

@@ -33,6 +33,11 @@ const historyList = document.getElementById('history-list');
 const historyMaxInput = document.getElementById('history-max');
 const historySettingsMeta = document.getElementById('history-settings-meta');
 const clipboardToggleBtn = document.getElementById('clipboard-toggle');
+const clipboardLabelEl = document.getElementById('clipboard-label');
+const homeGuideEl = document.getElementById('home-guide');
+const homeReadinessPillsEl = document.getElementById('home-readiness-pills');
+const homeSetupCalloutEl = document.getElementById('home-setup-callout');
+const trAdvancedOfflineEl = document.getElementById('tr-advanced-offline');
 const settingsModal = document.getElementById('settings-modal');
 const tabBar = document.getElementById('tab-bar');
 const trOfflineGroup = document.getElementById('tr-offline-group');
@@ -205,6 +210,124 @@ function openInNewTab(query) {
   runSearch();
 }
 
+function setStatusPill(el, text, tone = 'neutral') {
+  if (!el) return;
+  el.textContent = text;
+  el.className = `status-pill ${tone}`;
+}
+
+let loadedSourcesCount = null;
+
+function syncHomeGuide() {
+  if (!homeGuideEl) return;
+  const t = activeTab();
+  const hasContent = Boolean(
+    (q.value || '').trim()
+    || (t.query || '').trim()
+    || t.sentence
+    || (t.searchRes && (t.searchRes.hits?.length > 0 || t.searchRes.source_errors?.length > 0))
+    || results.childElementCount > 0
+  );
+  homeGuideEl.classList.toggle('hidden', hasContent);
+}
+
+function renderHomeReadiness() {
+  if (!homeReadinessPillsEl || !homeSetupCalloutEl) return;
+  homeReadinessPillsEl.replaceChildren();
+
+  if (typeof loadedSourcesCount === 'number') {
+    const dictPill = document.createElement('span');
+    dictPill.className = `status-pill ${loadedSourcesCount > 0 ? 'ok' : 'warn'}`;
+    dictPill.textContent = loadedSourcesCount > 0
+      ? `${loadedSourcesCount} ${loadedSourcesCount === 1 ? 'dictionary' : 'dictionaries'} ready`
+      : 'No dictionaries installed';
+    homeReadinessPillsEl.append(dictPill);
+  }
+
+  if (typeof offlineModelStatus !== 'undefined' && offlineModelStatus) {
+    const trPill = document.createElement('span');
+    const isReady = offlineModelStatus.state === 'installed_appdata' || offlineModelStatus.state === 'installed_dev';
+    const isPartial = offlineModelStatus.state === 'installed_partial';
+    trPill.className = `status-pill ${isReady ? 'ok' : (isPartial ? 'warn' : 'neutral')}`;
+    trPill.textContent = isReady
+      ? 'Offline EN ↔ ZH ready'
+      : (isPartial ? 'Offline pack partial' : (trConfig.online_enabled ? 'Online translation on' : 'Offline pack not installed'));
+    homeReadinessPillsEl.append(trPill);
+  }
+
+  homeSetupCalloutEl.replaceChildren();
+  if (loadedSourcesCount === 0) {
+    const copy = document.createElement('div');
+    copy.className = 'guide-callout-copy';
+    const strong = document.createElement('strong');
+    strong.textContent = 'No local dictionaries installed yet';
+    const sub = document.createElement('span');
+    sub.textContent = 'Install a free verified open dictionary pack or import your own MDX / DSL / CSV file.';
+    copy.append(strong, sub);
+    const acts = document.createElement('div');
+    acts.className = 'guide-callout-actions';
+    const browseBtn = document.createElement('button');
+    browseBtn.type = 'button';
+    browseBtn.className = 'btn-primary btn-sm';
+    browseBtn.textContent = 'Browse Free Dictionaries';
+    browseBtn.addEventListener('click', () => {
+      openSettings('dictionaries');
+      setTimeout(() => document.getElementById('packs-list')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 120);
+    });
+    const impBtn = document.createElement('button');
+    impBtn.type = 'button';
+    impBtn.className = 'btn-sm';
+    impBtn.textContent = 'Import File…';
+    impBtn.addEventListener('click', () => {
+      openSettings('dictionaries');
+      document.getElementById('import')?.click();
+    });
+    acts.append(browseBtn, impBtn);
+    homeSetupCalloutEl.append(copy, acts);
+    homeSetupCalloutEl.classList.remove('hidden');
+  } else if (
+    platformInfo.supports_argos_local
+    && typeof offlineModelStatus !== 'undefined'
+    && offlineModelStatus
+    && offlineModelStatus.state === 'not_installed'
+    && !trConfig.online_enabled
+  ) {
+    const copy = document.createElement('div');
+    copy.className = 'guide-callout-copy';
+    const strong = document.createElement('strong');
+    strong.textContent = 'Sentence translation is not set up yet';
+    const sub = document.createElement('span');
+    sub.textContent = 'Install the offline EN ↔ ZH language pack or enable an online fallback provider.';
+    copy.append(strong, sub);
+    const acts = document.createElement('div');
+    acts.className = 'guide-callout-actions';
+    const setupBtn = document.createElement('button');
+    setupBtn.type = 'button';
+    setupBtn.className = 'btn-primary btn-sm';
+    setupBtn.textContent = 'Set Up Translation';
+    setupBtn.addEventListener('click', () => openSettings('translation'));
+    acts.append(setupBtn);
+    homeSetupCalloutEl.append(copy, acts);
+    homeSetupCalloutEl.classList.remove('hidden');
+  } else {
+    homeSetupCalloutEl.classList.add('hidden');
+  }
+}
+
+document.getElementById('home-open-dicts')?.addEventListener('click', () => openSettings('dictionaries'));
+document.getElementById('home-open-tr')?.addEventListener('click', () => openSettings('translation'));
+document.getElementById('home-open-photo')?.addEventListener('click', () => document.getElementById('photo-open')?.click());
+document.getElementById('home-open-doc')?.addEventListener('click', () => document.getElementById('doc-open')?.click());
+document.querySelectorAll('[data-sample-query]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const sample = btn.getAttribute('data-sample-query') || '';
+    if (!sample) return;
+    q.value = sample;
+    autoGrowInput();
+    runSearch();
+  });
+});
+
 function restoreActiveTab() {
   hidePopover();
   const t = activeTab();
@@ -217,13 +340,16 @@ function restoreActiveTab() {
   else { results.replaceChildren(); status.textContent = ''; }
   aiBar.classList.toggle('hidden', !(t.query || t.lookupQuery));
   renderTabAiState(t);
+  syncHomeGuide();
 }
 
 // Auto-expand textarea for long input
 function autoGrowInput() {
+  const minH = window.innerWidth <= 720 ? 44 : 38;
   q.style.height = 'auto';
-  q.style.height = `${Math.min(200, Math.max(36, q.scrollHeight))}px`;
+  q.style.height = `${Math.min(200, Math.max(minH, q.scrollHeight))}px`;
 }
+window.addEventListener('resize', autoGrowInput);
 
 // Clipboard auto-lookup & Floating Popup:
 // - Desktop: native Rust Clipboard Watch + Floating Popup + Menu Bar Tray + Global Shortcuts (⌥⇧C / ⌥⇧D)
@@ -333,7 +459,8 @@ function syncClipboardBtn() {
     clipboardToggleBtn.title = mobileClipEnabled
       ? 'Auto Paste on Return: ON'
       : 'Auto Paste on Return: OFF';
-    if (clipboardHintEl) clipboardHintEl.textContent = mobileClipEnabled ? '自动粘贴 · 开' : '自动粘贴 · 关';
+    if (clipboardLabelEl) clipboardLabelEl.textContent = 'Paste';
+    if (clipboardHintEl) clipboardHintEl.textContent = mobileClipEnabled ? 'Auto · On' : 'Auto · Off';
     return;
   }
   const on = Boolean(clipSettings.enabled);
@@ -345,13 +472,14 @@ function syncClipboardBtn() {
   clipboardToggleBtn.title = on
     ? `Copy Popup: ON (${modeLabel}) · ${scLabel}`
     : `Copy Popup: OFF (${modeLabel}) · ${scLabel}`;
+  if (clipboardLabelEl) clipboardLabelEl.textContent = 'Copy Popup';
   if (clipboardHintEl) {
     if (!on) {
-      clipboardHintEl.textContent = '复制弹窗 · 关';
+      clipboardHintEl.textContent = 'Off';
     } else if (clipSettings.trigger_mode === 'single') {
-      clipboardHintEl.textContent = '复制即查 · 开';
+      clipboardHintEl.textContent = 'Single · On';
     } else {
-      clipboardHintEl.textContent = platformInfo.os === 'macos' ? '双击 2×⌘C · 开' : '双击 2×Ctrl+C · 开';
+      clipboardHintEl.textContent = platformInfo.os === 'macos' ? '2×⌘C · On' : '2×Ctrl+C · On';
     }
   }
   if (clipEnabledInput) clipEnabledInput.checked = on;
@@ -708,9 +836,23 @@ function renderHistory() {
   historyList.replaceChildren();
   if (filtered.length === 0) {
     const empty = document.createElement('div');
-    empty.className = 'settings-hint';
-    empty.style.padding = '12px 6px';
-    empty.textContent = items.length === 0 ? 'No search history yet.' : 'No matching history.';
+    empty.className = 'ws-empty-output';
+    const msg = document.createElement('div');
+    msg.textContent = items.length === 0
+      ? 'Words and sentences you look up will appear here for quick replay.'
+      : `No history matches “${kw}”.`;
+    empty.append(msg);
+    if (kw) {
+      const resetBtn = document.createElement('button');
+      resetBtn.type = 'button';
+      resetBtn.className = 'btn-sm';
+      resetBtn.textContent = 'Clear Filter';
+      resetBtn.addEventListener('click', () => {
+        historyFilter.value = '';
+        renderHistory();
+      });
+      empty.append(resetBtn);
+    }
     historyList.append(empty);
     return;
   }
@@ -994,10 +1136,25 @@ function renderTabAiState(tab) {
   }
 
   if (ai.state === 'error') {
+    const errBox = document.createElement('div');
+    errBox.className = 'ws-error-box';
     const err = document.createElement('div');
-    err.className = 'ai-notes';
-    err.textContent = `AI error: ${ai.error}`;
-    aiResult.append(err);
+    err.textContent = `AI request failed: ${ai.error}`;
+    const acts = document.createElement('div');
+    acts.className = 'ws-inline-actions';
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'btn-sm btn-primary';
+    retryBtn.textContent = 'Retry';
+    retryBtn.addEventListener('click', () => aiRunBtn.click());
+    const cfgBtn = document.createElement('button');
+    cfgBtn.type = 'button';
+    cfgBtn.className = 'btn-sm';
+    cfgBtn.textContent = 'AI Settings';
+    cfgBtn.addEventListener('click', () => openSettings('ai'));
+    acts.append(retryBtn, cfgBtn);
+    errBox.append(err, acts);
+    aiResult.append(errBox);
     return;
   }
 
@@ -1053,15 +1210,25 @@ function renderTabAiState(tab) {
     foot.append(copyBtn, badge);
     aiResult.append(foot);
   } else {
+    const errBox = document.createElement('div');
+    errBox.className = 'ws-error-box';
     const err = document.createElement('div');
-    err.className = 'ai-notes';
-    err.textContent = res?.message || `AI error: ${res?.status || 'unknown'}`;
+    err.textContent = res?.message || `AI unavailable (${res?.status || 'unknown'}). Configure an API key or local model in Settings.`;
+    const acts = document.createElement('div');
+    acts.className = 'ws-inline-actions';
     const cfgBtn = document.createElement('button');
     cfgBtn.type = 'button';
-    cfgBtn.className = 'btn-sm';
-    cfgBtn.textContent = 'Open Settings';
+    cfgBtn.className = 'btn-sm btn-primary';
+    cfgBtn.textContent = 'Open AI Providers Settings';
     cfgBtn.addEventListener('click', () => openSettings('ai'));
-    aiResult.append(err, cfgBtn);
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'btn-sm';
+    retryBtn.textContent = 'Retry';
+    retryBtn.addEventListener('click', () => aiRunBtn.click());
+    acts.append(cfgBtn, retryBtn);
+    errBox.append(err, acts);
+    aiResult.append(errBox);
   }
 }
 
@@ -1083,6 +1250,7 @@ function clearResults(message, keepSentence = false) {
     renderTabs();
   }
   status.textContent = message || '';
+  syncHomeGuide();
 }
 
 function applyModuleVisibility() {
@@ -1354,6 +1522,7 @@ function refreshOrderNumbers() {
 }
 
 function renderSources(list) {
+  if (typeof loadedSourcesCount !== 'undefined') loadedSourcesCount = list.length;
   sourcesSummary.textContent = `Dictionaries (${list.length})`;
   sourcesCountBadge.textContent = String(list.length);
   sourcesEl.replaceChildren();
@@ -1368,14 +1537,19 @@ function renderSources(list) {
     sourcesEl.append(tr);
 
     const emptyCard = document.createElement('div');
-    emptyCard.className = 'settings-hint';
-    emptyCard.style.padding = '12px 4px';
-    emptyCard.textContent = 'No dictionaries imported yet. Tap "+ Import Dictionary…" above or install an open pack below.';
+    emptyCard.className = 'ws-empty-output';
+    const emptyTitle = document.createElement('strong');
+    emptyTitle.textContent = 'No dictionaries installed yet';
+    const emptyDesc = document.createElement('div');
+    emptyDesc.textContent = 'Tap "+ Import…" above for MDX / DSL / CSV files, or install a free open dictionary pack below.';
+    emptyCard.append(emptyTitle, emptyDesc);
     sourcesMobileList.append(emptyCard);
 
-    status.textContent = 'No dictionary installed. Open ⚙ Settings to import or install an open-source dictionary.';
+    status.textContent = '';
+    if (typeof renderHomeReadiness === 'function') renderHomeReadiness();
     return;
   }
+  if (typeof renderHomeReadiness === 'function') renderHomeReadiness();
 
   const moveSource = async (fromIdx, delta) => {
     const toIdx = fromIdx + delta;
@@ -1650,6 +1824,25 @@ function buildStructuredView(s) {
   const wrap = document.createElement('div');
   wrap.className = 'structured-body';
 
+  // Phonetics right under headword for fast scanning (no speaker button per Item #4)
+  if (s.phonetics && s.phonetics.length) {
+    const pRow = document.createElement('div');
+    pRow.className = 'mod-phonetics';
+    for (const ph of s.phonetics) {
+      const chip = document.createElement('span');
+      chip.className = 'phon-chip';
+      if (ph.label) {
+        const lbl = document.createElement('span');
+        lbl.className = 'phon-label';
+        lbl.textContent = ph.label;
+        chip.append(lbl);
+      }
+      chip.append(document.createTextNode(`/${ph.ipa.replace(/^\/|\/$/g, '')}/`));
+      pRow.append(chip);
+    }
+    wrap.append(pRow);
+  }
+
   for (const group of (s.groups || [])) {
     const gEl = document.createElement('div');
     gEl.className = 'pos-group';
@@ -1739,25 +1932,6 @@ function buildStructuredView(s) {
       gEl.append(more);
     }
     wrap.append(gEl);
-  }
-
-  // Phonetics only (no speaker button per Item #4), placed below definitions
-  if (s.phonetics && s.phonetics.length) {
-    const pRow = document.createElement('div');
-    pRow.className = 'mod-phonetics';
-    for (const ph of s.phonetics) {
-      const chip = document.createElement('span');
-      chip.className = 'phon-chip';
-      if (ph.label) {
-        const lbl = document.createElement('span');
-        lbl.className = 'phon-label';
-        lbl.textContent = ph.label;
-        chip.append(lbl);
-      }
-      chip.append(document.createTextNode(`/${ph.ipa.replace(/^\/|\/$/g, '')}/`));
-      pRow.append(chip);
-    }
-    wrap.append(pRow);
   }
 
   if (s.synonyms && s.synonyms.length) {
@@ -2014,10 +2188,44 @@ function renderSentencePanel(analysis) {
     if (tr) {
       const trDiv = document.createElement('div');
       trDiv.className = 'sentence-tr';
-      const body = document.createElement('div');
-      body.className = 'tr-text';
-      body.textContent = tr.translation ? tr.translation : (tr.message || tr.status);
-      trDiv.append(body);
+      if (tr.translation) {
+        const body = document.createElement('div');
+        body.className = 'tr-text';
+        body.textContent = tr.translation;
+        trDiv.append(body);
+      } else {
+        const errCard = document.createElement('div');
+        errCard.className = 'tr-error-card';
+        const title = document.createElement('div');
+        title.className = 'tr-error-title';
+        if (tr.status === 'offline_unavailable') {
+          title.textContent = 'Offline translation pack not installed';
+        } else if (tr.status === 'not_configured') {
+          title.textContent = 'Translation provider needs setup';
+        } else if (tr.status === 'provider_disabled') {
+          title.textContent = 'Online translation fallback is off';
+        } else {
+          title.textContent = 'Translation could not complete';
+        }
+        const msg = document.createElement('div');
+        msg.className = 'tr-error-msg';
+        msg.textContent = tr.message || `Translation error (${tr.status || 'unavailable'}).`;
+        const errActions = document.createElement('div');
+        errActions.className = 'empty-recovery-actions';
+        const openTrBtn = document.createElement('button');
+        openTrBtn.type = 'button';
+        openTrBtn.className = 'btn-primary btn-sm';
+        openTrBtn.textContent = tr.status === 'offline_unavailable' ? 'Install Offline Pack' : 'Open Translation Settings';
+        openTrBtn.addEventListener('click', () => openSettings('translation'));
+        const retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'btn-sm';
+        retryBtn.textContent = 'Retry';
+        retryBtn.addEventListener('click', () => runSearch());
+        errActions.append(openTrBtn, retryBtn);
+        errCard.append(title, msg, errActions);
+        trDiv.append(errCard);
+      }
       sentenceBox.append(trDiv);
     }
   }
@@ -2025,20 +2233,75 @@ function renderSentencePanel(analysis) {
   if (tr) {
     const foot = document.createElement('div');
     foot.className = 'tr-foot';
-    const dir = (tr.source_lang && tr.target_lang)
-      ? `${tr.source_lang.toUpperCase()} → ${tr.target_lang.toUpperCase()} · `
-      : '';
-    foot.textContent = `${tr.provenance} · ${dir}${tr.provider} · ${tr.network}`;
+    const pills = document.createElement('div');
+    pills.className = 'tr-foot-pills';
+    if (tr.source_lang && tr.target_lang) {
+      const dirPill = document.createElement('span');
+      dirPill.className = 'status-pill neutral';
+      dirPill.textContent = `${tr.source_lang.toUpperCase()} → ${tr.target_lang.toUpperCase()}`;
+      pills.append(dirPill);
+    }
+    const netPill = document.createElement('span');
+    const isOffline = String(tr.network || '').toLowerCase() === 'offline';
+    netPill.className = `status-pill ${tr.translation ? (isOffline ? 'ok' : '') : 'err'}`;
+    netPill.textContent = isOffline ? 'Offline' : 'Online';
+    pills.append(netPill);
+
+    const tech = document.createElement('span');
+    tech.className = 'tr-foot-tech';
+    tech.textContent = [tr.provider, tr.provenance].filter(Boolean).join(' · ');
+    foot.append(pills, tech);
     sentenceBox.append(foot);
   }
   sentenceBox.classList.remove('hidden');
+  syncHomeGuide();
 }
 
 function renderSearchHits(query, res) {
   results.replaceChildren();
   const hidden = res.hidden_hits > 0 ? ` (${res.hidden_hits} hidden)` : '';
   const errs = res.source_errors.length ? ` · ${res.source_errors.join('; ')}` : '';
-  status.textContent = (res.hits.length === 0 ? `No result for “${query}”` : `${res.hits.length} result(s)`) + hidden + errs;
+  status.textContent = res.hits.length === 0
+    ? (res.source_errors.length ? res.source_errors.join('; ') : '')
+    : `${res.hits.length} ${res.hits.length === 1 ? 'entry' : 'entries'}${hidden}${errs}`;
+
+  if (res.hits.length === 0 && !activeTab().sentence) {
+    const card = document.createElement('div');
+    card.className = 'empty-recovery-card';
+    const title = document.createElement('div');
+    title.className = 'empty-recovery-title';
+    title.textContent = `No local dictionary entry for “${query}”`;
+    const desc = document.createElement('div');
+    desc.className = 'empty-recovery-desc';
+    desc.textContent = loadedSourcesCount === 0
+      ? 'No dictionaries are installed yet. Install a free open dictionary pack or import a local MDX / DSL / CSV file.'
+      : 'Check spelling, translate it as a sentence, ask AI below, or install additional open dictionaries.';
+    const actions = document.createElement('div');
+    actions.className = 'empty-recovery-actions';
+
+    const trBtn = document.createElement('button');
+    trBtn.type = 'button';
+    trBtn.className = 'btn-primary btn-sm';
+    trBtn.textContent = 'Translate as Sentence';
+    trBtn.addEventListener('click', () => {
+      queryMode.value = 'sentence';
+      runSearch();
+    });
+    const dictBtn = document.createElement('button');
+    dictBtn.type = 'button';
+    dictBtn.className = loadedSourcesCount === 0 ? 'btn-primary btn-sm' : 'btn-sm';
+    dictBtn.textContent = 'Browse Open Dictionaries';
+    dictBtn.addEventListener('click', () => {
+      openSettings('dictionaries');
+      setTimeout(() => document.getElementById('packs-list')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 120);
+    });
+    if (loadedSourcesCount === 0) actions.append(dictBtn, trBtn);
+    else actions.append(trBtn, dictBtn);
+    card.append(title, desc, actions);
+    results.append(card);
+    syncHomeGuide();
+    return;
+  }
 
   res.hits.forEach((hit, hitIdx) => {
     const box = document.createElement('section');
@@ -2107,13 +2370,27 @@ function renderSearchHits(query, res) {
 
     const foot = document.createElement('div');
     foot.className = 'hit-foot';
-    const metaParts = [hit.source_name];
-    if (hit.match_kind === 'inflection') metaParts.push(`inflection → ${hit.matched_via}`);
-    else if (hit.match_kind === 'phrase_fallback') metaParts.push(`phrase fallback → ${hit.matched_via}`);
-    if (hit.redirect === 'followed') metaParts.push(`from ${hit.redirected_from}`);
-    else if (hit.redirect !== 'none') metaParts.push(`redirect: ${hit.redirect}`);
-    if (!hasStructured && defaultView === 'structured') metaParts.push('raw fallback');
-    foot.textContent = metaParts.join(' · ');
+    const srcSpan = document.createElement('span');
+    srcSpan.textContent = hit.source_name;
+    foot.append(srcSpan);
+
+    const metaPills = [];
+    if (hit.match_kind === 'inflection') metaPills.push(`Inflection → ${hit.matched_via}`);
+    else if (hit.match_kind === 'phrase_fallback') metaPills.push(`Phrase → ${hit.matched_via}`);
+    if (hit.redirect === 'followed') metaPills.push(`From ${hit.redirected_from}`);
+    else if (hit.redirect !== 'none') metaPills.push(`Redirect: ${hit.redirect}`);
+    if (!hasStructured && defaultView === 'structured') metaPills.push('Raw fallback');
+    if (metaPills.length > 0) {
+      const metaWrap = document.createElement('span');
+      metaWrap.className = 'hit-foot-meta';
+      for (const txt of metaPills) {
+        const pill = document.createElement('span');
+        pill.className = 'hit-meta-pill';
+        pill.textContent = txt;
+        metaWrap.append(pill);
+      }
+      foot.append(metaWrap);
+    }
     bodyWrap.append(foot);
 
     head.addEventListener('click', () => {
@@ -2128,6 +2405,7 @@ function renderSearchHits(query, res) {
     results.append(box);
   });
   applyModuleVisibility();
+  syncHomeGuide();
 }
 
 async function runLookup(query, keepSentence = false, autoTranslateFallback = false) {
@@ -2163,6 +2441,7 @@ async function runLookup(query, keepSentence = false, autoTranslateFallback = fa
         t.sentence = phraseAnalysis;
         renderSentencePanel(phraseAnalysis);
         if (res.hits.length === 0 && res.source_errors.length === 0) {
+          results.replaceChildren();
           status.textContent = '';
         }
       }
@@ -2178,8 +2457,10 @@ async function runSearch() {
   window.__hyPhotoDoc?.showDictionary?.();
   if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
   hidePopover();
+  autoGrowInput();
   const query = q.value.trim();
   if (!query) { clearResults(''); return; }
+  syncHomeGuide();
   const mode = queryMode.value;
   const t = activeTab();
   t.query = query;
@@ -2761,16 +3042,22 @@ function syncActiveTrDropdown() {
   }
 }
 
-function trProfileBadgeText(p) {
-  if (p.kind === 'deepl') return p.has_api_key ? 'DeepL · Key ✓' : 'DeepL · No key';
-  if (p.kind === 'yandex') return p.has_api_key ? 'Yandex · Key ✓' : 'Yandex · No key';
-  if (p.kind === 'ai-profile') {
-    if (!p.ai_profile_id) return 'AI · Active';
-    const hit = (aiConfig.profiles || []).find((a) => a.id === p.ai_profile_id);
-    return hit ? `AI · ${hit.name}` : 'AI Profile';
+function trProfileBadgeInfo(p) {
+  if (p.kind === 'deepl') {
+    return p.has_api_key ? { text: 'DeepL · Key saved', tone: 'ok' } : { text: 'Needs API key', tone: 'warn' };
   }
-  if (p.kind === 'custom') return p.endpoint ? 'Custom · URL ✓' : 'Custom · No URL';
-  return TR_KIND_LABELS[p.kind] || p.kind;
+  if (p.kind === 'yandex') {
+    return p.has_api_key ? { text: 'Yandex · Key saved', tone: 'ok' } : { text: 'Needs API key', tone: 'warn' };
+  }
+  if (p.kind === 'ai-profile') {
+    if (!p.ai_profile_id) return { text: 'AI · Active', tone: 'neutral' };
+    const hit = (aiConfig.profiles || []).find((a) => a.id === p.ai_profile_id);
+    return hit ? { text: `AI · ${hit.name}`, tone: hit.has_api_key ? 'ok' : 'warn' } : { text: 'AI Profile', tone: 'neutral' };
+  }
+  if (p.kind === 'custom') {
+    return p.endpoint ? { text: 'Custom · Ready', tone: 'ok' } : { text: 'Needs endpoint URL', tone: 'warn' };
+  }
+  return { text: `${TR_KIND_LABELS[p.kind] || p.kind} · Ready`, tone: 'ok' };
 }
 
 function applyTrConfig(cfg, expandAndFocusId = null) {
@@ -2786,9 +3073,13 @@ function applyTrConfig(cfg, expandAndFocusId = null) {
   if (trDefaultTarget) trDefaultTarget.value = cfg.default_target_lang || 'auto';
   if (trForeignTarget) trForeignTarget.value = cfg.foreign_target_lang || 'en';
   trOnline.checked = Boolean(cfg.online_enabled);
+  if (trAdvancedOfflineEl && ((cfg.offline_engine && cfg.offline_engine !== 'argos-local') || (cfg.model_mirror_url || '').trim())) {
+    trAdvancedOfflineEl.open = true;
+  }
   syncTrRows();
   syncActiveTrDropdown();
   renderTrProfileCards(expandAndFocusId);
+  renderHomeReadiness();
   window.__hyPhotoDoc?.onTranslationSettingsChanged?.();
 }
 
@@ -2830,8 +3121,12 @@ function renderTrProfileCards(expandAndFocusId = null) {
     titleEl.className = 'ai-summary-title';
     titleEl.textContent = p.name;
     const pill = document.createElement('span');
-    pill.className = 'ai-summary-model';
-    pill.textContent = trProfileBadgeText(p);
+    const applyTrBadge = (profileObj) => {
+      const info = trProfileBadgeInfo(profileObj);
+      pill.className = `ai-summary-model status-pill ${info.tone}`;
+      pill.textContent = info.text;
+    };
+    applyTrBadge(p);
 
     const activeSlot = document.createElement(isActive ? 'span' : 'button');
     if (isActive) {
@@ -3036,7 +3331,7 @@ function renderTrProfileCards(expandAndFocusId = null) {
       const savedView = (next.online_profiles || []).find((x) => x.id === p.id);
       if (savedView) {
         p.has_api_key = savedView.has_api_key;
-        pill.textContent = trProfileBadgeText(savedView);
+        applyTrBadge(savedView);
       }
       syncActiveTrDropdown();
       window.__hyPhotoDoc?.onTranslationSettingsChanged?.();
@@ -3052,7 +3347,7 @@ function renderTrProfileCards(expandAndFocusId = null) {
         p.has_api_key = true;
         keyIn.value = '';
         updateKeyPlaceholder(true, kindSel.value);
-        pill.textContent = trProfileBadgeText({ ...p, kind: kindSel.value, has_api_key: true });
+        applyTrBadge({ ...p, kind: kindSel.value, has_api_key: true });
         msg.textContent = `Key saved in ${platformInfo.secret_storage} ✓`;
         window.__hyPhotoDoc?.onTranslationSettingsChanged?.();
       } catch (e) { msg.textContent = String(e); }
@@ -3065,7 +3360,7 @@ function renderTrProfileCards(expandAndFocusId = null) {
         p.has_api_key = false;
         keyIn.value = '';
         updateKeyPlaceholder(false, kindSel.value);
-        pill.textContent = trProfileBadgeText({ ...p, kind: kindSel.value, has_api_key: false });
+        applyTrBadge({ ...p, kind: kindSel.value, has_api_key: false });
         msg.textContent = 'Key cleared.';
         window.__hyPhotoDoc?.onTranslationSettingsChanged?.();
       } catch (e) { msg.textContent = String(e); }
@@ -3194,8 +3489,10 @@ function renderAiProfileCards(expandAndFocusId = null) {
 
   aiConfig.profiles.forEach((p, idx) => {
     const isExpanded = expandedAiIds.has(p.id);
+    const isActive = p.id === aiConfig.active_profile_id;
+    const isLocalUrl = (u) => /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0|192\.168\.|10\.)/i.test((u || '').trim());
     const card = document.createElement('div');
-    card.className = `ai-card${isExpanded ? '' : ' collapsed'}`;
+    card.className = `ai-card${isExpanded ? '' : ' collapsed'}${isActive ? ' tr-card-active' : ''}`;
     card.dataset.pid = p.id;
     card.dataset.dragId = p.id;
 
@@ -3211,9 +3508,38 @@ function renderAiProfileCards(expandAndFocusId = null) {
     const titleEl = document.createElement('span');
     titleEl.className = 'ai-summary-title';
     titleEl.textContent = p.name;
+
+    const badgesWrap = document.createElement('span');
+    badgesWrap.className = 'ai-summary-badges';
+    const keyPill = document.createElement('span');
+    const syncKeyPill = (hasKey, baseUrl) => {
+      if (hasKey) setStatusPill(keyPill, 'Key saved', 'ok');
+      else if (isLocalUrl(baseUrl)) setStatusPill(keyPill, 'Local', 'neutral');
+      else setStatusPill(keyPill, 'Needs API key', 'warn');
+    };
+    syncKeyPill(p.has_api_key, p.base_url);
     const modelPill = document.createElement('span');
     modelPill.className = 'ai-summary-model';
     modelPill.textContent = p.model || 'No model';
+    badgesWrap.append(keyPill, modelPill);
+
+    const activeSlot = document.createElement(isActive ? 'span' : 'button');
+    if (isActive) {
+      activeSlot.className = 'tr-active-pill';
+      activeSlot.textContent = 'Active ✓';
+    } else {
+      activeSlot.type = 'button';
+      activeSlot.className = 'btn-sm ai-use-btn';
+      activeSlot.textContent = 'Use';
+      activeSlot.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        try {
+          aiConfig = await invoke('set_active_ai_profile', { id: p.id });
+          renderAiProfileCards();
+        } catch (e) { status.textContent = String(e); }
+      });
+    }
+
     const reorderBtns = document.createElement('span');
     reorderBtns.className = 'card-reorder-btns';
     const upBtn = document.createElement('button');
@@ -3233,7 +3559,7 @@ function renderAiProfileCards(expandAndFocusId = null) {
     reorderBtns.append(upBtn, downBtn);
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
-    delBtn.className = 'btn-sm';
+    delBtn.className = 'btn-sm ai-del-btn';
     delBtn.textContent = 'Delete';
     delBtn.addEventListener('click', async (ev) => {
       ev.stopPropagation();
@@ -3243,7 +3569,7 @@ function renderAiProfileCards(expandAndFocusId = null) {
         renderAiProfileCards();
       } catch (e) { msg.textContent = String(e); }
     });
-    summary.append(grip, chev, titleEl, modelPill, reorderBtns, delBtn);
+    summary.append(grip, chev, titleEl, badgesWrap, activeSlot, reorderBtns, delBtn);
 
     const toggleExpand = () => {
       const nowCollapsed = card.classList.toggle('collapsed');
@@ -3294,7 +3620,6 @@ function renderAiProfileCards(expandAndFocusId = null) {
     urlIn.placeholder = 'https://api.openai.com/v1';
     const fUrl = makeField('Base URL', urlIn);
 
-    const isLocalUrl = (u) => /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0|192\.168\.|10\.)/i.test((u || '').trim());
     const keyIn = document.createElement('input');
     keyIn.type = 'password';
     keyIn.autocomplete = 'off';
@@ -3364,8 +3689,10 @@ function renderAiProfileCards(expandAndFocusId = null) {
       }
       try {
         aiConfig = await invoke('save_ai_profile_key', { profileId: p.id, apiKey: keyIn.value.trim() });
+        p.has_api_key = true;
         keyIn.value = '';
         keyIn.placeholder = 'Key saved ✓ (enter new to replace)';
+        syncKeyPill(true, urlIn.value);
         msg.textContent = 'Key saved.';
         syncActiveProfileDropdown();
       } catch (e) { msg.textContent = String(e); }
@@ -3379,6 +3706,7 @@ function renderAiProfileCards(expandAndFocusId = null) {
         p.has_api_key = false;
         keyIn.value = '';
         keyIn.placeholder = isLocalUrl(urlIn.value) ? 'Optional for local endpoint' : 'Enter API key';
+        syncKeyPill(false, urlIn.value);
         msg.textContent = 'Key cleared from secure storage.';
         syncActiveProfileDropdown();
         window.__hyPhotoDoc?.syncAiProfiles?.(aiConfig);
@@ -3577,14 +3905,14 @@ function setOfflineProgressUi(pack, percent, stage) {
     bar.style.width = `${pct}%`;
     wrap.setAttribute('aria-valuenow', String(pct));
     if (pill) {
-      if (stage === 'verifying') pill.textContent = `Verifying ${pct}%`;
-      else if (stage === 'downloading') pill.textContent = `Downloading ${pct}%`;
-      else if (stage === 'done') pill.textContent = 'Installed ✓';
-      else pill.textContent = `Installing ${pct}%`;
+      if (stage === 'verifying') setStatusPill(pill, `Verifying ${pct}%`, 'warn');
+      else if (stage === 'downloading') setStatusPill(pill, `Downloading ${pct}%`, 'warn');
+      else if (stage === 'done') setStatusPill(pill, 'Ready offline', 'ok');
+      else setStatusPill(pill, `Installing ${pct}%`, 'warn');
     }
   } else {
     bar.classList.add('indeterminate');
-    if (pill) pill.textContent = stage === 'verifying' ? 'Verifying…' : 'Installing…';
+    if (pill) setStatusPill(pill, stage === 'verifying' ? 'Verifying…' : 'Installing…', 'warn');
   }
 }
 
@@ -3596,25 +3924,25 @@ function renderOfflineModelStatus(st) {
   offlineModelStatus = st;
   offlinePkgDetail.textContent = st.detail || '';
   if (st.state === 'installed_appdata') {
-    offlinePkgPill.textContent = 'Installed ✓';
+    setStatusPill(offlinePkgPill, 'Ready offline', 'ok');
     offlinePkgInstall.classList.add('hidden');
     offlinePkgRemove.classList.remove('hidden');
   } else if (st.state === 'installed_partial') {
-    offlinePkgPill.textContent = 'Partial';
+    setStatusPill(offlinePkgPill, 'Partial', 'warn');
     offlinePkgInstall.textContent = 'Complete EN ↔ ZH';
     offlinePkgInstall.classList.remove('hidden');
     offlinePkgRemove.classList.remove('hidden');
   } else if (st.state === 'installed_dev') {
-    offlinePkgPill.textContent = 'Dev Local';
+    setStatusPill(offlinePkgPill, 'Ready offline', 'ok');
     offlinePkgInstall.textContent = 'Install EN ↔ ZH';
     offlinePkgInstall.classList.remove('hidden');
     offlinePkgRemove.classList.add('hidden');
   } else if (st.state === 'unsupported_mobile') {
-    offlinePkgPill.textContent = 'Unavailable';
+    setStatusPill(offlinePkgPill, 'Unavailable', 'err');
     offlinePkgInstall.classList.add('hidden');
     offlinePkgRemove.classList.add('hidden');
   } else {
-    offlinePkgPill.textContent = 'Not Installed';
+    setStatusPill(offlinePkgPill, 'Not installed', 'neutral');
     offlinePkgInstall.textContent = 'Install EN ↔ ZH';
     offlinePkgInstall.classList.remove('hidden');
     offlinePkgRemove.classList.add('hidden');
@@ -3623,20 +3951,20 @@ function renderOfflineModelStatus(st) {
   if (offlineRuPkgRow && offlineRuPkgPill && offlineRuPkgDetail && offlineRuPkgInstall && offlineRuPkgRemove) {
     offlineRuPkgDetail.textContent = st.ru_detail || '';
     if (st.ru_state === 'installed') {
-      offlineRuPkgPill.textContent = 'Installed ✓';
+      setStatusPill(offlineRuPkgPill, 'Ready offline', 'ok');
       offlineRuPkgInstall.classList.add('hidden');
       offlineRuPkgRemove.classList.remove('hidden');
     } else if (st.ru_state === 'partial') {
-      offlineRuPkgPill.textContent = 'Partial';
+      setStatusPill(offlineRuPkgPill, 'Partial', 'warn');
       offlineRuPkgInstall.textContent = 'Complete RU ↔ EN';
       offlineRuPkgInstall.classList.remove('hidden');
       offlineRuPkgRemove.classList.remove('hidden');
     } else if (st.ru_state === 'unsupported_mobile') {
-      offlineRuPkgPill.textContent = 'Unavailable';
+      setStatusPill(offlineRuPkgPill, 'Unavailable', 'err');
       offlineRuPkgInstall.classList.add('hidden');
       offlineRuPkgRemove.classList.add('hidden');
     } else {
-      offlineRuPkgPill.textContent = 'Optional';
+      setStatusPill(offlineRuPkgPill, 'Not installed', 'neutral');
       offlineRuPkgInstall.textContent = 'Install RU ↔ EN';
       offlineRuPkgInstall.classList.remove('hidden');
       offlineRuPkgRemove.classList.add('hidden');
@@ -3646,26 +3974,27 @@ function renderOfflineModelStatus(st) {
   if (offlineDePkgRow && offlineDePkgPill && offlineDePkgDetail && offlineDePkgInstall && offlineDePkgRemove) {
     offlineDePkgDetail.textContent = st.de_detail || '';
     if (st.de_state === 'installed') {
-      offlineDePkgPill.textContent = 'Installed ✓';
+      setStatusPill(offlineDePkgPill, 'Ready offline', 'ok');
       offlineDePkgInstall.classList.add('hidden');
       offlineDePkgRemove.classList.remove('hidden');
     } else if (st.de_state === 'partial') {
-      offlineDePkgPill.textContent = 'Partial';
+      setStatusPill(offlineDePkgPill, 'Partial', 'warn');
       offlineDePkgInstall.textContent = 'Complete DE ↔ EN';
       offlineDePkgInstall.classList.remove('hidden');
       offlineDePkgRemove.classList.remove('hidden');
     } else if (st.de_state === 'unsupported_mobile') {
-      offlineDePkgPill.textContent = 'Unavailable';
+      setStatusPill(offlineDePkgPill, 'Unavailable', 'err');
       offlineDePkgInstall.classList.add('hidden');
       offlineDePkgRemove.classList.add('hidden');
     } else {
-      offlineDePkgPill.textContent = 'Optional';
+      setStatusPill(offlineDePkgPill, 'Not installed', 'neutral');
       offlineDePkgInstall.textContent = 'Install DE ↔ EN';
       offlineDePkgInstall.classList.remove('hidden');
       offlineDePkgRemove.classList.add('hidden');
     }
   }
   renderOfflineInstallJobs();
+  renderHomeReadiness();
 }
 
 function renderOfflineInstallJobs() {
@@ -3683,11 +4012,11 @@ function renderOfflineInstallJobs() {
       install.classList.add('hidden');
       remove.classList.add('hidden');
       if (job.state === 'queued') {
-        pill.textContent = `Queued #${job.position}`;
+        setStatusPill(pill, `Queued #${job.position}`, 'warn');
         detail.textContent = 'Waiting for earlier installs…';
         setOfflineProgressUi(pack, null, 'idle');
       } else if (job.state === 'cancelling') {
-        pill.textContent = 'Cancelling…';
+        setStatusPill(pill, 'Cancelling…', 'warn');
         detail.textContent = 'Stopping download and cleaning up…';
       } else {
         const progress = offlineModelProgress.get(pack);
@@ -3695,7 +4024,7 @@ function renderOfflineInstallJobs() {
           detail.textContent = progress.message;
           setOfflineProgressUi(pack, progress.percent, progress.stage);
         } else {
-          pill.textContent = 'Installing…';
+          setStatusPill(pill, 'Downloading…', 'warn');
           detail.textContent = 'Preparing offline model package…';
           setOfflineProgressUi(pack, null, 'runtime');
         }
@@ -3704,7 +4033,8 @@ function renderOfflineInstallJobs() {
       setOfflineProgressUi(pack, null, 'idle');
       const error = offlineModelErrors.get(pack);
       if (error) {
-        pill.textContent = error.toLowerCase().includes('cancelled') ? 'Cancelled' : 'Failed';
+        const wasCancelled = error.toLowerCase().includes('cancelled');
+        setStatusPill(pill, wasCancelled ? 'Cancelled' : 'Failed', wasCancelled ? 'neutral' : 'err');
         detail.textContent = error;
       }
     }
@@ -3756,13 +4086,13 @@ function renderBridgeStatus(st) {
   currentBridgeToken = st.token || '';
   bridgeTokenInput.value = currentBridgeToken;
   if (st.running) {
-    bridgeStatusPill.textContent = 'Running ✓';
+    setStatusPill(bridgeStatusPill, 'Running ✓', 'ok');
     bridgeUrlHint.textContent = `Listening on ${st.bind_url} (loopback only).`;
   } else if (st.error) {
-    bridgeStatusPill.textContent = 'Error';
+    setStatusPill(bridgeStatusPill, 'Error', 'err');
     bridgeUrlHint.textContent = st.error;
   } else {
-    bridgeStatusPill.textContent = 'Stopped';
+    setStatusPill(bridgeStatusPill, 'Stopped', 'neutral');
     bridgeUrlHint.textContent = 'Off by default; allows the browser extension to use offline MDX dictionaries and translation.';
   }
 }
@@ -4046,6 +4376,7 @@ window.__hyUi = {
   getPlatformInfo: () => platformInfo,
 };
 renderTabs();
+syncHomeGuide();
 if (!platformInfo.is_mobile && window.innerWidth > 720) {
   q.focus();
 }
