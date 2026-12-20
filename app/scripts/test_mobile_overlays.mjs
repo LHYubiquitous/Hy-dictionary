@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   applyAndroidOverlay,
   applyIosOverlay,
+  patchAndroidBuildGradle,
   patchAndroidFilePaths,
   patchAndroidManifest,
   patchIosInfoPlist,
@@ -30,14 +31,25 @@ try {
 </manifest>
 `;
   fs.writeFileSync(path.join(manifestDir, "AndroidManifest.xml"), sampleManifest, "utf8");
+  const sampleGradle = `dependencies {
+    implementation("androidx.appcompat:appcompat:1.7.0")
+}
+`;
+  fs.writeFileSync(path.join(genAndroid, "app", "build.gradle.kts"), sampleGradle, "utf8");
 
   const a1 = applyAndroidOverlay(genAndroid);
   const patched1 = fs.readFileSync(a1.manifestPath, "utf8");
   assert.match(patched1, /android\.permission\.CAMERA/);
   assert.match(patched1, /android\.hardware\.camera/);
+  assert.match(patched1, /android\.permission\.RECORD_AUDIO/);
+  assert.match(patched1, /android\.hardware\.microphone/);
   assert.match(patched1, /android\.media\.action\.IMAGE_CAPTURE/);
+  assert.match(patched1, /android\.intent\.action\.TTS_SERVICE/);
   assert.doesNotMatch(patched1, /usesCleartextTraffic="true"/);
   assert.match(patched1, /android:networkSecurityConfig="@xml\/network_security_config"/);
+  const patchedGradle1 = fs.readFileSync(a1.buildGradlePath, "utf8");
+  assert.match(patchedGradle1, /fileTree\(mapOf\("dir" to "libs", "include" to listOf\("\*\.jar"\)\)\)/);
+  assert.equal(patchAndroidBuildGradle(patchedGradle1), patchedGradle1);
   const nsc = fs.readFileSync(path.join(path.dirname(a1.filePathsXml), "network_security_config.xml"), "utf8");
   assert.match(nsc, /<base-config cleartextTrafficPermitted="false">/);
   assert.match(nsc, /<domain includeSubdomains="true">localhost<\/domain>/);
@@ -48,6 +60,8 @@ try {
   assert.doesNotMatch(nsc, /<certificates src="user"/);
   const proguard = fs.readFileSync(a1.proguardPath, "utf8");
   assert.match(proguard, /-keep class dev\.hy\.dictionary\.HyCt2Engine/);
+  assert.match(proguard, /-keep class dev\.hy\.dictionary\.HyVoiceEngine/);
+  assert.match(proguard, /-keep class com\.k2fsa\.sherpa\.onnx\.\*\*/);
   assert.match(proguard, /@app\.tauri\.annotation\.TauriPlugin/);
   assert.match(proguard, /@app\.tauri\.annotation\.Command/);
   assert.match(proguard, /@app\.tauri\.annotation\.InvokeArg/);
@@ -60,11 +74,18 @@ try {
   assert.match(patched1, /android\.intent\.action\.SEND/);
   assert.match(patched1, /android:scheme="hydict"/);
   assert.ok(fs.existsSync(path.join(a1.pkgDir, "HyCt2Engine.kt")));
+  assert.ok(fs.existsSync(path.join(a1.pkgDir, "VoiceAudioUtils.kt")));
+  assert.ok(fs.existsSync(path.join(a1.pkgDir, "HyVoiceEngine.kt")));
   assert.ok(fs.existsSync(path.join(a1.pkgDir, "HyMobilePlugin.kt")));
   assert.ok(fs.existsSync(path.join(a1.pkgDir, "MainActivity.kt")));
+  assert.ok(fs.existsSync(path.join(genAndroid, "app", "src", "test", "java", "dev", "hy", "dictionary", "VoiceAudioUtilsTest.kt")));
   const pluginKt = fs.readFileSync(path.join(a1.pkgDir, "HyMobilePlugin.kt"), "utf8");
   assert.match(pluginKt, /@InvokeArg\s+class KeepScreenOnArgs/);
   assert.match(pluginKt, /@Command\s+fun setKeepScreenOn\(invoke: Invoke\)/);
+  assert.match(pluginKt, /@Command\s+fun voiceStartListening\(invoke: Invoke\)/);
+  assert.match(pluginKt, /@Command\s+fun voiceInjectWav\(invoke: Invoke\)/);
+  assert.match(pluginKt, /if \(!isDebuggableBuild\(\)\)/);
+  assert.match(pluginKt, /@Command\s+fun voiceSpeakText\(invoke: Invoke\)/);
   assert.match(pluginKt, /FLAG_KEEP_SCREEN_ON/);
   assert.match(pluginKt, /object KeepScreenOnStore/);
   assert.match(pluginKt, /AtomicReference<WeakReference<Activity>\?>\(null\)/);
@@ -76,6 +97,8 @@ try {
   assert.match(mainActivityKt, /super\.onCreate\(savedInstanceState\)[\s\S]*KeepScreenOnStore\.attach\(this\)/);
   assert.match(mainActivityKt, /super\.onResume\(\)[\s\S]*KeepScreenOnStore\.attach\(this\)/);
   assert.match(mainActivityKt, /KeepScreenOnStore\.detach\(this\)[\s\S]*super\.onDestroy\(\)/);
+  assert.match(mainActivityKt, /override fun onRequestPermissionsResult/);
+  assert.match(mainActivityKt, /HyVoiceEngine\.shutdown\(\)/);
   const fp1 = fs.readFileSync(a1.filePathsXml, "utf8");
   assert.match(fp1, /name="hy_exports"/);
   assert.equal(patchAndroidFilePaths(fp1), fp1);

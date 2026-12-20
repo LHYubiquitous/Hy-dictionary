@@ -1731,6 +1731,23 @@ body.is-mobile .sources-mobile-list {
   #history-toggle { grid-column: 3; }
   #clipboard-toggle { grid-column: 4; }
   #settings-open { grid-column: 5; }
+  body.has-offline-voice header {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  body.has-offline-voice #q,
+  body.has-offline-voice #query-mode {
+    grid-column: 1 / 6;
+  }
+  body.has-offline-voice #go,
+  body.has-offline-voice #clear {
+    grid-column: 6;
+  }
+  body.has-offline-voice #photo-open { grid-column: 1; }
+  body.has-offline-voice #doc-open { grid-column: 2; }
+  body.has-offline-voice #voice-open { grid-column: 3; }
+  body.has-offline-voice #history-toggle { grid-column: 4; }
+  body.has-offline-voice #clipboard-toggle { grid-column: 5; }
+  body.has-offline-voice #settings-open { grid-column: 6; }
   .quick-action-btn .quick-copy {
     display: none !important;
   }
@@ -2159,6 +2176,163 @@ body.is-mobile .sources-mobile-list {
 .mobile-tip-toast.show {
   opacity: 1;
   transform: translateY(0);
+}
+
+/* Android Offline Real-Time Voice Translation Workspace */
+.voice-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.voice-banner-warn {
+  border-color: color-mix(in srgb, #d97706 45%, var(--border));
+  background: color-mix(in srgb, #f59e0b 10%, var(--surface));
+}
+.voice-banner-text {
+  flex: 1 1 180px;
+  min-width: 0;
+  font-size: calc(13px * var(--content-scale));
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.voice-control-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.voice-control-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.voice-mic-btn {
+  flex: 1 1 200px;
+  min-height: 44px;
+  font-weight: 600;
+}
+.voice-mic-btn.voice-mic-active {
+  background: #b91c1c;
+  border-color: #991b1b;
+  color: #ffffff;
+}
+.voice-telemetry-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.voice-pill-live {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.voice-pill-speech {
+  background: color-mix(in srgb, #16a34a 18%, transparent);
+  color: #15803d;
+}
+.voice-level-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+.voice-level-bar {
+  width: 0%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 90ms linear;
+}
+.voice-partial-card {
+  padding: 12px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--accent);
+  background: var(--accent-soft);
+}
+.voice-partial-text {
+  margin-top: 6px;
+  font-size: calc(15px * var(--content-scale));
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.voice-empty {
+  text-align: center;
+  padding: 28px 16px;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.voice-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.voice-card {
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.voice-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.voice-src-text {
+  font-size: calc(15px * var(--content-scale));
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.voice-tr-text {
+  font-size: calc(16px * var(--content-scale));
+  line-height: 1.55;
+  font-weight: 500;
+  color: var(--zh-color);
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.voice-tr-pending {
+  color: var(--muted);
+  font-weight: 400;
+  font-style: italic;
+}
+.voice-tr-error {
+  color: #dc2626;
+  font-weight: 400;
+}
+.voice-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+.voice-tts-note {
+  color: #b45309;
+}
+.voice-models-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
 }
 
 .hidden { display: none !important; }
