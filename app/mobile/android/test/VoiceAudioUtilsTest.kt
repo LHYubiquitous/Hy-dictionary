@@ -107,4 +107,18 @@ class VoiceAudioUtilsTest {
         assertEquals(0.5f, both[1600], 1e-6f)
         assertFalse(VoiceAudioUtils.hasSignal(FloatArray(100)))
     }
+
+    @Test
+    fun measuresPeakRmsAndUsableSpeechFloor() {
+        val silence = FloatArray(512)
+        assertEquals(0f, VoiceAudioUtils.computePeak(silence), 1e-6f)
+        assertEquals(0f, VoiceAudioUtils.computeRmsLevel(silence), 1e-6f)
+        assertFalse(VoiceAudioUtils.hasUsableSpeechSignal(silence))
+
+        // Quiet handheld phone speech (~0.02 amplitude) must animate meter and pass Stop-flush floor
+        val quietSpeech = FloatArray(512) { idx -> if (idx % 2 == 0) 0.02f else -0.02f }
+        assertEquals(0.02f, VoiceAudioUtils.computePeak(quietSpeech), 1e-5f)
+        assertTrue("Quiet speech should move level meter", VoiceAudioUtils.computeRmsLevel(quietSpeech) > 0.25f)
+        assertTrue("Quiet speech should pass Stop-flush floor", VoiceAudioUtils.hasUsableSpeechSignal(quietSpeech))
+    }
 }

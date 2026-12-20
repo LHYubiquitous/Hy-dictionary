@@ -314,15 +314,24 @@
     </div>
   </div>
 
+  <div id="voice-diag-bar" class="voice-banner voice-banner-warn hidden" role="alert">
+    <span id="voice-diag-text" class="voice-banner-text"></span>
+    <button id="voice-diag-dismiss" type="button" class="btn-sm">OK</button>
+  </div>
+
   <div class="voice-control-card">
     <div class="voice-control-main">
       <button id="voice-mic-btn" type="button" class="btn-primary voice-mic-btn" aria-pressed="false">Start Listening 开始录音</button>
       <button id="voice-clear-btn" type="button" class="btn-sm">Clear</button>
     </div>
     <div class="voice-telemetry-row">
-      <span id="voice-vad-pill" class="status-pill">Idle</span>
+      <span id="voice-rec-dot" class="voice-rec-dot hidden" aria-hidden="true"></span>
+      <span id="voice-vad-pill" class="status-pill">待机 Idle</span>
+      <span id="voice-timer" class="voice-timer hidden" aria-live="off">00:00</span>
+      <span id="voice-level-label" class="settings-hint voice-level-label"></span>
       <span id="voice-status-text" class="settings-hint">Ready for offline RU ↔ ZH speech translation.</span>
     </div>
+    <div id="voice-meter-bars" class="voice-meter-bars" aria-hidden="true"></div>
     <div class="voice-level-track" aria-hidden="true">
       <div id="voice-level-bar" class="voice-level-bar"></div>
     </div>

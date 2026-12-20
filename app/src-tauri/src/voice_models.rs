@@ -903,9 +903,9 @@ pub fn resolve_start_payload(
             model_path: String::new(),
             tokens_path: ru_dir.join("tokens.txt").to_string_lossy().into_owned(),
             min_silence_duration: 0.65,
-            min_speech_duration: 0.20,
+            min_speech_duration: 0.18,
             max_speech_duration: 15.0,
-            threshold: 0.45,
+            threshold: 0.35,
             num_threads: 2,
             enable_preview,
         })
@@ -926,9 +926,9 @@ pub fn resolve_start_payload(
             model_path: zh_dir.join("model.int8.onnx").to_string_lossy().into_owned(),
             tokens_path: zh_dir.join("tokens.txt").to_string_lossy().into_owned(),
             min_silence_duration: 0.65,
-            min_speech_duration: 0.20,
+            min_speech_duration: 0.18,
             max_speech_duration: 15.0,
-            threshold: 0.45,
+            threshold: 0.35,
             num_threads: 2,
             enable_preview,
         })

@@ -268,6 +268,10 @@ export const ANDROID_PROGUARD_RULES = `# Hy-dictionary Android release R8/ProGua
   *;
 }
 
+-keep class dev.hy.dictionary.VoiceEventQueue {
+  *;
+}
+
 -keep class com.k2fsa.sherpa.onnx.** {
   *;
 }

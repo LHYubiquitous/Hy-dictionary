@@ -36,7 +36,23 @@ object VoiceAudioUtils {
     }
 
     /**
-     * Computes a normalized [0.0, 1.0] speech loudness meter value from float PCM samples.
+     * Returns the peak absolute amplitude in [0.0, 1.0] for the given float PCM buffer.
+     */
+    fun computePeak(samples: FloatArray, count: Int = samples.size): Float {
+        val n = min(count, samples.size)
+        if (n <= 0) return 0f
+        var peak = 0f
+        for (i in 0 until n) {
+            val a = abs(samples[i])
+            if (a > peak) peak = a
+        }
+        return peak.coerceIn(0f, 1f)
+    }
+
+    /**
+     * Computes a responsive normalized [0.0, 1.0] speech loudness meter value from float PCM.
+     * Uses a gentle square-root curve so quieter real-device phone microphone speech (~0.01..0.08 RMS)
+     * clearly animates the level meter while loud speech stays smoothly bounded at 1.0.
      */
     fun computeRmsLevel(samples: FloatArray, count: Int = samples.size): Float {
         val n = min(count, samples.size)
@@ -46,9 +62,27 @@ object VoiceAudioUtils {
             val v = samples[i].toDouble()
             sumSq += v * v
         }
-        val rms = sqrt(sumSq / n.toDouble()).toFloat()
-        // Boost typical speech RMS (~0.02..0.25) smoothly into [0..1] for UI meter
-        return (rms * 4.5f).coerceIn(0f, 1f)
+        val rms = sqrt(sumSq / n.toDouble())
+        if (rms < 1e-4) return 0f
+        // Map RMS ~0.005 -> ~0.16, ~0.03 -> ~0.39, ~0.10 -> ~0.71, >=0.20 -> 1.0
+        return sqrt((rms * 5.0).coerceIn(0.0, 1.0)).toFloat()
+    }
+
+    /**
+     * Returns true when a captured buffer has enough acoustic energy above the silence floor to
+     * attempt a fallback OfflineRecognizer decode on Stop (even if Silero VAD did not segment it).
+     */
+    fun hasUsableSpeechSignal(samples: FloatArray): Boolean {
+        if (samples.isEmpty()) return false
+        var peak = 0f
+        var sumSq = 0.0
+        for (s in samples) {
+            val a = abs(s)
+            if (a > peak) peak = a
+            sumSq += s.toDouble() * s.toDouble()
+        }
+        val rms = sqrt(sumSq / samples.size.toDouble()).toFloat()
+        return peak >= 0.008f || rms >= 0.002f
     }
 
     /**

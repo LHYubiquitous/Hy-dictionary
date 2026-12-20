@@ -2234,6 +2234,27 @@ body.is-mobile .sources-mobile-list {
   align-items: center;
   gap: 8px;
 }
+.voice-rec-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #dc2626;
+  flex-shrink: 0;
+  animation: hyVoicePulse 1.1s ease-in-out infinite;
+}
+@keyframes hyVoicePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.85); }
+}
+.voice-timer {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: calc(13px * var(--content-scale));
+  font-weight: 600;
+  color: #dc2626;
+}
+.voice-level-label {
+  font-variant-numeric: tabular-nums;
+}
 .voice-pill-live {
   background: var(--accent-soft);
   color: var(--accent);
@@ -2241,6 +2262,33 @@ body.is-mobile .sources-mobile-list {
 .voice-pill-speech {
   background: color-mix(in srgb, #16a34a 18%, transparent);
   color: #15803d;
+}
+.voice-pill-busy {
+  background: color-mix(in srgb, #d97706 18%, transparent);
+  color: #b45309;
+}
+.voice-meter-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 28px;
+  padding: 2px 4px;
+  border-radius: 8px;
+  background: color-mix(in srgb, CanvasText 4%, transparent);
+}
+.voice-meter-bar {
+  flex: 1 1 0;
+  min-width: 4px;
+  height: 14%;
+  border-radius: 999px;
+  background: var(--border);
+  transition: height 65ms linear, background-color 120ms ease;
+}
+.voice-meter-bar.active {
+  background: var(--accent);
+}
+.voice-meter-bar.speech {
+  background: #16a34a;
 }
 .voice-level-track {
   width: 100%;
@@ -2254,7 +2302,7 @@ body.is-mobile .sources-mobile-list {
   height: 100%;
   border-radius: 999px;
   background: var(--accent);
-  transition: width 90ms linear;
+  transition: width 65ms linear;
 }
 .voice-partial-card {
   padding: 12px;

@@ -27,6 +27,7 @@ import app.tauri.plugin.Plugin
 import java.io.File
 import java.lang.ref.WeakReference
 import java.security.KeyStore
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -79,9 +80,9 @@ class VoiceStartArgs {
     var modelPath: String = ""
     var tokensPath: String = ""
     var minSilenceDuration: Float = 0.65f
-    var minSpeechDuration: Float = 0.25f
+    var minSpeechDuration: Float = 0.18f
     var maxSpeechDuration: Float = 15.0f
-    var threshold: Float = 0.5f
+    var threshold: Float = 0.35f
     var numThreads: Int = 2
     var enablePreview: Boolean = true
 }
@@ -99,10 +100,48 @@ class VoiceInjectWavArgs {
     var modelPath: String = ""
     var tokensPath: String = ""
     var minSilenceDuration: Float = 0.65f
-    var minSpeechDuration: Float = 0.25f
+    var minSpeechDuration: Float = 0.18f
     var maxSpeechDuration: Float = 15.0f
-    var threshold: Float = 0.5f
+    var threshold: Float = 0.35f
     var numThreads: Int = 2
+}
+
+/**
+ * Bounded process-wide queue bridging Kotlin HyVoiceEngine events to Rust `app.emit("hy-voice-event")`.
+ * Avoids Tauri 2 Android `Plugin.trigger()` dropping events when JS uses `window.__TAURI__.event.listen`.
+ */
+object VoiceEventQueue {
+    private const val MAX_EVENTS = 256
+    private val queue = ConcurrentLinkedQueue<JSObject>()
+    private val size = AtomicInteger(0)
+
+    fun clear() {
+        queue.clear()
+        size.set(0)
+    }
+
+    fun push(obj: JSObject) {
+        val type = obj.optString("type", "")
+        // Never allow high-frequency telemetry frames to crowd out segment/error/state events.
+        if (size.get() >= MAX_EVENTS) {
+            if (type == "vad") return
+            if (queue.poll() != null) {
+                size.decrementAndGet()
+            }
+        }
+        queue.add(obj)
+        size.incrementAndGet()
+    }
+
+    fun drain(maxItems: Int = 96): List<JSObject> {
+        val out = ArrayList<JSObject>()
+        while (out.size < maxItems) {
+            val item = queue.poll() ?: break
+            size.decrementAndGet()
+            out.add(item)
+        }
+        return out
+    }
 }
 
 @InvokeArg
@@ -531,13 +570,33 @@ class HyMobilePlugin(private val activity: Activity) : Plugin(activity) {
         obj.put("direction", ev.direction)
         obj.put("asrLang", ev.asrLang)
         ev.state?.let { obj.put("state", it) }
+        ev.stage?.let { obj.put("stage", it) }
+        ev.code?.let { obj.put("code", it) }
         ev.speaking?.let { obj.put("speaking", it) }
         ev.level?.let { obj.put("level", it.toDouble()) }
+        ev.peak?.let { obj.put("peak", it.toDouble()) }
+        ev.elapsedMs?.let { obj.put("elapsedMs", it) }
+        ev.audioSource?.let { obj.put("audioSource", it) }
+        ev.sampleRate?.let { obj.put("sampleRate", it) }
         ev.text?.let { obj.put("text", it) }
         ev.utteranceId?.let { obj.put("utteranceId", it) }
         ev.durationMs?.let { obj.put("durationMs", it) }
         ev.message?.let { obj.put("message", it) }
+        VoiceEventQueue.push(obj)
         trigger("hy-voice-event", obj)
+    }
+
+    @Command
+    fun voiceDrainEvents(invoke: Invoke) {
+        val drained = VoiceEventQueue.drain(96)
+        val arr = JSArray()
+        for (item in drained) {
+            arr.put(item)
+        }
+        val res = JSObject()
+        res.put("events", arr)
+        res.put("listening", HyVoiceEngine.isListening())
+        invoke.resolve(res)
     }
 
     @Command
@@ -629,6 +688,7 @@ class HyMobilePlugin(private val activity: Activity) : Plugin(activity) {
         voiceBridgeExecutor.execute {
             var keepAwakeAcquired = false
             try {
+                VoiceEventQueue.clear()
                 KeepScreenOnStore.update(true, activity)
                 keepAwakeAcquired = true
                 HyVoiceEngine.startListening(
@@ -722,6 +782,7 @@ class HyMobilePlugin(private val activity: Activity) : Plugin(activity) {
         )
         voiceBridgeExecutor.execute {
             try {
+                VoiceEventQueue.clear()
                 val segments = HyVoiceEngine.injectWavForTesting(
                     wavPath = wavPath,
                     config = cfg,

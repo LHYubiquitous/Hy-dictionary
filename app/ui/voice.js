@@ -37,10 +37,17 @@
   const voicePermText = document.getElementById('voice-perm-text');
   const voiceGrantPermBtn = document.getElementById('voice-grant-perm');
   const voiceOpenAppSettingsBtn = document.getElementById('voice-open-app-settings');
+  const voiceDiagBar = document.getElementById('voice-diag-bar');
+  const voiceDiagText = document.getElementById('voice-diag-text');
+  const voiceDiagDismissBtn = document.getElementById('voice-diag-dismiss');
   const voiceMicBtn = document.getElementById('voice-mic-btn');
   const voiceClearBtn = document.getElementById('voice-clear-btn');
+  const voiceRecDot = document.getElementById('voice-rec-dot');
   const voiceVadPill = document.getElementById('voice-vad-pill');
+  const voiceTimerEl = document.getElementById('voice-timer');
+  const voiceLevelLabel = document.getElementById('voice-level-label');
   const voiceStatusText = document.getElementById('voice-status-text');
+  const voiceMeterBarsWrap = document.getElementById('voice-meter-bars');
   const voiceLevelBar = document.getElementById('voice-level-bar');
   const voicePartialCard = document.getElementById('voice-partial-card');
   const voicePartialDir = document.getElementById('voice-partial-dir');
@@ -66,6 +73,128 @@
   let permDeniedOnce = false;
   let voiceStatus = null;
   let utterances = [];
+  let currentStage = 'idle'; // 'idle' | 'listening' | 'speech' | 'recognizing' | 'translating'
+  let liveEventsReceived = 0;
+  let lastLiveLevel = 0;
+  let timerStartedAt = 0;
+  let timerHandle = null;
+
+  const METER_BAR_COUNT = 12;
+  const meterBars = [];
+  const meterHistory = new Array(METER_BAR_COUNT).fill(0);
+
+  if (voiceMeterBarsWrap) {
+    voiceMeterBarsWrap.replaceChildren();
+    for (let i = 0; i < METER_BAR_COUNT; i++) {
+      const bar = document.createElement('div');
+      bar.className = 'voice-meter-bar';
+      voiceMeterBarsWrap.append(bar);
+      meterBars.push(bar);
+    }
+  }
+
+  function formatTimer(ms) {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const mm = String(Math.floor(totalSec / 60)).padStart(2, '0');
+    const ss = String(totalSec % 60).padStart(2, '0');
+    return `${mm}:${ss}`;
+  }
+
+  function startTimer(initialElapsedMs = 0) {
+    timerStartedAt = Date.now() - Math.max(0, Number(initialElapsedMs) || 0);
+    if (voiceTimerEl) {
+      voiceTimerEl.textContent = formatTimer(Date.now() - timerStartedAt);
+      voiceTimerEl.classList.remove('hidden');
+    }
+    voiceRecDot?.classList.remove('hidden');
+    if (timerHandle) clearInterval(timerHandle);
+    timerHandle = setInterval(() => {
+      if (!listening) return;
+      if (voiceTimerEl) voiceTimerEl.textContent = formatTimer(Date.now() - timerStartedAt);
+    }, 250);
+  }
+
+  function stopTimer() {
+    if (timerHandle) {
+      clearInterval(timerHandle);
+      timerHandle = null;
+    }
+    voiceRecDot?.classList.add('hidden');
+    voiceTimerEl?.classList.add('hidden');
+  }
+
+  function updateLevelMeter(level, isSpeech) {
+    const clamped = Math.max(0, Math.min(1, Number(level) || 0));
+    lastLiveLevel = clamped;
+    const pct = Math.round(clamped * 100);
+    if (voiceLevelBar) {
+      voiceLevelBar.style.width = `${pct}%`;
+    }
+    if (voiceLevelLabel) {
+      voiceLevelLabel.textContent = listening || pct > 0
+        ? (pct < 2 ? '输入 0%（静音）' : `音量 ${pct}%`)
+        : '';
+    }
+    meterHistory.shift();
+    meterHistory.push(clamped);
+    for (let i = 0; i < meterBars.length; i++) {
+      const val = meterHistory[i];
+      const h = Math.max(14, Math.min(100, Math.round(14 + val * 86)));
+      const bar = meterBars[i];
+      bar.style.height = `${h}%`;
+      bar.classList.toggle('speech', Boolean(isSpeech) && val >= 0.08);
+      bar.classList.toggle('active', !isSpeech && val >= 0.04);
+    }
+  }
+
+  function resetLevelMeter() {
+    meterHistory.fill(0);
+    lastLiveLevel = 0;
+    if (voiceLevelBar) voiceLevelBar.style.width = '0%';
+    if (voiceLevelLabel) voiceLevelLabel.textContent = '';
+    for (const bar of meterBars) {
+      bar.style.height = '14%';
+      bar.classList.remove('active', 'speech');
+    }
+  }
+
+  function setStagePill(stage) {
+    currentStage = stage;
+    if (!voiceVadPill) return;
+    voiceVadPill.classList.remove('voice-pill-live', 'voice-pill-speech', 'voice-pill-busy');
+    if (stage === 'listening') {
+      voiceVadPill.textContent = '正在监听（请说话）';
+      voiceVadPill.classList.add('voice-pill-live');
+    } else if (stage === 'speech') {
+      voiceVadPill.textContent = '已检测到人声';
+      voiceVadPill.classList.add('voice-pill-speech');
+    } else if (stage === 'recognizing') {
+      voiceVadPill.textContent = '离线识别中…';
+      voiceVadPill.classList.add('voice-pill-busy');
+    } else if (stage === 'translating') {
+      voiceVadPill.textContent = '离线翻译中…';
+      voiceVadPill.classList.add('voice-pill-busy');
+    } else {
+      voiceVadPill.textContent = '待机 Idle';
+    }
+  }
+
+  function showDiagnostic(message, isWarning = true) {
+    if (!voiceDiagBar || !voiceDiagText) return;
+    const text = String(message || '').trim();
+    if (!text) {
+      voiceDiagBar.classList.add('hidden');
+      return;
+    }
+    voiceDiagText.textContent = text;
+    voiceDiagBar.classList.toggle('voice-banner-warn', isWarning);
+    voiceDiagBar.classList.remove('hidden');
+  }
+
+  function clearDiagnostic() {
+    if (voiceDiagBar) voiceDiagBar.classList.add('hidden');
+    if (voiceDiagText) voiceDiagText.textContent = '';
+  }
 
   const voiceModelProgress = new Map();
   const voiceModelErrors = new Map();
@@ -150,12 +279,12 @@
       }
     }
 
-    if (voiceVadPill && !listening && !starting) {
-      voiceVadPill.textContent = 'Idle';
-      voiceVadPill.classList.remove('voice-pill-live', 'voice-pill-speech');
+    if (voiceVadPill && !listening && !starting && currentStage !== 'translating' && currentStage !== 'recognizing') {
+      setStagePill('idle');
     }
-    if (voiceLevelBar && !listening) {
-      voiceLevelBar.style.width = '0%';
+    if (!listening && !starting) {
+      stopTimer();
+      resetLevelMeter();
     }
   }
 
@@ -279,6 +408,7 @@
   }
 
   async function translateRecognizedSegment(item) {
+    setStagePill('translating');
     try {
       const res = await invoke('voice_translate_utterance', {
         text: item.sourceText,
@@ -292,7 +422,9 @@
     } catch (e) {
       item.translating = false;
       item.translationError = String(e);
+      showDiagnostic(`离线翻译失败: ${e}`, true);
     }
+    setStagePill(listening ? 'listening' : 'idle');
     renderUtteranceFeed();
   }
 
@@ -398,12 +530,18 @@
     if (starting) return;
     if (listening) {
       starting = true;
+      setStagePill('recognizing');
+      if (voiceStatusText) voiceStatusText.textContent = '正在结束录音并识别剩余语音…';
       renderReadinessAndControls();
       try {
         voiceStatus = await invoke('voice_stop_listening');
         listening = false;
-        if (voiceStatusText) voiceStatusText.textContent = 'Stopped. Offline models ready.';
+        stopTimer();
+        resetLevelMeter();
+        setStagePill('idle');
+        if (voiceStatusText) voiceStatusText.textContent = '已停止录音。离线模型就绪。';
       } catch (e) {
+        showDiagnostic(`停止录音失败: ${e}`, true);
         if (voiceStatusText) voiceStatusText.textContent = `Stop failed: ${e}`;
       } finally {
         starting = false;
@@ -413,14 +551,17 @@
       return;
     }
 
+    clearDiagnostic();
     starting = true;
-    if (voiceVadPill) voiceVadPill.textContent = 'Loading…';
-    if (voiceStatusText) voiceStatusText.textContent = `Checking permissions & loading ${dirLabel(direction)} offline ASR…`;
+    setStagePill('recognizing');
+    if (voiceStatusText) voiceStatusText.textContent = `正在检查麦克风权限并加载 ${dirLabel(direction)} 离线模型…`;
     renderReadinessAndControls();
 
     try {
       const granted = await ensureMicPermission();
       if (!granted) {
+        setStagePill('idle');
+        showDiagnostic('未授予麦克风权限（RECORD_AUDIO），请在系统弹窗或应用设置中开启。', true);
         if (voiceStatusText) voiceStatusText.textContent = 'Microphone permission is required for live capture.';
         return;
       }
@@ -429,15 +570,16 @@
         enablePreview: true,
       });
       listening = true;
-      if (voiceVadPill) {
-        voiceVadPill.textContent = 'Listening…';
-        voiceVadPill.classList.add('voice-pill-live');
-      }
+      startTimer(0);
+      setStagePill('listening');
       if (voiceStatusText) {
-        voiceStatusText.textContent = `Listening offline (${dirLabel(direction)}) — speak naturally and pause ~0.7s.`;
+        voiceStatusText.textContent = `正在离线监听 (${dirLabel(direction)}) — 请自然说话，停顿约 0.7 秒或点“停止”即刻翻译。`;
       }
     } catch (e) {
       listening = false;
+      stopTimer();
+      setStagePill('idle');
+      showDiagnostic(`启动离线语音失败: ${e}`, true);
       if (voiceStatusText) voiceStatusText.textContent = String(e);
     } finally {
       starting = false;
@@ -696,10 +838,12 @@
   voiceOpenAppSettingsBtn?.addEventListener('click', () => {
     invoke('open_android_app_settings').catch(() => {});
   });
+  voiceDiagDismissBtn?.addEventListener('click', clearDiagnostic);
   voiceMicBtn?.addEventListener('click', toggleListening);
   voiceClearBtn?.addEventListener('click', () => {
     utterances = [];
     renderedUtteranceIds.clear();
+    clearDiagnostic();
     if (voicePartialCard) voicePartialCard.classList.add('hidden');
     renderUtteranceFeed();
   });
@@ -707,21 +851,35 @@
   if (window.__TAURI__?.event?.listen) {
     window.__TAURI__.event.listen('hy-voice-event', ({ payload }) => {
       if (!payload || typeof payload !== 'object') return;
+      liveEventsReceived += 1;
       if (payload.type === 'state') {
         listening = payload.state === 'listening';
-        if (!listening && voicePartialCard) voicePartialCard.classList.add('hidden');
+        if (listening) {
+          startTimer(payload.elapsedMs || 0);
+          setStagePill('listening');
+          if (payload.audioSource && voiceStatusText) {
+            const khz = payload.sampleRate ? `${Math.round(payload.sampleRate / 1000)}kHz` : '16kHz';
+            voiceStatusText.textContent = `正在离线监听 (${dirLabel(direction)} · ${payload.audioSource} ${khz})`;
+          }
+        } else {
+          stopTimer();
+          if (voicePartialCard) voicePartialCard.classList.add('hidden');
+          if (currentStage !== 'translating') setStagePill('idle');
+        }
         renderReadinessAndControls();
+      } else if (payload.type === 'stage') {
+        if (payload.stage === 'recognizing') {
+          setStagePill('recognizing');
+        }
       } else if (payload.type === 'vad') {
-        if (voiceVadPill) {
-          const sp = Boolean(payload.speaking);
-          voiceVadPill.textContent = sp ? 'Speech detected 检测到语音' : 'Listening…';
-          voiceVadPill.classList.toggle('voice-pill-speech', sp);
-          voiceVadPill.classList.toggle('voice-pill-live', !sp);
+        const sp = Boolean(payload.speaking);
+        if (listening) {
+          setStagePill(sp ? 'speech' : 'listening');
+          if (typeof payload.elapsedMs === 'number' && voiceTimerEl) {
+            voiceTimerEl.textContent = formatTimer(payload.elapsedMs);
+          }
         }
-        if (voiceLevelBar && typeof payload.level === 'number') {
-          const pct = Math.max(0, Math.min(100, Math.round(payload.level * 100)));
-          voiceLevelBar.style.width = `${pct}%`;
-        }
+        updateLevelMeter(payload.level, sp);
       } else if (payload.type === 'partial') {
         const text = String(payload.text || '').trim();
         if (text && voicePartialCard && voicePartialText) {
@@ -729,8 +887,16 @@
           voicePartialText.textContent = text;
         }
       } else if (payload.type === 'segment') {
+        clearDiagnostic();
         handleSegmentEvent(payload);
+      } else if (payload.type === 'diagnostic') {
+        const isWarn = payload.code !== 'source_switched';
+        showDiagnostic(payload.message || '未检测到有效人声，请靠近麦克风重试', isWarn);
+        if (voiceStatusText && payload.message) {
+          voiceStatusText.textContent = String(payload.message);
+        }
       } else if (payload.type === 'error') {
+        showDiagnostic(String(payload.message || 'Voice error'), true);
         if (voiceStatusText) voiceStatusText.textContent = String(payload.message || 'Voice error');
       }
     });
@@ -807,5 +973,13 @@
     isActive: () => isWorkspaceActive,
     runDebugWavTest,
     getUtterances: () => utterances,
+    getTelemetryStats: () => ({
+      liveEventsReceived,
+      lastLiveLevel,
+      currentStage,
+      listening,
+      diagnosticVisible: Boolean(voiceDiagBar && !voiceDiagBar.classList.contains('hidden')),
+      diagnosticText: voiceDiagText?.textContent || '',
+    }),
   };
 })();

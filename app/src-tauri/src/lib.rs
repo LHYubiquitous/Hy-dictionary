@@ -1629,10 +1629,49 @@ fn open_android_app_settings() -> Result<(), String> {
     mobile_bridge::android_open_app_settings()
 }
 
+static VOICE_EVENT_PUMP_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn drain_and_emit_voice_events(app: &tauri::AppHandle) -> (usize, bool) {
+    let (events, still_listening) = mobile_bridge::android_voice_drain_events();
+    let count = events.len();
+    for ev in events {
+        let _ = app.emit("hy-voice-event", &ev);
+    }
+    (count, still_listening)
+}
+
+fn start_voice_event_pump(app: tauri::AppHandle) {
+    use std::sync::atomic::Ordering;
+    let generation = VOICE_EVENT_PUMP_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    std::thread::Builder::new()
+        .name("hy-voice-event-pump".to_owned())
+        .spawn(move || {
+            let mut idle_polls = 0u32;
+            loop {
+                if VOICE_EVENT_PUMP_GEN.load(Ordering::SeqCst) != generation {
+                    break;
+                }
+                let (count, still_listening) = drain_and_emit_voice_events(&app);
+                if still_listening || count > 0 {
+                    idle_polls = 0;
+                } else {
+                    idle_polls += 1;
+                    // Allow a short tail window for Stop-flush decode events to land cleanly.
+                    if idle_polls >= 15 {
+                        break;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(65));
+            }
+        })
+        .ok();
+}
+
 #[tauri::command]
 async fn voice_start_listening(
     direction: String,
     enable_preview: Option<bool>,
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<VoiceSystemStatus, String> {
     let app_data_dir = {
@@ -1641,6 +1680,7 @@ async fn voice_start_listening(
     };
     let dir = voice_models::normalize_voice_direction(&direction).to_owned();
     let preview = enable_preview.unwrap_or(true);
+    let app_for_pump = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let st = voice_models::voice_system_status(&app_data_dir);
         let readiness = if dir == "zh-ru" { &st.zh_ru } else { &st.ru_zh };
@@ -1649,6 +1689,7 @@ async fn voice_start_listening(
         }
         let payload = voice_models::resolve_start_payload(&app_data_dir, &dir, preview)?;
         mobile_bridge::android_voice_start_listening(payload)?;
+        start_voice_event_pump(app_for_pump);
         Ok(voice_models::voice_system_status(&app_data_dir))
     })
     .await
@@ -1657,6 +1698,7 @@ async fn voice_start_listening(
 
 #[tauri::command]
 async fn voice_stop_listening(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<VoiceSystemStatus, String> {
     let app_data_dir = {
@@ -1665,6 +1707,14 @@ async fn voice_stop_listening(
     };
     tauri::async_runtime::spawn_blocking(move || {
         mobile_bridge::android_voice_stop_listening()?;
+        // Drain every event produced during Stop-flush (final segment, diagnostic, idle state)
+        // and emit directly via Rust AppHandle -> WebView `window.__TAURI__.event.listen`.
+        for _ in 0..8 {
+            let (count, still_listening) = drain_and_emit_voice_events(&app);
+            if count == 0 && !still_listening {
+                break;
+            }
+        }
         Ok(voice_models::voice_system_status(&app_data_dir))
     })
     .await
@@ -1673,6 +1723,7 @@ async fn voice_stop_listening(
 
 #[tauri::command]
 fn voice_release_resources() -> Result<(), String> {
+    VOICE_EVENT_PUMP_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     mobile_bridge::android_voice_release_resources();
     Ok(())
 }
@@ -1698,6 +1749,7 @@ async fn voice_translate_utterance(
 async fn voice_inject_wav_test(
     wav_path: String,
     direction: String,
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<VoiceInjectWavTestResult, String> {
     let app_data_dir = {
@@ -1707,6 +1759,14 @@ async fn voice_inject_wav_test(
     tauri::async_runtime::spawn_blocking(move || {
         let payload = voice_models::resolve_inject_wav_payload(&app_data_dir, &direction, &wav_path)?;
         let resp = mobile_bridge::android_voice_inject_wav(payload)?;
+        // Drain & emit queued Kotlin voice events (vad level/stage/segment/diagnostic/state)
+        // through the exact same Rust -> WebView event path used by live microphone capture.
+        for _ in 0..8 {
+            let (count, _) = drain_and_emit_voice_events(&app);
+            if count == 0 {
+                break;
+            }
+        }
         let mut translated_segments = Vec::with_capacity(resp.segments.len());
         for seg in resp.segments {
             match translate::translate_voice_offline(&app_data_dir, &seg.text, &seg.direction) {

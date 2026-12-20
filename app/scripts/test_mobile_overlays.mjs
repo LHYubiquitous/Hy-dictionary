@@ -61,6 +61,7 @@ try {
   const proguard = fs.readFileSync(a1.proguardPath, "utf8");
   assert.match(proguard, /-keep class dev\.hy\.dictionary\.HyCt2Engine/);
   assert.match(proguard, /-keep class dev\.hy\.dictionary\.HyVoiceEngine/);
+  assert.match(proguard, /-keep class dev\.hy\.dictionary\.VoiceEventQueue/);
   assert.match(proguard, /-keep class com\.k2fsa\.sherpa\.onnx\.\*\*/);
   assert.match(proguard, /@app\.tauri\.annotation\.TauriPlugin/);
   assert.match(proguard, /@app\.tauri\.annotation\.Command/);
@@ -83,6 +84,8 @@ try {
   assert.match(pluginKt, /@InvokeArg\s+class KeepScreenOnArgs/);
   assert.match(pluginKt, /@Command\s+fun setKeepScreenOn\(invoke: Invoke\)/);
   assert.match(pluginKt, /@Command\s+fun voiceStartListening\(invoke: Invoke\)/);
+  assert.match(pluginKt, /@Command\s+fun voiceDrainEvents\(invoke: Invoke\)/);
+  assert.match(pluginKt, /object VoiceEventQueue/);
   assert.match(pluginKt, /@Command\s+fun voiceInjectWav\(invoke: Invoke\)/);
   assert.match(pluginKt, /if \(!isDebuggableBuild\(\)\)/);
   assert.match(pluginKt, /@Command\s+fun voiceSpeakText\(invoke: Invoke\)/);

@@ -182,6 +182,51 @@ pub struct AndroidVoiceInjectWavResponse {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AndroidVoiceEventDto {
+    #[serde(rename = "type")]
+    pub event_type: String,
+    pub direction: String,
+    pub asr_lang: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speaking: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peak: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample_rate: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub utterance_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[cfg(target_os = "android")]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceDrainResponse {
+    #[serde(default)]
+    events: Vec<AndroidVoiceEventDto>,
+    #[serde(default)]
+    listening: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AndroidVoiceTtsOutcome {
     pub ok: bool,
     #[serde(default)]
@@ -541,6 +586,27 @@ pub fn android_voice_release_resources() {
                 serde_json::json!({}),
             );
         }
+    }
+}
+
+/// Drains queued Kotlin voice events so Rust can emit them via `app.emit("hy-voice-event", ...)`.
+pub fn android_voice_drain_events() -> (Vec<AndroidVoiceEventDto>, bool) {
+    #[cfg(target_os = "android")]
+    {
+        let Some(handle) = ANDROID_HANDLE.get() else {
+            return (Vec::new(), false);
+        };
+        match handle.run_mobile_plugin::<VoiceDrainResponse>(
+            "voiceDrainEvents",
+            serde_json::json!({}),
+        ) {
+            Ok(resp) => (resp.events, resp.listening),
+            Err(_) => (Vec::new(), false),
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        (Vec::new(), false)
     }
 }
 
