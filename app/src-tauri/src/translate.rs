@@ -983,6 +983,26 @@ where
     Err(host_errors.join("; "))
 }
 
+#[cfg(any(test, target_os = "android"))]
+fn prepare_argos_model_partial(
+    model_file: &Path,
+    model_url: &str,
+) -> Result<std::path::PathBuf, String> {
+    let origin_file = model_file.with_extension("origin");
+    let mut hash = crate::dict_packs::Sha256::new();
+    hash.update(model_url.as_bytes());
+    let origin = hash.finalize_hex();
+    if model_file.exists()
+        && std::fs::read_to_string(&origin_file).ok().as_deref() != Some(origin.as_str())
+    {
+        std::fs::remove_file(model_file)
+            .map_err(|e| format!("Failed to reset model partial from another host: {e}"))?;
+    }
+    std::fs::write(&origin_file, origin)
+        .map_err(|e| format!("Failed to record model download host: {e}"))?;
+    Ok(origin_file)
+}
+
 fn check_model_cancel(cancel: Option<&AtomicBool>) -> Result<(), String> {
     if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
         Err(crate::http::DOWNLOAD_CANCELLED_ERR.to_owned())
@@ -2701,6 +2721,7 @@ where
             ),
         );
         let model_file = app_data_dir.join(format!(".dl-{}", spec.filename));
+        let origin_file = model_file.with_extension("origin");
         let model_urls = build_argos_model_urls(spec.filename, custom_mirror);
         let dl_outcome = download_across_argos_hosts(
             &model_urls,
@@ -2716,14 +2737,12 @@ where
                         ),
                     );
                 }
+                prepare_argos_model_partial(&model_file, model_url)?;
                 let mut last_emitted_bytes: u64 = 0;
-                crate::http::download_to_file_with_progress(
+                crate::http::download_argos_model_with_progress(
                     model_url,
                     &model_file,
-                    45,
                     256 * 1024 * 1024,
-                    false,
-                    None,
                     cancel.clone(),
                     |dl, total| {
                         if dl > 0
@@ -2765,6 +2784,7 @@ where
         if let Err(err) = dl_outcome {
             if err == crate::http::DOWNLOAD_CANCELLED_ERR {
                 let _ = std::fs::remove_file(&model_file);
+                let _ = std::fs::remove_file(&origin_file);
                 return Err(err);
             }
             // Keep partial `.dl-<filename>` on disk across transient errors so the next retry can resume.
@@ -2787,6 +2807,7 @@ where
         );
         let install_res = crate::argos_zip::install_argosmodel_archive_cancellable(app_data_dir, &model_file, true, cancel.as_deref());
         let _ = std::fs::remove_file(&model_file);
+        let _ = std::fs::remove_file(&origin_file);
         install_res?;
 
         check_model_cancel(cancel.as_deref())?;
@@ -5158,6 +5179,26 @@ mod tests {
         assert!(!custom_urls
             .iter()
             .any(|(_, u)| u.contains("github.com/argosopentech/argospm-index")));
+    }
+
+    #[test]
+    fn model_partial_resumes_only_from_its_original_host() {
+        let dest = std::env::temp_dir().join(format!(
+            "hy-model-origin-{}-{}.argosmodel",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let source = prepare_argos_model_partial(&dest, "https://first.example/model").unwrap();
+        std::fs::write(&dest, b"partial bytes").unwrap();
+        prepare_argos_model_partial(&dest, "https://first.example/model").unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"partial bytes");
+        prepare_argos_model_partial(&dest, "https://second.example/model").unwrap();
+        assert!(!dest.exists());
+        assert!(!std::fs::read_to_string(&source).unwrap().contains("second.example"));
+        let _ = std::fs::remove_file(source);
     }
 
     #[test]

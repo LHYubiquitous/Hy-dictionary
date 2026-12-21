@@ -1,6 +1,13 @@
 # Project status
 
-Updated: 2026-12-20 (Asia/Shanghai). Latest: Android real-time offline RU↔ZH & ZH↔RU voice translation (Sherpa-ONNX + Silero VAD + Argos CT2) implemented and verified end-to-end offline on local Android AVD.
+Updated: 2026-12-21 (Asia/Shanghai). Latest: Owner physical Android device verification of offline RU↔ZH & ZH↔RU voice translation (`f8f75bc`) passed; ported PR #18 (`7843ce0`) bounded stalled-download failover & host-isolated resumable partials onto PR #20 (`feat/android-offline-voice-ru-zh`) and hardened `voice_models.rs` consistently.
+
+## 2026-12-21: Real-device Android voice pass & bounded model-download failover port (`feat/android-offline-voice-ru-zh`)
+
+- **Physical Android phone verification (owner, signed CI Release APK `f8f75bc`, run `50624961024`)**: Offline RU↔ZH & ZH↔RU live microphone voice translation and the live 12-bar audio level meter passed on real hardware.
+- **Ported PR #18 `7843ce0` (`app/src-tauri/src/http.rs`, `app/src-tauri/src/translate.rs`)**: Added `DownloadPolicy::argos_model()` (15 s request/first-byte timeout, 1 zero-progress retry per host, preserving 45 s streaming idle timeout once bytes flow) and hashed `.origin` host markers (`prepare_argos_model_partial`) so stalled Argos hosts (`argos-net.com` / `data.argosopentech.com` / custom mirror) fail over promptly instead of hanging at 0%/2% for minutes, while partial `.dl-*` files resume only against their original host. Intentionally did NOT port `0efa7da` (unrelated UI/0.3.6 bump).
+- **Voice model download audit & hardening (`app/src-tauri/src/voice_models.rs`)**: Found two matching gaps (`install_voice_model_cancellable` used the 45 s × 6-attempt policy and lacked per-host `.origin` isolation). Updated `voice_models.rs` to use `download_argos_model_with_progress` (15 s first-byte bound, 1 zero-progress retry, 45 s streaming idle) and hashed `.origin` host isolation (`prepare_voice_model_partial`), leaving all pinned upstream URLs and SHA-256 digests unchanged.
+- **Local verification (macOS Apple Silicon, project-local Rust 1.97.1 `--locked --offline`, non-iCloud `CARGO_TARGET_DIR`)**: `core` 48/48, `app/src-tauri` lib 104/104 (including `model_download_bounds_wait_for_first_byte`, `model_partial_resumes_only_from_its_original_host`, and `voice_model_partial_resumes_only_from_its_original_host`), `cd app && npm test` (235 DOM IDs + zero-`innerHTML` + overlays), `test_open_dict_ui.mjs` 9/9, `extension` 34/34, and `git diff --check` passed. Android arm64 APK build delegated to GitHub Actions Mobile CI (Kotlin/Android files unchanged).
 
 ## 2026-12-20: Android real-time offline RU↔ZH & ZH↔RU voice translation (`feat/android-offline-voice-ru-zh`)
 

@@ -5,7 +5,7 @@
 //! (`.tar.bz2`, `.onnx`) with zero network access.
 
 use crate::dict_packs::Sha256;
-use crate::http::{download_to_file_with_progress, DOWNLOAD_CANCELLED_ERR};
+use crate::http::{download_argos_model_with_progress, DOWNLOAD_CANCELLED_ERR};
 use crate::mobile_bridge::{
     AndroidVoiceInjectWavPayload, AndroidVoiceRuntimeStatus, AndroidVoiceStartPayload,
 };
@@ -22,7 +22,6 @@ pub const VOICE_MODEL_ASR_ZH: &str = "asr-zh";
 
 const MAX_TAR_ENTRIES: usize = 512;
 const MAX_TAR_EXTRACTED_BYTES: u64 = 600 * 1024 * 1024;
-const VOICE_DOWNLOAD_IDLE_TIMEOUT_SECS: u64 = 45;
 
 #[derive(Debug, Clone, Copy)]
 pub struct VoiceModelSpec {
@@ -675,6 +674,30 @@ fn unpack_and_activate_voice_file(
     Ok(())
 }
 
+fn voice_partial_origin_path(dl_path: &Path) -> PathBuf {
+    let mut os = dl_path.as_os_str().to_os_string();
+    os.push(".origin");
+    PathBuf::from(os)
+}
+
+/// Ensures a resumable `.dl-<filename>` voice model partial is only resumed against
+/// the exact URL that originally wrote it, resetting stale bytes on host/mirror switch.
+fn prepare_voice_model_partial(dl_path: &Path, model_url: &str) -> Result<PathBuf, String> {
+    let origin_file = voice_partial_origin_path(dl_path);
+    let mut hash = Sha256::new();
+    hash.update(model_url.as_bytes());
+    let origin = hash.finalize_hex();
+    if dl_path.exists()
+        && std::fs::read_to_string(&origin_file).ok().as_deref() != Some(origin.as_str())
+    {
+        std::fs::remove_file(dl_path)
+            .map_err(|e| format!("Failed resetting voice model partial from another host: {e}"))?;
+    }
+    std::fs::write(&origin_file, origin)
+        .map_err(|e| format!("Failed recording voice model download host: {e}"))?;
+    Ok(origin_file)
+}
+
 /// Downloads, SHA-256 verifies, extracts, and atomically installs a voice model pack.
 pub fn install_voice_model_cancellable<F>(
     app_data_dir: &Path,
@@ -694,6 +717,7 @@ where
     std::fs::create_dir_all(&root)
         .map_err(|e| format!("Failed creating voice_models directory: {e}"))?;
     let dl_path = root.join(format!(".dl-{}", spec.filename));
+    let origin_file = voice_partial_origin_path(&dl_path);
     let urls = build_voice_model_urls(spec, custom_mirror);
     let max_bytes = spec.expected_bytes.saturating_add(64 * 1024 * 1024);
 
@@ -702,6 +726,7 @@ where
 
     for (host, url) in &urls {
         check_cancel(cancel.as_deref())?;
+        prepare_voice_model_partial(&dl_path, url)?;
         on_progress(VoiceModelProgressEvent {
             model_id: spec.id.to_owned(),
             stage: "downloading".to_owned(),
@@ -712,13 +737,10 @@ where
         });
 
         let mut last_emit_bytes = 0u64;
-        match download_to_file_with_progress(
+        match download_argos_model_with_progress(
             url,
             &dl_path,
-            VOICE_DOWNLOAD_IDLE_TIMEOUT_SECS,
             max_bytes,
-            false,
-            None,
             cancel.clone(),
             |done, total| {
                 let effective_total = total.or(Some(spec.expected_bytes));
@@ -757,6 +779,7 @@ where
             Err(err) => {
                 if err == DOWNLOAD_CANCELLED_ERR {
                     let _ = std::fs::remove_file(&dl_path);
+                    let _ = std::fs::remove_file(&origin_file);
                     return Err(err);
                 }
                 last_errors.push(format!("{host}: {err}"));
@@ -780,6 +803,7 @@ where
 
     if !sha256_matches_spec(spec, &actual_sha) {
         let _ = std::fs::remove_file(&dl_path);
+        let _ = std::fs::remove_file(&origin_file);
         return Err(format!(
             "SHA-256 verification failed for {} (expected {}, got {}).",
             spec.filename, spec.sha256, actual_sha
@@ -804,6 +828,7 @@ where
         cancel.as_deref(),
     );
     let _ = std::fs::remove_file(&dl_path);
+    let _ = std::fs::remove_file(&origin_file);
     install_res?;
 
     on_progress(VoiceModelProgressEvent {
@@ -869,7 +894,8 @@ pub fn remove_voice_model(app_data_dir: &Path, model_id: &str) -> Result<VoiceSy
             .map_err(|e| format!("Failed removing voice model `{}`: {e}", spec.id))?;
     }
     let partial = voice_models_root(app_data_dir).join(format!(".dl-{}", spec.filename));
-    let _ = std::fs::remove_file(partial);
+    let _ = std::fs::remove_file(&partial);
+    let _ = std::fs::remove_file(voice_partial_origin_path(&partial));
     Ok(voice_system_status(app_data_dir))
 }
 
@@ -1099,6 +1125,45 @@ mod tests {
         assert_eq!(zh.model_kind, "sense-voice-zh");
         assert!(zh.model_path.ends_with("model.int8.onnx"));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn voice_model_partial_resumes_only_from_its_original_host() {
+        let dir = std::env::temp_dir().join(format!(
+            "hy-voice-origin-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dl = dir.join(".dl-silero_vad.onnx");
+        let origin = prepare_voice_model_partial(
+            &dl,
+            "https://mirror.example/secret-token/silero_vad.onnx",
+        )
+        .unwrap();
+        std::fs::write(&dl, b"partial-voice-bytes").unwrap();
+        // Same host keeps partial bytes for Range resume
+        prepare_voice_model_partial(
+            &dl,
+            "https://mirror.example/secret-token/silero_vad.onnx",
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&dl).unwrap(), b"partial-voice-bytes");
+        // Switching to official GitHub host resets stale partial bytes and hashes URL
+        prepare_voice_model_partial(
+            &dl,
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
+        )
+        .unwrap();
+        assert!(!dl.exists());
+        let recorded = std::fs::read_to_string(&origin).unwrap();
+        assert_eq!(recorded.len(), 64);
+        assert!(!recorded.contains("mirror.example"));
+        assert!(!recorded.contains("github.com"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
