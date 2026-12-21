@@ -24,9 +24,30 @@ class MainActivity : TauriActivity() {
         KeepScreenOnStore.attach(this)
     }
 
+    override fun onStop() {
+        if (HyVoiceEngine.isListening()) {
+            HyVoiceEngine.stopListening()
+        }
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        if (isFinishing) {
+            HyVoiceEngine.shutdown()
+        } else if (HyVoiceEngine.isListening()) {
+            HyVoiceEngine.stopListening()
+        }
         KeepScreenOnStore.detach(this)
         super.onDestroy()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        VoicePermissionStore.onResult(requestCode, permissions, grantResults, this)
     }
 
     override fun onNewIntent(intent: Intent) {

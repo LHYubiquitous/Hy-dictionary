@@ -96,3 +96,23 @@ All reported permissive license expressions compatible with redistribution.
 ### Optional online & offline model endpoints (never bundled in repo or APK)
 - **Argos `.argosmodel` packs (1.9)**: User-triggered on-demand download (with custom mirror URL support + multi-host fallback across `data.argosopentech.com`, `www.argosopentech.com`, `argos-net.com`, and `github.com/argosopentech/argospm-index`) or 100% offline local `.argosmodel` file import. Model archives are never committed to Git or bundled in the APK.
 - **Yandex Cloud Translate API v2** (`https://translate.api.cloud.yandex.net/translate/v2/translate`): Opt-in online provider (`kind: "yandex"`) using user-supplied API key / IAM token stored in OS credential storage (`AndroidKeyStore` / Keychain / Credential Manager). Zero third-party SDK bundled.
+
+## Android offline real-time voice translation (`feat/android-offline-voice-ru-zh`), macOS, 2026-12-20
+
+### Bundled Android native runtime (`arm64-v8a` only, extracted from pinned official AAR during Android build)
+- [`k2-fsa/sherpa-onnx` v2.0.4](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.4) (`sherpa-onnx-static-link-onnxruntime-2.0.4.aar`, SHA-256 `0a8a733aeec4da28f0a22375606ee1c7d8b9c7125babd707a9a0d4e3a3975087`): `Apache-2.0`. Only `classes.jar` (263 KB) and `jni/arm64-v8a/libsherpa-onnx-jni.so` (26.5 MB uncompressed, ~9.8 MB compressed) are staged into Tauri's generated Android project by `app/scripts/fetch_android_sherpa.sh` after SHA-256 verification. Zero GPL/AGPL components.
+- [`microsoft/onnxruntime`](https://github.com/microsoft/onnxruntime/blob/main/LICENSE) (statically linked inside `libsherpa-onnx-jni.so`): `MIT`.
+- Android system `android.speech.tts.TextToSpeech`: OS platform API only; zero third-party TTS weights or binaries bundled.
+
+### Newly added Rust dependencies (`app/src-tauri/Cargo.toml` / `app/src-tauri/Cargo.lock`)
+- `bzip2 0.6.1`: `MIT OR Apache-2.0` — pure-Rust streaming `.tar.bz2` decompression for verified Sherpa-ONNX ASR archives.
+- `libbz2-rs-sys 0.2.8`: `bzip2-1.0.6` (BSD-like permissive license) — pure-Rust default backend for `bzip2 0.6.1` (zero C dependencies, zero cross-compilation toolchain requirements).
+
+### On-demand offline voice models (NEVER committed to Git or bundled in APK)
+All voice models are downloaded only on explicit user action or imported locally offline, with exact SHA-256 verification before atomic activation:
+
+| Model ID | Upstream Asset & Release URL | Size (bytes) | Pinned SHA-256 | License & Attribution |
+| --- | --- | ---: | --- | --- |
+| `silero-vad` | [`silero_vad.onnx`](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx) | 643,854 | `9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6` | `MIT` ([`snakers4/silero-vad`](https://github.com/snakers4/silero-vad/blob/master/LICENSE)) |
+| `asr-ru` | [`sherpa-onnx-nemo-transducer-giga-am-v2-russian-2025-04-19.tar.bz2`](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-transducer-giga-am-v2-russian-2025-04-19.tar.bz2) | 172,422,327 | `6c4bec4c4a70961fc4ec583bf5506089480a9a649c1816ef96b6e4fb8338cd71` | `MIT` ([`salute-developers/GigaAM`](https://github.com/salute-developers/GigaAM/blob/main/LICENSE)) |
+| `asr-zh` | [`sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2`](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2) | 163,002,883 | `7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e` | Code `MIT` ([`FunAudioLLM/SenseVoice`](https://github.com/FunAudioLLM/SenseVoice/blob/main/LICENSE)); Weights `FunASR Model Open Source License Agreement v1.1` ([`modelscope/FunASR/MODEL_LICENSE`](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE), free to use/copy/modify/share with attribution; non-OSI clause 4.2 noted — never redistributed in repo/APK). Official Mandarin ITN + punctuation build (`2024-07-17`; the newer `2025-09-09` build is a Cantonese-finetuned variant without Mandarin punctuation and is accepted only as an alternate offline import hash). Evaluated `sherpa-onnx-paraformer-zh-small-2024-03-09` (77.9 MB) as an alternative: it shares the same Alibaba FunASR `MODEL_LICENSE` and lacks built-in punctuation/ITN needed by Argos `zh→en→ru` segmentation, so SenseVoice int8 was retained with strict single-recognizer lazy load/unload (`HyVoiceEngine`) to prevent Android OOM alongside Argos CT2. |

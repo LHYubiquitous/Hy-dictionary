@@ -51,35 +51,68 @@ document.addEventListener('keydown', (ev) => {
   }
 });
 
+function buildPopupSvg(kind) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('aria-hidden', 'true');
+  if (kind === 'check') {
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', 'M3.2 8.4 6.5 11.6 12.8 4.6');
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '1.8');
+    path.setAttribute('stroke-linecap', 'round');
+    path.setAttribute('stroke-linejoin', 'round');
+    svg.append(path);
+    return svg;
+  }
+  const rect = document.createElementNS(ns, 'rect');
+  rect.setAttribute('x', '5');
+  rect.setAttribute('y', '5');
+  rect.setAttribute('width', '8.5');
+  rect.setAttribute('height', '9');
+  rect.setAttribute('rx', '1.5');
+  rect.setAttribute('fill', 'none');
+  rect.setAttribute('stroke', 'currentColor');
+  rect.setAttribute('stroke-width', '1.4');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', 'M3 10.5V3.2A1.2 1.2 0 0 1 4.2 2h6.3');
+  path.setAttribute('fill', 'none');
+  path.setAttribute('stroke', 'currentColor');
+  path.setAttribute('stroke-width', '1.4');
+  path.setAttribute('stroke-linecap', 'round');
+  svg.append(rect, path);
+  return svg;
+}
+
 function renderTranslationCard(tr) {
   const box = document.createElement('div');
   box.className = 'pop-tr-box';
 
-  const head = document.createElement('div');
-  head.className = 'pop-tr-head';
-  const tag = document.createElement('span');
-  tag.className = 'pop-tr-tag';
-  const dir = (tr.source_lang && tr.target_lang)
-    ? `${tr.source_lang.toUpperCase()} → ${tr.target_lang.toUpperCase()} · `
-    : '';
-  tag.textContent = `${dir}${tr.provider} · ${tr.network}`;
-  head.append(tag);
-
   if (tr.translation) {
+    const head = document.createElement('div');
+    head.className = 'pop-tr-head';
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
     copyBtn.className = 'pop-copy-btn';
-    copyBtn.textContent = 'Copy';
+    copyBtn.setAttribute('aria-label', 'Copy translation');
+    copyBtn.title = 'Copy translation';
+    copyBtn.append(buildPopupSvg('copy'));
     copyBtn.addEventListener('click', async () => {
       try {
         await invoke('write_clipboard', { text: tr.translation });
-        copyBtn.textContent = 'Copied';
-        setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1200);
+        copyBtn.classList.add('copied');
+        copyBtn.replaceChildren(buildPopupSvg('check'));
+        setTimeout(() => {
+          copyBtn.classList.remove('copied');
+          copyBtn.replaceChildren(buildPopupSvg('copy'));
+        }, 1200);
       } catch (_) {}
     });
     head.append(copyBtn);
+    box.append(head);
   }
-  box.append(head);
 
   if (tr.translation && Array.isArray(tr.segments) && tr.segments.length > 1) {
     for (const seg of tr.segments) {
@@ -243,21 +276,40 @@ async function runPopupLookup(rawQuery) {
       bodyEl.append(renderTopDictHit(res.hits));
       sourceEl.textContent = res.hits[0].source_name;
     } else if (!isMultiWord) {
-      const none = document.createElement('div');
-      none.className = 'pop-muted';
-      none.textContent = `No dictionary result for “${query}”. Click “Open in New Tab ↗” to ask AI.`;
-      bodyEl.append(none);
-      sourceEl.textContent = 'No local match';
+      const card = document.createElement('div');
+      card.className = 'pop-empty-card';
+      const title = document.createElement('strong');
+      title.textContent = `No entry for “${query}”`;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pop-primary-btn';
+      btn.textContent = 'Open in Main Window ↗';
+      btn.addEventListener('click', () => {
+        invoke('open_in_main_tab', { query }).catch(() => {});
+      });
+      card.append(title, btn);
+      bodyEl.append(card);
+      sourceEl.textContent = 'No match';
     } else {
       sourceEl.textContent = 'Phrase translation';
     }
   } catch (e) {
     if (id !== reqSeq) return;
     bodyEl.replaceChildren();
+    const card = document.createElement('div');
+    card.className = 'pop-empty-card';
+    const title = document.createElement('strong');
+    title.textContent = 'Lookup could not complete';
     const err = document.createElement('div');
     err.className = 'pop-muted';
-    err.textContent = `Lookup error: ${e}`;
-    bodyEl.append(err);
+    err.textContent = String(e);
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'pop-primary-btn';
+    retryBtn.textContent = 'Retry';
+    retryBtn.addEventListener('click', () => runPopupLookup(query));
+    card.append(title, err, retryBtn);
+    bodyEl.append(card);
   }
 }
 
