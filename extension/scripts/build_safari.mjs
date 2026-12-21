@@ -28,6 +28,21 @@ export const APP_NAME = "Hy-dictionary for Safari";
 export const BUNDLE_ID = "dev.hy.dictionary.safari";
 const REPO_ROOT = path.resolve(EXT_ROOT, "..");
 
+export function verifyDmg(dmgPath, run = spawnSync, wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)) {
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    const result = run("hdiutil", ["verify", dmgPath], { encoding: "utf8" });
+    if (result.stdout) process.stdout.write(result.stdout);
+    if (result.stderr) process.stderr.write(result.stderr);
+    if (result.error) throw result.error;
+    if (result.status === 0) return;
+    const output = `${result.stdout || ""}\n${result.stderr || ""}`;
+    if (attempt === 5 || !output.includes("Resource temporarily unavailable")) {
+      throw new Error(`hdiutil verify failed with status ${result.status}: ${output.trim()}`);
+    }
+    wait(2000 * attempt);
+  }
+}
+
 export function parseArgs(argv) {
   const opts = {
     verifyXcodebuild: false,
@@ -570,7 +585,7 @@ function packageMacosBuild({ xcodeproj, version, macosOnly, outDir, distDir }) {
     ["create", "-volname", APP_NAME, "-srcfolder", dmgStaging, "-ov", "-format", "UDZO", dmgPath],
     { stdio: "inherit" }
   );
-  execFileSync("hdiutil", ["verify", dmgPath], { stdio: "inherit" });
+  verifyDmg(dmgPath);
 
   console.log(`Packaged macOS Safari Web Extension:`);
   console.log(`  - ZIP: ${path.relative(process.cwd(), zipPath)} (${fs.statSync(zipPath).size} bytes)`);
