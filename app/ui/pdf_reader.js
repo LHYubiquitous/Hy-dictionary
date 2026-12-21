@@ -197,11 +197,11 @@
       const empty = document.createElement('div');
       empty.className = 'ws-error-box';
       const msg = document.createElement('div');
-      msg.textContent = '本页无文字层，可送入照片翻译识别。';
+      msg.textContent = 'No selectable text layer on this PDF page (scanned image). Send this page to Photo Translate for OCR.';
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn-sm btn-primary';
-      btn.textContent = '📷 将本页送入照片翻译';
+      btn.textContent = 'Send Page to Photo Translate';
       btn.addEventListener('click', sendCurrentCanvasToPhoto);
       empty.append(msg, btn);
       pdfBiList.append(empty);

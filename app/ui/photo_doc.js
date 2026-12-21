@@ -18,10 +18,14 @@
   const docBackBtn = document.getElementById('doc-back');
 
   // Photo Translate DOM
+  const photoGrid = document.getElementById('photo-grid');
   const photoEngineBadge = document.getElementById('photo-engine-badge');
   const photoEngineSel = document.getElementById('photo-engine');
+  const photoProfileField = document.getElementById('photo-profile-field');
   const photoProfileSel = document.getElementById('photo-profile');
   const photoLangSel = document.getElementById('photo-lang');
+  const photoKeyBanner = document.getElementById('photo-key-banner');
+  const photoOutputPane = document.getElementById('photo-output-pane');
   const photoDropzone = document.getElementById('photo-dropzone');
   const photoFileInput = document.getElementById('photo-file-input');
   const photoCameraInput = document.getElementById('photo-camera-input');
@@ -48,6 +52,7 @@
   const photoFoot = document.getElementById('photo-foot');
 
   // Document Translate DOM
+  const docActiveControls = document.getElementById('doc-active-controls');
   const docFileInput = document.getElementById('doc-file-input');
   const docImportBtn = document.getElementById('doc-import-btn');
   const docLangSel = document.getElementById('doc-lang');
@@ -81,8 +86,13 @@
   function setWorkspace(name, fromPopstate = false) {
     const prev = activeWorkspace;
     activeWorkspace = name;
+    if (name !== 'dict') {
+      window.__hyVoice?.hideWorkspace?.();
+    }
     clearDragHighlights();
     hidePopover();
+    ui.setHeaderCollapsed?.(false);
+    document.body.classList.toggle('workspace-active', name !== 'dict');
     dictView.classList.toggle('hidden', name !== 'dict');
     photoView.classList.toggle('hidden', name !== 'photo');
     docView.classList.toggle('hidden', name !== 'doc');
@@ -138,10 +148,44 @@
     return `${p.id}|${p.base_url || ''}|${p.model || ''}|${p.has_api_key ? '1' : '0'}`;
   }
 
+  function syncPhotoOutputVisibility() {
+    const hasOutput = Boolean(photoDataUrl || photoRes || (photoStatus.textContent || '').trim());
+    photoOutputPane?.classList.toggle('hidden', !hasOutput);
+    photoGrid?.classList.toggle('photo-grid-idle', !hasOutput);
+  }
+
+  function renderPhotoIdleGuidance() {
+    if (photoKeyBanner) {
+      photoKeyBanner.replaceChildren();
+      const isNative = isUsingNativePhotoOcr();
+      const cfg = ui.getAiConfig?.();
+      const activeProf = (cfg?.profiles || []).find((p) => p.id === (photoProfileSel.value || cfg?.active_profile_id));
+      const isLocalUrl = (u) => /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0|192\.168\.|10\.)/i.test((u || '').trim());
+      const needsKey = !isNative && activeProf && !activeProf.has_api_key && !isLocalUrl(activeProf.base_url);
+      if (needsKey) {
+        const warn = document.createElement('span');
+        warn.className = 'status-pill warn';
+        warn.textContent = `${activeProf.name} needs key`;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn-sm btn-primary';
+        btn.textContent = 'Set Key';
+        btn.addEventListener('click', () => openSettings('ai'));
+        photoKeyBanner.append(warn, btn);
+        photoKeyBanner.classList.remove('hidden');
+      } else {
+        photoKeyBanner.classList.add('hidden');
+      }
+    }
+    syncPhotoOutputVisibility();
+  }
+
   function syncPhotoEngineControls() {
     const isNative = isUsingNativePhotoOcr();
     photoProfileSel.classList.toggle('hidden', isNative);
+    photoProfileField?.classList.toggle('hidden', isNative);
     photoEngineBadge.textContent = isNative ? 'Offline OCR' : 'Vision AI';
+    renderPhotoIdleGuidance();
   }
 
   function syncPlatformInfo(info) {
@@ -151,7 +195,7 @@
     hasNativeOcr = Boolean(info.has_native_ocr);
     if (isMobilePlatform) {
       if (photoEmptyTitle) photoEmptyTitle.textContent = 'Choose or take a photo';
-      if (docEmptyTitle) docEmptyTitle.textContent = 'Choose a PDF, Markdown, TXT, or HTML file';
+      if (docEmptyTitle) docEmptyTitle.textContent = 'Choose a document';
       // MIUI / Android SAF often grays out .md files when strict MIME accept filters are set;
       // openDocumentFromFileObject still validates extensions safely.
       if (info && info.os === 'android' && docFileInput) {
@@ -187,6 +231,7 @@
   });
   photoProfileSel.addEventListener('change', () => {
     lastSyncedVlmSig = photoVlmProfileSig(ui.getAiConfig(), photoProfileSel.value);
+    renderPhotoIdleGuidance();
     if (photoDataUrl && !isUsingNativePhotoOcr()) runPhotoTranslate();
   });
   photoLangSel.addEventListener('change', () => {
@@ -225,6 +270,7 @@
     }
     const nextSig = photoVlmProfileSig(config, photoProfileSel.value);
     lastSyncedVlmSig = nextSig;
+    renderPhotoIdleGuidance();
     if (
       prevSig !== null &&
       nextSig !== prevSig &&
@@ -328,6 +374,7 @@
     photoRunBtn.textContent = 'Recognize & Translate';
     photoRunBtn.classList.remove('hidden');
     photoStopBtn.classList.add('hidden');
+    syncPhotoOutputVisibility();
     setWorkspace('photo');
   }
 
@@ -369,9 +416,11 @@
         photoStatus.textContent = /\.svg$/i.test(name)
           ? 'SVG images are not supported for photo translation.'
           : 'Please select a JPEG, PNG, or WebP image.';
+        syncPhotoOutputVisibility();
         return;
       }
       photoStatus.textContent = 'Preparing image locally…';
+      syncPhotoOutputVisibility();
       const raw = await invoke('load_local_photo_bytes', { path: picked });
       const u8 = raw instanceof Uint8Array
         ? raw
@@ -411,9 +460,11 @@
       photoRunBtn.textContent = 'Recognize & Translate';
       photoRunBtn.classList.remove('hidden');
       photoStopBtn.classList.add('hidden');
+      syncPhotoOutputVisibility();
     } catch (e) {
       if (loadId !== photoReqId) return;
       photoStatus.textContent = String(e.message || e);
+      syncPhotoOutputVisibility();
     }
   }
 
@@ -439,6 +490,7 @@
     photoOutput.replaceChildren();
     photoFoot.classList.add('hidden');
     photoStatus.textContent = '';
+    renderPhotoIdleGuidance();
   }
 
   photoPickBtn.addEventListener('click', () => photoFileInput.click());
@@ -639,8 +691,7 @@
       photoOutput.append(card);
     });
 
-    photoFoot.textContent = `${photoRes.provenance} · ${photoRes.profile_name} (${photoRes.model})${photoRes.cached ? ' · cached' : ''}`;
-    photoFoot.classList.remove('hidden');
+    photoFoot.classList.add('hidden');
   }
 
   async function runPhotoTranslate() {
@@ -656,6 +707,7 @@
     photoRunBtn.classList.add('hidden');
     photoStopBtn.classList.remove('hidden');
     photoStatus.textContent = native && photoOcrRes ? 'Translating recognized text…' : 'Recognizing text…';
+    syncPhotoOutputVisibility();
     if (!photoOcrRes) photoOutput.replaceChildren();
     photoFoot.classList.add('hidden');
     const started = Date.now();
@@ -751,13 +803,15 @@
     photoRunBtn.classList.remove('hidden');
   });
 
+  function flashCopyBtn(btn) {
+    btn.classList.add('copied');
+    setTimeout(() => { btn.classList.remove('copied'); }, 1200);
+  }
+
   photoCopySrcBtn.addEventListener('click', () => {
     if (!photoRes?.source_text) return;
     copyText(photoRes.source_text).then((ok) => {
-      if (ok) {
-        photoCopySrcBtn.textContent = 'Copied ✓';
-        setTimeout(() => { photoCopySrcBtn.textContent = 'Copy Source'; }, 1200);
-      }
+      if (ok) flashCopyBtn(photoCopySrcBtn);
     }).catch(() => {});
   });
 
@@ -767,10 +821,7 @@
       .map((s) => (s.translation ? `${s.prefix}${s.source}\n${s.translation}` : `${s.prefix}${s.source}`))
       .join('\n\n');
     copyText(text).then((ok) => {
-      if (ok) {
-        photoCopyBiBtn.textContent = 'Copied ✓';
-        setTimeout(() => { photoCopyBiBtn.textContent = 'Copy Bilingual'; }, 1200);
-      }
+      if (ok) flashCopyBtn(photoCopyBiBtn);
     }).catch(() => {});
   });
 
@@ -969,6 +1020,11 @@
     el.append(wrap);
   }
 
+  function syncDocActiveControls() {
+    const hasDoc = Boolean(currentDoc || window.__hyPdfReader?.isActive?.());
+    docActiveControls?.classList.toggle('hidden', !hasDoc);
+  }
+
   function renderDocument() {
     docReader.replaceChildren();
     if (!currentDoc) {
@@ -977,6 +1033,7 @@
       docMetaBar.classList.add('hidden');
       docProgressWrap.classList.add('hidden');
       docTranslateAllBtn.disabled = true;
+      syncDocActiveControls();
       return;
     }
     docDropzone.classList.add('hidden');
@@ -984,6 +1041,7 @@
     docMetaBar.classList.remove('hidden');
     docTitleEl.textContent = currentDoc.title;
     docFormatPill.textContent = String(currentDoc.format || '').toUpperCase();
+    syncDocActiveControls();
 
     for (const block of currentDoc.blocks) {
       const el = document.createElement('div');
@@ -1021,6 +1079,7 @@
         docDropzone.classList.remove('hidden');
         docTranslateAllBtn.classList.remove('hidden');
       }
+      syncDocActiveControls();
       return;
     }
     try {
@@ -1058,6 +1117,7 @@
           docDropzone.classList.remove('hidden');
           docTranslateAllBtn.classList.remove('hidden');
         }
+        syncDocActiveControls();
         return;
       }
       const loaded = await invoke('load_text_document', {

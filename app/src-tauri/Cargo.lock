@@ -239,6 +239,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bzip2"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3a53fac24f34a81bc9954b5d6cfce0c21e18ec6959f44f56e8e90e4bb7c346c"
+dependencies = [
+ "libbz2-rs-sys",
+]
+
+[[package]]
 name = "cairo-rs"
 version = "0.22.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1435,7 +1444,7 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "hy-core"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "flate2",
  "mdictlib",
@@ -1446,8 +1455,9 @@ dependencies = [
 
 [[package]]
 name = "hy-dictionary-app"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
+ "bzip2",
  "flate2",
  "hy-core",
  "objc2-app-kit",
@@ -2015,6 +2025,12 @@ dependencies = [
  "gtk-sys",
  "libloading",
 ]
+
+[[package]]
+name = "libbz2-rs-sys"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d7ec35daa100c021d93d843dffb47767f7a042751403fccb254424fb4ba9252"
 
 [[package]]
 name = "libc"

@@ -1,6 +1,6 @@
 [package]
 name = "hy-dictionary-app"
-version = "0.3.5"
+version = "0.3.6"
 description = "Hy-dictionary cross-platform desktop and mobile app"
 authors = []
 license = "MIT"
@@ -25,9 +25,13 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls-no-p
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+bzip2 = "0.6"
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 hy-core = { path = "../../core" }
 whatlang = "0.18"
+
+[profile.dev.package.libbz2-rs-sys]
+opt-level = 3
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-global-shortcut = "2"
