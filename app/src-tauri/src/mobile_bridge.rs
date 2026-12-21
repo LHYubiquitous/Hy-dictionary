@@ -89,6 +89,158 @@ struct KeepScreenOnPayload {
     enabled: bool,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidVoiceRuntimeStatus {
+    pub sherpa_available: bool,
+    pub listening: bool,
+    pub active_model_lang: Option<String>,
+    pub direction: String,
+    pub mic_permission_granted: bool,
+    pub debug_wav_injection_allowed: bool,
+}
+
+impl Default for AndroidVoiceRuntimeStatus {
+    fn default() -> Self {
+        Self {
+            sherpa_available: false,
+            listening: false,
+            active_model_lang: None,
+            direction: "ru-zh".to_owned(),
+            mic_permission_granted: false,
+            debug_wav_injection_allowed: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidVoicePermissionStatus {
+    pub granted: bool,
+    pub should_show_rationale: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidVoiceStartPayload {
+    pub direction: String,
+    pub asr_lang: String,
+    pub model_kind: String,
+    pub vad_model_path: String,
+    pub encoder_path: String,
+    pub decoder_path: String,
+    pub joiner_path: String,
+    pub model_path: String,
+    pub tokens_path: String,
+    pub min_silence_duration: f32,
+    pub min_speech_duration: f32,
+    pub max_speech_duration: f32,
+    pub threshold: f32,
+    pub num_threads: u32,
+    pub enable_preview: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidVoiceInjectWavPayload {
+    pub wav_path: String,
+    pub direction: String,
+    pub asr_lang: String,
+    pub model_kind: String,
+    pub vad_model_path: String,
+    pub encoder_path: String,
+    pub decoder_path: String,
+    pub joiner_path: String,
+    pub model_path: String,
+    pub tokens_path: String,
+    pub min_silence_duration: f32,
+    pub min_speech_duration: f32,
+    pub max_speech_duration: f32,
+    pub threshold: f32,
+    pub num_threads: u32,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidVoiceSegmentDto {
+    pub utterance_id: u64,
+    pub direction: String,
+    pub asr_lang: String,
+    pub text: String,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidVoiceInjectWavResponse {
+    pub ok: bool,
+    pub direction: String,
+    pub asr_lang: String,
+    pub active_model_lang: Option<String>,
+    pub segments: Vec<AndroidVoiceSegmentDto>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidVoiceEventDto {
+    #[serde(rename = "type")]
+    pub event_type: String,
+    pub direction: String,
+    pub asr_lang: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speaking: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peak: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample_rate: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub utterance_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[cfg(target_os = "android")]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceDrainResponse {
+    #[serde(default)]
+    events: Vec<AndroidVoiceEventDto>,
+    #[serde(default)]
+    listening: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidVoiceTtsOutcome {
+    pub ok: bool,
+    #[serde(default)]
+    pub unavailable: bool,
+    pub message: Option<String>,
+}
+
+#[cfg(target_os = "android")]
+#[derive(serde::Serialize)]
+struct VoiceSpeakPayload<'a> {
+    text: &'a str,
+    lang: &'a str,
+}
+
 /// Initializes the `hy-mobile` Tauri plugin.
 /// On Android, attaches to Kotlin `dev.hy.dictionary.HyMobilePlugin`.
 pub fn init() -> tauri::plugin::TauriPlugin<tauri::Wry> {
@@ -305,6 +457,208 @@ pub fn android_ct2_clear_cache() {
     {
         if let Some(handle) = ANDROID_HANDLE.get() {
             let _ = handle.run_mobile_plugin::<OkResponse>("ct2ClearCache", serde_json::json!({}));
+        }
+    }
+}
+
+/// Returns live status of the Android Sherpa-ONNX offline voice engine (safe default on other platforms).
+pub fn android_voice_status() -> AndroidVoiceRuntimeStatus {
+    #[cfg(target_os = "android")]
+    {
+        let Some(handle) = ANDROID_HANDLE.get() else {
+            return AndroidVoiceRuntimeStatus::default();
+        };
+        handle
+            .run_mobile_plugin::<AndroidVoiceRuntimeStatus>("voiceStatus", serde_json::json!({}))
+            .unwrap_or_default()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        AndroidVoiceRuntimeStatus::default()
+    }
+}
+
+pub fn android_voice_permission_status() -> AndroidVoicePermissionStatus {
+    #[cfg(target_os = "android")]
+    {
+        let Some(handle) = ANDROID_HANDLE.get() else {
+            return AndroidVoicePermissionStatus {
+                granted: false,
+                should_show_rationale: false,
+            };
+        };
+        handle
+            .run_mobile_plugin::<AndroidVoicePermissionStatus>(
+                "voicePermissionStatus",
+                serde_json::json!({}),
+            )
+            .unwrap_or(AndroidVoicePermissionStatus {
+                granted: false,
+                should_show_rationale: false,
+            })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        AndroidVoicePermissionStatus {
+            granted: false,
+            should_show_rationale: false,
+        }
+    }
+}
+
+pub fn android_request_voice_permission() -> Result<AndroidVoicePermissionStatus, String> {
+    #[cfg(target_os = "android")]
+    {
+        let handle = ANDROID_HANDLE
+            .get()
+            .ok_or_else(|| "Android voice bridge is not initialized.".to_owned())?;
+        handle
+            .run_mobile_plugin::<AndroidVoicePermissionStatus>(
+                "requestVoicePermission",
+                serde_json::json!({}),
+            )
+            .map_err(|e| format!("Failed requesting microphone permission: {e}"))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Err("Offline Android voice permissions are only available on Android.".to_owned())
+    }
+}
+
+pub fn android_open_app_settings() -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let handle = ANDROID_HANDLE
+            .get()
+            .ok_or_else(|| "Android bridge is not initialized.".to_owned())?;
+        handle
+            .run_mobile_plugin::<OkResponse>("openAppSettings", serde_json::json!({}))
+            .map(|_| ())
+            .map_err(|e| format!("Failed opening Android app settings: {e}"))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Err("App settings shortcut is only available on Android.".to_owned())
+    }
+}
+
+pub fn android_voice_start_listening(payload: AndroidVoiceStartPayload) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let handle = ANDROID_HANDLE
+            .get()
+            .ok_or_else(|| "Android voice bridge is not initialized.".to_owned())?;
+        handle
+            .run_mobile_plugin::<OkResponse>("voiceStartListening", payload)
+            .map(|_| ())
+            .map_err(|e| format!("{e}"))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = payload;
+        Err("Offline Android voice translation is only available on Android.".to_owned())
+    }
+}
+
+pub fn android_voice_stop_listening() -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let handle = ANDROID_HANDLE
+            .get()
+            .ok_or_else(|| "Android voice bridge is not initialized.".to_owned())?;
+        handle
+            .run_mobile_plugin::<OkResponse>("voiceStopListening", serde_json::json!({}))
+            .map(|_| ())
+            .map_err(|e| format!("{e}"))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(())
+    }
+}
+
+pub fn android_voice_release_resources() {
+    #[cfg(target_os = "android")]
+    {
+        if let Some(handle) = ANDROID_HANDLE.get() {
+            let _ = handle.run_mobile_plugin::<OkResponse>(
+                "voiceReleaseResources",
+                serde_json::json!({}),
+            );
+        }
+    }
+}
+
+/// Drains queued Kotlin voice events so Rust can emit them via `app.emit("hy-voice-event", ...)`.
+pub fn android_voice_drain_events() -> (Vec<AndroidVoiceEventDto>, bool) {
+    #[cfg(target_os = "android")]
+    {
+        let Some(handle) = ANDROID_HANDLE.get() else {
+            return (Vec::new(), false);
+        };
+        match handle.run_mobile_plugin::<VoiceDrainResponse>(
+            "voiceDrainEvents",
+            serde_json::json!({}),
+        ) {
+            Ok(resp) => (resp.events, resp.listening),
+            Err(_) => (Vec::new(), false),
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        (Vec::new(), false)
+    }
+}
+
+pub fn android_voice_inject_wav(
+    payload: AndroidVoiceInjectWavPayload,
+) -> Result<AndroidVoiceInjectWavResponse, String> {
+    #[cfg(target_os = "android")]
+    {
+        let handle = ANDROID_HANDLE
+            .get()
+            .ok_or_else(|| "Android voice bridge is not initialized.".to_owned())?;
+        handle
+            .run_mobile_plugin::<AndroidVoiceInjectWavResponse>("voiceInjectWav", payload)
+            .map_err(|e| format!("{e}"))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = payload;
+        Err("Android debug WAV injection is only available on Android debug builds.".to_owned())
+    }
+}
+
+pub fn android_voice_speak_text(text: &str, lang: &str) -> Result<AndroidVoiceTtsOutcome, String> {
+    #[cfg(target_os = "android")]
+    {
+        let handle = ANDROID_HANDLE
+            .get()
+            .ok_or_else(|| "Android voice bridge is not initialized.".to_owned())?;
+        handle
+            .run_mobile_plugin::<AndroidVoiceTtsOutcome>(
+                "voiceSpeakText",
+                VoiceSpeakPayload { text, lang },
+            )
+            .map_err(|e| format!("Android TTS failed: {e}"))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (text, lang);
+        Ok(AndroidVoiceTtsOutcome {
+            ok: false,
+            unavailable: true,
+            message: Some("Android native TextToSpeech is only available on Android.".to_owned()),
+        })
+    }
+}
+
+pub fn android_voice_stop_speaking() {
+    #[cfg(target_os = "android")]
+    {
+        if let Some(handle) = ANDROID_HANDLE.get() {
+            let _ =
+                handle.run_mobile_plugin::<OkResponse>("voiceStopSpeaking", serde_json::json!({}));
         }
     }
 }

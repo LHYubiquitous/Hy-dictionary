@@ -480,6 +480,7 @@ pub const DOWNLOAD_CANCELLED_ERR: &str = "Download cancelled";
 #[derive(Debug, Clone, Copy)]
 struct DownloadPolicy {
     idle_timeout: Duration,
+    request_timeout: Duration,
     max_zero_progress_retries: usize,
     max_attempts: usize,
     progress_reset_bytes: u64,
@@ -489,9 +490,26 @@ struct DownloadPolicy {
 
 impl DownloadPolicy {
     fn production(idle_timeout_secs: u64) -> Self {
+        let idle_timeout = Duration::from_secs(idle_timeout_secs.max(5));
         Self {
-            idle_timeout: Duration::from_secs(idle_timeout_secs.max(5)),
+            idle_timeout,
+            request_timeout: idle_timeout,
             max_zero_progress_retries: 5,
+            max_attempts: 20,
+            progress_reset_bytes: 1024 * 1024,
+            backoff_base_ms: 1000,
+            backoff_cap_ms: 8000,
+        }
+    }
+
+    // Argos and voice models support mirror/multi-host failover. Move to the
+    // next host promptly when a connection produces no bytes, while retaining
+    // the longer idle allowance once a large model is streaming.
+    fn argos_model() -> Self {
+        Self {
+            idle_timeout: Duration::from_secs(45),
+            request_timeout: Duration::from_secs(15),
+            max_zero_progress_retries: 1,
             max_attempts: 20,
             progress_reset_bytes: 1024 * 1024,
             backoff_base_ms: 1000,
@@ -677,6 +695,31 @@ where
     )
 }
 
+/// Model download policy: allow a long streaming idle period (45 s) once bytes
+/// flow, but bound an unresponsive host (15 s request/first-byte timeout, 1
+/// zero-progress retry) so multi-host / mirror callers fail over promptly.
+pub fn download_argos_model_with_progress<F>(
+    url: &str,
+    dest: &std::path::Path,
+    max_bytes: u64,
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    on_progress: F,
+) -> Result<(u64, String), String>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    download_to_file_with_policy(
+        url,
+        dest,
+        DownloadPolicy::argos_model(),
+        max_bytes,
+        false,
+        None,
+        cancel,
+        on_progress,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn download_to_file_with_policy<F>(
     url: &str,
@@ -744,7 +787,7 @@ where
 
                 let mut resp = match await_with_timeout_and_cancel(
                     req.send(),
-                    policy.idle_timeout,
+                    policy.request_timeout,
                     cancel.as_deref(),
                 )
                 .await
@@ -906,7 +949,11 @@ where
                 let stream_err: Option<String> = loop {
                     match await_with_timeout_and_cancel(
                         resp.chunk(),
-                        policy.idle_timeout,
+                        if downloaded == attempt_start_bytes {
+                            policy.request_timeout
+                        } else {
+                            policy.idle_timeout
+                        },
                         cancel.as_deref(),
                     )
                     .await
@@ -1349,6 +1396,7 @@ mod tests {
         let dest = temp_download_path("idle-boundary");
         let policy = DownloadPolicy {
             idle_timeout: Duration::from_millis(260),
+            request_timeout: Duration::from_millis(260),
             max_zero_progress_retries: 1,
             max_attempts: 2,
             progress_reset_bytes: 1024,
@@ -1403,6 +1451,7 @@ mod tests {
         let dest = temp_download_path("stalled");
         let policy = DownloadPolicy {
             idle_timeout: Duration::from_millis(180),
+            request_timeout: Duration::from_millis(180),
             max_zero_progress_retries: 1,
             max_attempts: 2,
             progress_reset_bytes: 1024 * 1024,
@@ -1434,6 +1483,46 @@ mod tests {
         assert_eq!(std::fs::metadata(&dest).unwrap().len(), 64);
 
         let _ = std::fs::remove_file(&dest);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn model_download_bounds_wait_for_first_byte() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut sock, _) = listener.accept().unwrap();
+                let _ = read_http_request(&mut sock);
+                sock.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 1024\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+                sock.flush().unwrap();
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        });
+        let dest = temp_download_path("model-first-byte");
+        let mut policy = DownloadPolicy::argos_model();
+        policy.request_timeout = Duration::from_millis(80);
+        policy.idle_timeout = Duration::from_secs(1);
+        policy.backoff_base_ms = 10;
+        let start = std::time::Instant::now();
+        let err = download_to_file_with_policy(
+            &format!("http://{addr}/model.argosmodel"),
+            &dest,
+            policy,
+            1024 * 1024,
+            true,
+            None,
+            None,
+            |_, _| {},
+        )
+        .unwrap_err();
+        assert!(err.contains("idle read timeout"), "{err}");
+        assert!(start.elapsed() < Duration::from_millis(500));
+        assert_eq!(std::fs::metadata(&dest).unwrap().len(), 0);
+        let _ = std::fs::remove_file(dest);
         server.join().unwrap();
     }
 
@@ -1490,6 +1579,7 @@ mod tests {
         let dest = temp_download_path("range-206");
         let policy = DownloadPolicy {
             idle_timeout: Duration::from_secs(2),
+            request_timeout: Duration::from_secs(2),
             max_zero_progress_retries: 1,
             max_attempts: 8,
             progress_reset_bytes: 2048,
@@ -1575,6 +1665,7 @@ mod tests {
         let dest = temp_download_path("fallback-200");
         let policy = DownloadPolicy {
             idle_timeout: Duration::from_secs(2),
+            request_timeout: Duration::from_secs(2),
             max_zero_progress_retries: 2,
             max_attempts: 4,
             progress_reset_bytes: 1024 * 1024,
@@ -1672,6 +1763,7 @@ mod tests {
         std::fs::write(&dest2, vec![b'Z'; 1500]).unwrap();
         let policy = DownloadPolicy {
             idle_timeout: Duration::from_secs(2),
+            request_timeout: Duration::from_secs(2),
             max_zero_progress_retries: 2,
             max_attempts: 4,
             progress_reset_bytes: 1024 * 1024,
@@ -1756,6 +1848,7 @@ mod tests {
         let dest2 = temp_download_path("cancel-backoff");
         let policy2 = DownloadPolicy {
             idle_timeout: Duration::from_secs(5),
+            request_timeout: Duration::from_secs(5),
             max_zero_progress_retries: 5,
             max_attempts: 10,
             progress_reset_bytes: 1024 * 1024,
