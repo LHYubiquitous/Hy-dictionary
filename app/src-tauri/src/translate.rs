@@ -1159,13 +1159,16 @@ pub fn split_sentences_offline(line: &str, from_code: &str) -> Vec<String> {
     }
 }
 
-/// Strips residual SentencePiece word-boundary markers (`▁`, U+2581) that some Argos models
-/// (notably `translate-en_zh-1_9`) retain after C++ `SentencePieceProcessor::Decode`, matching
-/// `argostranslate`'s `SentencePieceTokenizer.decode()` without altering ASCII underscores.
+/// Strips residual SentencePiece word-boundary markers (`▁`, U+2581) and occasional OPUS-MT
+/// Wikipedia dead-link artifacts (`[永久失效連結]` / `[永久失效链接]`) that Argos `en_zh` models
+/// can emit on unpunctuated transcripts, without altering ASCII underscores.
 fn sanitize_ct2_hop_output(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
+    let cleaned = raw
+        .replace("[永久失效連結]", " ")
+        .replace("[永久失效链接]", " ");
+    let mut out = String::with_capacity(cleaned.len());
     let mut prev_space = false;
-    for ch in raw.chars() {
+    for ch in cleaned.chars() {
         let mapped = if ch == '\u{2581}' { ' ' } else { ch };
         if mapped == ' ' {
             if !prev_space && !out.is_empty() {
@@ -1352,6 +1355,95 @@ fn run_android_ct2_argos(
             batch,
         )
     })
+}
+
+/// Normalizes unpunctuated lowercase ASR transcripts (notably GigaAM v2 Russian) before feeding
+/// Argos CTranslate2 so OPUS-MT does not mis-segment or hallucinate on bare lowercase clauses.
+pub fn prepare_voice_transcript_for_ct2(text: &str, from_code: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let mut out = if from_code == "ru" {
+        let mut chars = trimmed.chars();
+        match chars.next() {
+            Some(first) => {
+                let mut s = first.to_uppercase().to_string();
+                s.push_str(chars.as_str());
+                s
+            }
+            None => String::new(),
+        }
+    } else {
+        trimmed.to_owned()
+    };
+    let has_terminal_punct = out
+        .chars()
+        .last()
+        .is_some_and(|c| matches!(c, '.' | '!' | '?' | '。' | '！' | '？' | '…'));
+    if !has_terminal_punct {
+        if from_code == "ru" {
+            let low = trimmed.to_lowercase();
+            let is_question = [
+                "как ", "где ", "куда ", "откуда ", "когда ", "почему ", "зачем ", "сколько ",
+                "кто ", "что ", "какой ", "какая ", "какое ", "какие ", "можно ли",
+            ]
+            .iter()
+            .any(|q| low.starts_with(q) || low.contains(&format!(" {q}")));
+            out.push(if is_question { '?' } else { '.' });
+        } else if from_code == "zh" {
+            out.push('。');
+        }
+    }
+    out
+}
+
+/// Strictly offline voice utterance translation (`ru-zh` or `zh-ru`) via the on-device
+/// `argos-ct2-android` pipeline (`ru -> en -> zh` or `zh -> en -> ru`).
+/// Never makes any network request and uses the explicit voice direction instead of heuristic
+/// language detection so short utterances are never misrouted.
+pub fn translate_voice_offline(
+    app_data_dir: &Path,
+    text: &str,
+    direction: &str,
+) -> Result<TranslationResult, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("Recognized speech transcript is empty.".to_owned());
+    }
+    if trimmed.len() > MAX_TEXT_BYTES {
+        return Err("Recognized speech transcript exceeds maximum length.".to_owned());
+    }
+    let norm = crate::voice_models::normalize_voice_direction(direction);
+    let (source_code, target_code, detected) = if norm == "zh-ru" {
+        ("zh", "ru".to_owned(), DetectedLang::Zh)
+    } else {
+        ("ru", "zh".to_owned(), DetectedLang::Ru)
+    };
+    let pair = ResolvedLangPair {
+        detected,
+        source_code,
+        target_code,
+    };
+    let prepared = prepare_voice_transcript_for_ct2(trimmed, source_code);
+    #[cfg(target_os = "android")]
+    {
+        let mut res = run_android_ct2_argos(app_data_dir, &prepared, &pair)?;
+        res.source = trimmed.to_owned();
+        Ok(res)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = prepared;
+        let packs = installed_argos_packs(app_data_dir);
+        if argos_pivot_steps(packs, pair.source_code, &pair.target_code).is_none() {
+            return Err(format!(
+                "Required offline Argos packs for {}->{} are not installed.",
+                pair.source_code, pair.target_code
+            ));
+        }
+        Err("Offline Android voice translation (argos-ct2-android) is only available on Android.".to_owned())
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -5379,5 +5471,28 @@ mod tests {
         let override_order = build_online_candidate_order(&settings, Some("google-free"));
         assert_eq!(override_order.len(), 1);
         assert_eq!(override_order[0].id, "google-free");
+    }
+
+    #[test]
+    fn voice_transcript_prep_and_ct2_artifact_cleanup() {
+        assert_eq!(
+            prepare_voice_transcript_for_ct2(
+                "добрый день как дойти до ближайшей станции метро",
+                "ru"
+            ),
+            "Добрый день как дойти до ближайшей станции метро?"
+        );
+        assert_eq!(
+            prepare_voice_transcript_for_ct2("у лукоморья дуб зеленый", "ru"),
+            "У лукоморья дуб зеленый."
+        );
+        assert_eq!(
+            prepare_voice_transcript_for_ct2("开放时间，早上9点至下午5点。", "zh"),
+            "开放时间，早上9点至下午5点。"
+        );
+        assert_eq!(
+            sanitize_ct2_hop_output("[永久失效連結] ▁你好世界 [永久失效链接]"),
+            "你好世界"
+        );
     }
 }

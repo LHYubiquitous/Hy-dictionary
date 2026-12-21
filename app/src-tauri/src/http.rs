@@ -502,9 +502,9 @@ impl DownloadPolicy {
         }
     }
 
-    // Argos has multiple official hosts. Move to the next one promptly when a
-    // connection produces no bytes, while retaining the longer idle allowance
-    // once a large model is streaming.
+    // Argos and voice models support mirror/multi-host failover. Move to the
+    // next host promptly when a connection produces no bytes, while retaining
+    // the longer idle allowance once a large model is streaming.
     fn argos_model() -> Self {
         Self {
             idle_timeout: Duration::from_secs(45),
@@ -695,9 +695,9 @@ where
     )
 }
 
-/// Model download policy: allow a long streaming idle period but bound an
-/// unresponsive host so the caller can try the next Argos URL.
-#[cfg(target_os = "android")]
+/// Model download policy: allow a long streaming idle period (45 s) once bytes
+/// flow, but bound an unresponsive host (15 s request/first-byte timeout, 1
+/// zero-progress retry) so multi-host / mirror callers fail over promptly.
 pub fn download_argos_model_with_progress<F>(
     url: &str,
     dest: &std::path::Path,

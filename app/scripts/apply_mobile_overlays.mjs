@@ -9,9 +9,15 @@ const ANDROID_CAMERA_PERMISSIONS = `
     <!-- Hy-dictionary: optional camera permission for Photo Translate capture -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <!-- Hy-dictionary: optional microphone permission for offline Android voice translation -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <queries>
         <intent>
             <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
     </queries>`;
 
@@ -157,13 +163,30 @@ const IOS_INFO_PLIST_ADDITIONS = `
 export function patchAndroidManifest(xml) {
   let out = xml;
 
-  // Ensure optional CAMERA permission and Android 11+ IMAGE_CAPTURE query for Photo Translate.
+  // Ensure optional CAMERA & RECORD_AUDIO permissions and Android 11+ IMAGE_CAPTURE / TTS_SERVICE queries.
   if (!out.includes("android.permission.CAMERA")) {
     const appIdx = out.indexOf("<application");
     if (appIdx === -1) {
       throw new Error("AndroidManifest.xml missing <application> tag");
     }
     out = `${out.slice(0, appIdx)}${ANDROID_CAMERA_PERMISSIONS}\n    ${out.slice(appIdx)}`;
+  } else if (!out.includes("android.permission.RECORD_AUDIO")) {
+    const appIdx = out.indexOf("<application");
+    if (appIdx === -1) {
+      throw new Error("AndroidManifest.xml missing <application> tag");
+    }
+    const voicePermSnippet = `    <!-- Hy-dictionary: optional microphone permission for offline Android voice translation -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+`;
+    out = `${out.slice(0, appIdx)}${voicePermSnippet}    ${out.slice(appIdx)}`;
+  }
+  if (!out.includes("android.intent.action.TTS_SERVICE")) {
+    const queriesCloseIdx = out.indexOf("</queries>");
+    if (queriesCloseIdx !== -1) {
+      const ttsQuery = `        <intent>\n            <action android:name="android.intent.action.TTS_SERVICE" />\n        </intent>\n    `;
+      out = `${out.slice(0, queriesCloseIdx)}${ttsQuery}${out.slice(queriesCloseIdx)}`;
+    }
   }
 
   // Replace blanket `usesCleartextTraffic="true"` with a scoped network-security-config.
@@ -233,6 +256,26 @@ export const ANDROID_PROGUARD_RULES = `# Hy-dictionary Android release R8/ProGua
   *;
 }
 
+-keep class dev.hy.dictionary.HyVoiceEngine {
+  *;
+}
+
+-keep class dev.hy.dictionary.VoiceAudioUtils {
+  *;
+}
+
+-keep class dev.hy.dictionary.VoicePermissionStore {
+  *;
+}
+
+-keep class dev.hy.dictionary.VoiceEventQueue {
+  *;
+}
+
+-keep class com.k2fsa.sherpa.onnx.** {
+  *;
+}
+
 -keep @app.tauri.annotation.TauriPlugin class dev.hy.dictionary.** {
   @app.tauri.annotation.Command <methods>;
   public <init>(...);
@@ -250,6 +293,20 @@ export const ANDROID_PROGUARD_RULES = `# Hy-dictionary Android release R8/ProGua
   *;
 }
 `;
+
+export function patchAndroidBuildGradle(gradleKts) {
+  let out = gradleKts;
+  const jarDep = 'implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.jar"))))';
+  if (!out.includes('fileTree(mapOf("dir" to "libs"')) {
+    const depsIdx = out.indexOf("dependencies {");
+    if (depsIdx === -1) {
+      throw new Error("app/build.gradle.kts missing dependencies { block");
+    }
+    const insertAt = depsIdx + "dependencies {".length;
+    out = `${out.slice(0, insertAt)}\n    ${jarDep}${out.slice(insertAt)}`;
+  }
+  return out;
+}
 
 export function applyAndroidOverlay(genAndroidDir, mobileSrcDir = path.join(appRoot, "mobile", "android")) {
   const manifestPath = path.join(genAndroidDir, "app", "src", "main", "AndroidManifest.xml");
@@ -269,12 +326,29 @@ export function applyAndroidOverlay(genAndroidDir, mobileSrcDir = path.join(appR
   const proguardPath = path.join(genAndroidDir, "app", "proguard-hy-mobile.pro");
   fs.writeFileSync(proguardPath, ANDROID_PROGUARD_RULES, "utf8");
 
+  const buildGradlePath = path.join(genAndroidDir, "app", "build.gradle.kts");
+  if (fs.existsSync(buildGradlePath)) {
+    const patchedGradle = patchAndroidBuildGradle(fs.readFileSync(buildGradlePath, "utf8"));
+    fs.writeFileSync(buildGradlePath, patchedGradle, "utf8");
+  }
+
   const pkgDir = path.join(genAndroidDir, "app", "src", "main", "java", "dev", "hy", "dictionary");
   fs.mkdirSync(pkgDir, { recursive: true });
-  for (const kt of ["HyCt2Engine.kt", "HyMobilePlugin.kt", "MainActivity.kt"]) {
+  for (const kt of ["HyCt2Engine.kt", "VoiceAudioUtils.kt", "HyVoiceEngine.kt", "HyMobilePlugin.kt", "MainActivity.kt"]) {
     fs.copyFileSync(path.join(mobileSrcDir, kt), path.join(pkgDir, kt));
   }
-  return { manifestPath, filePathsXml, proguardPath, pkgDir };
+
+  const testSrcDir = path.join(mobileSrcDir, "test");
+  if (fs.existsSync(testSrcDir)) {
+    const testDestDir = path.join(genAndroidDir, "app", "src", "test", "java", "dev", "hy", "dictionary");
+    fs.mkdirSync(testDestDir, { recursive: true });
+    for (const entry of fs.readdirSync(testSrcDir)) {
+      if (entry.endsWith(".kt")) {
+        fs.copyFileSync(path.join(testSrcDir, entry), path.join(testDestDir, entry));
+      }
+    }
+  }
+  return { manifestPath, filePathsXml, proguardPath, buildGradlePath, pkgDir };
 }
 
 export function findIosInfoPlist(genAppleDir) {

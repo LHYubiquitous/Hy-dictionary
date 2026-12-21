@@ -10,6 +10,7 @@ const jsFiles = [
   path.join(root, "ui", "app.js"),
   path.join(root, "ui", "photo_doc.js"),
   path.join(root, "ui", "pdf_reader.js"),
+  path.join(root, "ui", "voice.js"),
 ];
 
 for (const jsPath of jsFiles) {
@@ -43,7 +44,7 @@ for (const jsPath of jsFiles) {
       missing.push(`${path.basename(jsPath)}:#${id}`);
     }
   }
-  if ((path.basename(jsPath) === "photo_doc.js" || path.basename(jsPath) === "pdf_reader.js") && /\.innerHTML\b/.test(js)) {
+  if ((path.basename(jsPath) === "photo_doc.js" || path.basename(jsPath) === "pdf_reader.js" || path.basename(jsPath) === "voice.js") && /\.innerHTML\b/.test(js)) {
     console.error(`Security audit failed: ${path.basename(jsPath)} must not use innerHTML`);
     process.exit(1);
   }
@@ -56,6 +57,7 @@ if (missing.length > 0) {
 
 const appJs = fs.readFileSync(path.join(root, "ui", "app.js"), "utf8");
 const photoDocJs = fs.readFileSync(path.join(root, "ui", "photo_doc.js"), "utf8");
+const voiceJs = fs.readFileSync(path.join(root, "ui", "voice.js"), "utf8");
 
 if (!/getPlatformInfo:\s*\(\)\s*=>\s*platformInfo/.test(appJs)) {
   console.error("app.js must expose getPlatformInfo: () => platformInfo on window.__hyUi to avoid startup race.");
@@ -65,8 +67,26 @@ if (!appJs.includes("has_native_ocr: Boolean(info.has_native_ocr)") || !appJs.in
   console.error("app.js applyPlatformInfo must preserve has_native_ocr and native_ocr_label in platformInfo.");
   process.exit(1);
 }
+if (!appJs.includes("supports_offline_voice: Boolean(info.supports_offline_voice)")) {
+  console.error("app.js applyPlatformInfo must preserve supports_offline_voice in platformInfo.");
+  process.exit(1);
+}
 if (!/ui\.getPlatformInfo\?\.\(\)/.test(photoDocJs) || !/if\s*\(\s*info\s*&&\s*info\.os\s*\)\s*syncPlatformInfo\(info\)/.test(photoDocJs)) {
   console.error("photo_doc.js must pull ui.getPlatformInfo?.() on init and call syncPlatformInfo(info) when info.os is set.");
+  process.exit(1);
+}
+if (!/ui\.getPlatformInfo\?\.\(\)/.test(voiceJs)) {
+  console.error("voice.js must pull ui.getPlatformInfo?.() on init to avoid startup race.");
+  process.exit(1);
+}
+for (const banned of ["Sherpa-ONNX · Argos Offline", "argos-ct2-android", "Read Aloud", "Copy Translation", "Copy Source", "检测到人声"]) {
+  if (voiceJs.includes(banned)) {
+    console.error(`voice.js must keep minimalist UI without verbose/redundant label: ${banned}`);
+    process.exit(1);
+  }
+}
+if (html.includes('id="voice-swap-dir"') || html.includes('id="voice-engine-badge"')) {
+  console.error("index.html must not reintroduce redundant voice-swap-dir or voice-engine-badge elements.");
   process.exit(1);
 }
 for (const selector of [".group-footer", ".ai-card-foot"]) {
