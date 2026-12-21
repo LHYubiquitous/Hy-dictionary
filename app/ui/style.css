@@ -2369,10 +2369,7 @@ body.voice-workspace-active.is-mobile > header {
 .voice-stage-text {
   font-size: calc(13.5px * var(--content-scale));
   font-weight: 600;
-  color: var(--accent);
-}
-.voice-stage-text.voice-stage-speech {
-  color: #15803d;
+  color: var(--muted);
 }
 .voice-stage-text.voice-stage-busy {
   color: #b45309;
@@ -2408,14 +2405,14 @@ body.voice-workspace-active.is-mobile > header {
   transition: height 65ms linear, background-color 120ms ease;
 }
 .voice-meter-bar.active {
-  background: var(--accent);
+  background: #64748b;
 }
 .voice-meter-bar.speech {
   background: #16a34a;
 }
 .voice-level-track {
   width: 100%;
-  height: 5px;
+  height: 6px;
   border-radius: 999px;
   background: var(--border);
   overflow: hidden;
@@ -2424,8 +2421,21 @@ body.voice-workspace-active.is-mobile > header {
   width: 0%;
   height: 100%;
   border-radius: 999px;
-  background: var(--accent);
-  transition: width 65ms linear;
+  background: #64748b;
+  transition: width 65ms linear, background-color 120ms ease;
+}
+.voice-level-bar.speech {
+  background: #16a34a;
+}
+@media (prefers-color-scheme: dark) {
+  .voice-meter-bar.active,
+  .voice-level-bar {
+    background: #94a3b8;
+  }
+  .voice-meter-bar.speech,
+  .voice-level-bar.speech {
+    background: #22c55e;
+  }
 }
 
 .voice-partial-card {

@@ -161,13 +161,16 @@
 
   function updateLevelMeter(level, isSpeech) {
     const clamped = Math.max(0, Math.min(1, Number(level) || 0));
+    const speaking = Boolean(isSpeech);
     lastLiveLevel = clamped;
     const pct = Math.round(clamped * 100);
+    voiceLiveStrip?.classList.toggle('voice-speech-active', speaking);
     if (voiceLevelBar) {
       voiceLevelBar.style.width = `${pct}%`;
+      voiceLevelBar.classList.toggle('speech', speaking);
     }
     if (voiceLevelLabel) {
-      voiceLevelLabel.textContent = listening ? (pct < 2 ? '静音' : `${pct}%`) : '';
+      voiceLevelLabel.textContent = listening ? `${pct}%` : '';
     }
     meterHistory.shift();
     meterHistory.push(clamped);
@@ -176,15 +179,19 @@
       const h = Math.max(14, Math.min(100, Math.round(14 + val * 86)));
       const bar = meterBars[i];
       bar.style.height = `${h}%`;
-      bar.classList.toggle('speech', Boolean(isSpeech) && val >= 0.08);
-      bar.classList.toggle('active', !isSpeech && val >= 0.04);
+      bar.classList.toggle('speech', speaking && val >= 0.04);
+      bar.classList.toggle('active', !speaking && val >= 0.04);
     }
   }
 
   function resetLevelMeter() {
     meterHistory.fill(0);
     lastLiveLevel = 0;
-    if (voiceLevelBar) voiceLevelBar.style.width = '0%';
+    voiceLiveStrip?.classList.remove('voice-speech-active');
+    if (voiceLevelBar) {
+      voiceLevelBar.style.width = '0%';
+      voiceLevelBar.classList.remove('speech');
+    }
     if (voiceLevelLabel) voiceLevelLabel.textContent = '';
     for (const bar of meterBars) {
       bar.style.height = '14%';
@@ -195,22 +202,21 @@
   function setStagePill(stage) {
     currentStage = stage;
     if (voiceVadPill) {
-      voiceVadPill.classList.remove('voice-stage-speech', 'voice-stage-busy');
-      if (stage === 'listening') {
-        voiceVadPill.textContent = '正在听…';
-      } else if (stage === 'speech') {
-        voiceVadPill.textContent = '检测到人声';
-        voiceVadPill.classList.add('voice-stage-speech');
-      } else if (stage === 'recognizing') {
-        voiceVadPill.textContent = '识别中…';
+      voiceVadPill.classList.remove('voice-stage-busy');
+      if (stage === 'recognizing') {
+        voiceVadPill.textContent = '离线识别中…';
         voiceVadPill.classList.add('voice-stage-busy');
+        voiceVadPill.classList.remove('hidden');
       } else if (stage === 'translating') {
-        voiceVadPill.textContent = '翻译中…';
+        voiceVadPill.textContent = '离线翻译中…';
         voiceVadPill.classList.add('voice-stage-busy');
+        voiceVadPill.classList.remove('hidden');
       } else {
         voiceVadPill.textContent = '';
+        voiceVadPill.classList.add('hidden');
       }
     }
+    voiceLiveStrip?.classList.toggle('voice-speech-active', stage === 'speech');
     syncLiveStripVisibility();
   }
 

@@ -79,7 +79,7 @@ if (!/ui\.getPlatformInfo\?\.\(\)/.test(voiceJs)) {
   console.error("voice.js must pull ui.getPlatformInfo?.() on init to avoid startup race.");
   process.exit(1);
 }
-for (const banned of ["Sherpa-ONNX · Argos Offline", "argos-ct2-android", "Read Aloud", "Copy Translation", "Copy Source"]) {
+for (const banned of ["Sherpa-ONNX · Argos Offline", "argos-ct2-android", "Read Aloud", "Copy Translation", "Copy Source", "检测到人声"]) {
   if (voiceJs.includes(banned)) {
     console.error(`voice.js must keep minimalist UI without verbose/redundant label: ${banned}`);
     process.exit(1);
