@@ -139,8 +139,14 @@ pub fn describe_reqwest_error(e: &reqwest::Error) -> String {
 /// Client builder shared by every platform (and by the regression tests, so they
 /// exercise the exact TLS configuration the mobile apps ship).
 fn base_client_builder() -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
-        .use_preconfigured_tls(build_tls_config())
+    let builder = reqwest::Client::builder();
+    // Apple-native TLS avoids the HTTP 429 response Google Free returns to the
+    // rustls client on iOS; Android still needs the explicit webpki roots.
+    #[cfg(target_os = "ios")]
+    let builder = builder.use_native_tls();
+    #[cfg(not(target_os = "ios"))]
+    let builder = builder.use_preconfigured_tls(build_tls_config());
+    builder
         .connect_timeout(Duration::from_secs(15))
         .tcp_keepalive(Duration::from_secs(30))
 }

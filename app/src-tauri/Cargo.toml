@@ -40,5 +40,8 @@ tauri-plugin-global-shortcut = "2"
 objc2-app-kit = { version = "0.3.2", features = ["NSPasteboard", "NSWorkspace", "NSRunningApplication"] }
 objc2-foundation = { version = "0.3.2", features = ["NSString"] }
 
+[target.'cfg(target_os = "ios")'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_System_DataExchange", "Win32_System_Memory", "Win32_Foundation"] }
