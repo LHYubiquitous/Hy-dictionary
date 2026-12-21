@@ -18,10 +18,14 @@
   const docBackBtn = document.getElementById('doc-back');
 
   // Photo Translate DOM
+  const photoGrid = document.getElementById('photo-grid');
   const photoEngineBadge = document.getElementById('photo-engine-badge');
   const photoEngineSel = document.getElementById('photo-engine');
+  const photoProfileField = document.getElementById('photo-profile-field');
   const photoProfileSel = document.getElementById('photo-profile');
   const photoLangSel = document.getElementById('photo-lang');
+  const photoKeyBanner = document.getElementById('photo-key-banner');
+  const photoOutputPane = document.getElementById('photo-output-pane');
   const photoDropzone = document.getElementById('photo-dropzone');
   const photoFileInput = document.getElementById('photo-file-input');
   const photoCameraInput = document.getElementById('photo-camera-input');
@@ -46,6 +50,7 @@
   const photoFoot = document.getElementById('photo-foot');
 
   // Document Translate DOM
+  const docActiveControls = document.getElementById('doc-active-controls');
   const docFileInput = document.getElementById('doc-file-input');
   const docImportBtn = document.getElementById('doc-import-btn');
   const docLangSel = document.getElementById('doc-lang');
@@ -81,6 +86,8 @@
     activeWorkspace = name;
     clearDragHighlights();
     hidePopover();
+    ui.setHeaderCollapsed?.(false);
+    document.body.classList.toggle('workspace-active', name !== 'dict');
     dictView.classList.toggle('hidden', name !== 'dict');
     photoView.classList.toggle('hidden', name !== 'photo');
     docView.classList.toggle('hidden', name !== 'doc');
@@ -133,39 +140,42 @@
     return `${p.id}|${p.base_url || ''}|${p.model || ''}|${p.has_api_key ? '1' : '0'}`;
   }
 
-  function renderPhotoIdleGuidance() {
-    if (photoDataUrl || photoRes) return;
-    photoOutput.replaceChildren();
-    const isNative = isUsingNativePhotoOcr();
-    const cfg = ui.getAiConfig?.();
-    const activeProf = (cfg?.profiles || []).find((p) => p.id === (photoProfileSel.value || cfg?.active_profile_id));
-    const isLocalUrl = (u) => /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0|192\.168\.|10\.)/i.test((u || '').trim());
-    const needsKey = !isNative && activeProf && !activeProf.has_api_key && !isLocalUrl(activeProf.base_url);
+  function syncPhotoOutputVisibility() {
+    const hasOutput = Boolean(photoDataUrl || photoRes || (photoStatus.textContent || '').trim());
+    photoOutputPane?.classList.toggle('hidden', !hasOutput);
+    photoGrid?.classList.toggle('photo-grid-idle', !hasOutput);
+  }
 
-    const box = document.createElement('div');
-    box.className = 'ws-empty-output';
-    if (needsKey) {
-      const warn = document.createElement('span');
-      warn.className = 'status-pill warn';
-      warn.textContent = `${activeProf.name} needs API key`;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'btn-sm btn-primary';
-      btn.textContent = 'Configure AI';
-      btn.addEventListener('click', () => openSettings('ai'));
-      box.append(warn, btn);
-    } else {
-      const ready = document.createElement('span');
-      ready.className = 'status-pill ok';
-      ready.textContent = 'Ready';
-      box.append(ready);
+  function renderPhotoIdleGuidance() {
+    if (photoKeyBanner) {
+      photoKeyBanner.replaceChildren();
+      const isNative = isUsingNativePhotoOcr();
+      const cfg = ui.getAiConfig?.();
+      const activeProf = (cfg?.profiles || []).find((p) => p.id === (photoProfileSel.value || cfg?.active_profile_id));
+      const isLocalUrl = (u) => /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0|192\.168\.|10\.)/i.test((u || '').trim());
+      const needsKey = !isNative && activeProf && !activeProf.has_api_key && !isLocalUrl(activeProf.base_url);
+      if (needsKey) {
+        const warn = document.createElement('span');
+        warn.className = 'status-pill warn';
+        warn.textContent = `${activeProf.name} needs key`;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn-sm btn-primary';
+        btn.textContent = 'Set Key';
+        btn.addEventListener('click', () => openSettings('ai'));
+        photoKeyBanner.append(warn, btn);
+        photoKeyBanner.classList.remove('hidden');
+      } else {
+        photoKeyBanner.classList.add('hidden');
+      }
     }
-    photoOutput.append(box);
+    syncPhotoOutputVisibility();
   }
 
   function syncPhotoEngineControls() {
     const isNative = isUsingNativePhotoOcr();
     photoProfileSel.classList.toggle('hidden', isNative);
+    photoProfileField?.classList.toggle('hidden', isNative);
     photoEngineBadge.textContent = isNative ? 'Offline OCR' : 'Vision AI';
     renderPhotoIdleGuidance();
   }
@@ -176,7 +186,7 @@
     hasNativeOcr = Boolean(info.has_native_ocr);
     if (isMobilePlatform) {
       if (photoEmptyTitle) photoEmptyTitle.textContent = 'Choose or take a photo';
-      if (docEmptyTitle) docEmptyTitle.textContent = 'Choose a PDF, Markdown, TXT, or HTML file';
+      if (docEmptyTitle) docEmptyTitle.textContent = 'Choose a document';
       // MIUI / Android SAF often grays out .md files when strict MIME accept filters are set;
       // openDocumentFromFileObject still validates extensions safely.
       if (info && info.os === 'android' && docFileInput) {
@@ -348,6 +358,7 @@
     photoOutput.replaceChildren();
     photoFoot.classList.add('hidden');
     photoStatus.textContent = '';
+    syncPhotoOutputVisibility();
     setWorkspace('photo');
     runPhotoTranslate();
   }
@@ -390,9 +401,11 @@
         photoStatus.textContent = /\.svg$/i.test(name)
           ? 'SVG images are not supported for photo translation.'
           : 'Please select a JPEG, PNG, or WebP image.';
+        syncPhotoOutputVisibility();
         return;
       }
       photoStatus.textContent = 'Preparing image locally…';
+      syncPhotoOutputVisibility();
       const raw = await invoke('load_local_photo_bytes', { path: picked });
       const u8 = raw instanceof Uint8Array
         ? raw
@@ -427,10 +440,12 @@
       photoOutput.replaceChildren();
       photoFoot.classList.add('hidden');
       photoStatus.textContent = '';
+      syncPhotoOutputVisibility();
       runPhotoTranslate();
     } catch (e) {
       if (loadId !== photoReqId) return;
       photoStatus.textContent = String(e.message || e);
+      syncPhotoOutputVisibility();
     }
   }
 
@@ -913,6 +928,11 @@
     el.append(wrap);
   }
 
+  function syncDocActiveControls() {
+    const hasDoc = Boolean(currentDoc || window.__hyPdfReader?.isActive?.());
+    docActiveControls?.classList.toggle('hidden', !hasDoc);
+  }
+
   function renderDocument() {
     docReader.replaceChildren();
     if (!currentDoc) {
@@ -921,6 +941,7 @@
       docMetaBar.classList.add('hidden');
       docProgressWrap.classList.add('hidden');
       docTranslateAllBtn.disabled = true;
+      syncDocActiveControls();
       return;
     }
     docDropzone.classList.add('hidden');
@@ -928,6 +949,7 @@
     docMetaBar.classList.remove('hidden');
     docTitleEl.textContent = currentDoc.title;
     docFormatPill.textContent = String(currentDoc.format || '').toUpperCase();
+    syncDocActiveControls();
 
     for (const block of currentDoc.blocks) {
       const el = document.createElement('div');
@@ -965,6 +987,7 @@
         docDropzone.classList.remove('hidden');
         docTranslateAllBtn.classList.remove('hidden');
       }
+      syncDocActiveControls();
       return;
     }
     try {
@@ -1002,6 +1025,7 @@
           docDropzone.classList.remove('hidden');
           docTranslateAllBtn.classList.remove('hidden');
         }
+        syncDocActiveControls();
         return;
       }
       const loaded = await invoke('load_text_document', {

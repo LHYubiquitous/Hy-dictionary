@@ -37,6 +37,8 @@ const clipboardLabelEl = document.getElementById('clipboard-label');
 const homeGuideEl = document.getElementById('home-guide');
 const homeReadinessPillsEl = document.getElementById('home-readiness-pills');
 const homeSetupCalloutEl = document.getElementById('home-setup-callout');
+const headerExpandPill = document.getElementById('header-expand-pill');
+const headerExpandQuery = document.getElementById('header-expand-query');
 const trAdvancedOfflineEl = document.getElementById('tr-advanced-offline');
 const settingsModal = document.getElementById('settings-modal');
 const tabBar = document.getElementById('tab-bar');
@@ -373,8 +375,8 @@ function renderHomeReadiness() {
 
 document.getElementById('home-open-dicts')?.addEventListener('click', () => openSettings('dictionaries'));
 document.getElementById('home-open-tr')?.addEventListener('click', () => openSettings('translation'));
-document.getElementById('home-open-photo')?.addEventListener('click', () => document.getElementById('photo-open')?.click());
-document.getElementById('home-open-doc')?.addEventListener('click', () => document.getElementById('doc-open')?.click());
+document.getElementById('home-open-display')?.addEventListener('click', () => openSettings('display'));
+document.getElementById('home-open-ai')?.addEventListener('click', () => openSettings('ai'));
 document.querySelectorAll('[data-sample-query]').forEach((btn) => {
   btn.addEventListener('click', () => {
     const sample = btn.getAttribute('data-sample-query') || '';
@@ -385,8 +387,61 @@ document.querySelectorAll('[data-sample-query]').forEach((btn) => {
   });
 });
 
+// Auto-collapse top search/toolbar chrome when scrolling down through lookup results
+let headerCollapsed = false;
+let lastScrollY = 0;
+let headerScrollCooldownUntil = 0;
+
+function hasActiveLookupContent() {
+  if (document.body.classList.contains('workspace-active')) return false;
+  if (!settingsModal.classList.contains('hidden')) return false;
+  if (!historyPopover.classList.contains('hidden')) return false;
+  if (homeGuideEl && !homeGuideEl.classList.contains('hidden')) return false;
+  return !sentenceBox.classList.contains('hidden') || results.childElementCount > 0;
+}
+
+function setHeaderCollapsed(collapsed) {
+  const next = Boolean(collapsed) && hasActiveLookupContent();
+  if (next === headerCollapsed) return;
+  headerCollapsed = next;
+  headerScrollCooldownUntil = Date.now() + 220;
+  document.body.classList.toggle('header-collapsed', next);
+  if (headerExpandPill) {
+    headerExpandPill.classList.toggle('hidden', !next);
+    if (next && headerExpandQuery) {
+      const label = (q.value || activeTab().query || '').trim();
+      headerExpandQuery.textContent = label || 'Search';
+    }
+  }
+}
+
+headerExpandPill?.addEventListener('click', () => {
+  setHeaderCollapsed(false);
+  q.focus();
+});
+
+q.addEventListener('focus', () => setHeaderCollapsed(false));
+
+window.addEventListener('scroll', () => {
+  const y = window.scrollY || document.documentElement.scrollTop || 0;
+  const delta = y - lastScrollY;
+  lastScrollY = y;
+  if (!hasActiveLookupContent() || y <= 16) {
+    setHeaderCollapsed(false);
+    return;
+  }
+  if (document.activeElement === q) return;
+  if (Date.now() < headerScrollCooldownUntil) return;
+  if (y > 48 && delta > 12) {
+    setHeaderCollapsed(true);
+  } else if (delta < -16) {
+    setHeaderCollapsed(false);
+  }
+}, { passive: true });
+
 function restoreActiveTab() {
   hidePopover();
+  setHeaderCollapsed(false);
   const t = activeTab();
   q.value = t.query || '';
   autoGrowInput();
@@ -1295,6 +1350,7 @@ function clearResults(message, keepSentence = false) {
     renderTabs();
   }
   status.textContent = message || '';
+  setHeaderCollapsed(false);
   syncHomeGuide();
 }
 
@@ -1715,7 +1771,7 @@ function renderSources(list) {
     tdAct.className = 'center';
     const rm = document.createElement('button');
     rm.type = 'button';
-    rm.className = 'btn-sm';
+    rm.className = 'btn-sm btn-danger-subtle';
     rm.textContent = 'Remove';
     rm.addEventListener('click', async () => {
       try {
@@ -1851,6 +1907,7 @@ function renderSources(list) {
     }
     const mRm = document.createElement('button');
     mRm.type = 'button';
+    mRm.className = 'btn-danger-subtle';
     mRm.textContent = 'Remove';
     mRm.addEventListener('click', async () => {
       try {
@@ -3163,7 +3220,7 @@ function renderTrProfileCards(expandAndFocusId = null) {
 
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
-    delBtn.className = 'btn-sm';
+    delBtn.className = 'btn-sm btn-danger-subtle';
     delBtn.textContent = 'Delete';
     delBtn.disabled = list.length <= 1;
     delBtn.addEventListener('click', async (ev) => {
@@ -3557,7 +3614,7 @@ function renderAiProfileCards(expandAndFocusId = null) {
     reorderBtns.append(upBtn, downBtn);
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
-    delBtn.className = 'btn-sm ai-del-btn';
+    delBtn.className = 'btn-sm ai-del-btn btn-danger-subtle';
     delBtn.textContent = 'Delete';
     delBtn.addEventListener('click', async (ev) => {
       ev.stopPropagation();
@@ -4375,6 +4432,7 @@ window.__hyUi = {
   showSelectionPreview,
   hidePopover,
   openSettings,
+  setHeaderCollapsed,
   getAiConfig: () => aiConfig,
   getPlatformInfo: () => platformInfo,
 };
