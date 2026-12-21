@@ -44,6 +44,9 @@ jobs:
       - name: Verify frontend syntax and DOM ID bindings
         run: node app/scripts/check_ui.mjs
 
+      - name: Verify photo OCR stages, timeout, and retry
+        run: node app/scripts/test_photo_doc_drop.mjs
+
       - name: Verify offline-first translation controls
         run: node app/scripts/test_translation_controls.mjs
 

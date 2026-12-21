@@ -46,6 +46,8 @@
   const photoCopySrcBtn = document.getElementById('photo-copy-src');
   const photoCopyBiBtn = document.getElementById('photo-copy-bi');
   const photoStatus = document.getElementById('photo-status');
+  const photoRunBtn = document.getElementById('photo-run-btn');
+  const photoStopBtn = document.getElementById('photo-stop-btn');
   const photoOutput = document.getElementById('photo-output');
   const photoFoot = document.getElementById('photo-foot');
 
@@ -124,10 +126,13 @@
   // =========================================================================
   let photoDataUrl = '';
   let photoRes = null;
+  let photoOcrRes = null;
+  let pendingPhotoTranslation = null;
   let photoDisplayMode = localStorage.getItem('hy_photo_mode') || 'bilingual';
   let photoReqId = 0;
   let lastSyncedVlmSig = null;
   let isMobilePlatform = false;
+  let platformOs = '';
   let hasNativeOcr = false;
   let showPhotoOverlay = true;
 
@@ -186,6 +191,7 @@
   function syncPlatformInfo(info) {
     if (!info) return;
     isMobilePlatform = Boolean(info.is_mobile);
+    platformOs = info.os || '';
     hasNativeOcr = Boolean(info.has_native_ocr);
     if (isMobilePlatform) {
       if (photoEmptyTitle) photoEmptyTitle.textContent = 'Choose or take a photo';
@@ -219,6 +225,8 @@
   photoEngineSel.addEventListener('change', () => {
     localStorage.setItem('hy_photo_engine', photoEngineSel.value);
     syncPhotoEngineControls();
+    photoOcrRes = null;
+    pendingPhotoTranslation = null;
     if (photoDataUrl) runPhotoTranslate();
   });
   photoProfileSel.addEventListener('change', () => {
@@ -348,6 +356,8 @@
     photoReqId += 1;
     photoDataUrl = dataUrl;
     photoRes = null;
+    photoOcrRes = null;
+    pendingPhotoTranslation = null;
     photoPreview.src = dataUrl;
     photoStage.classList.remove('hidden');
     photoOverlayLayer.replaceChildren();
@@ -360,10 +370,12 @@
     photoCopyBiBtn.disabled = true;
     photoOutput.replaceChildren();
     photoFoot.classList.add('hidden');
-    photoStatus.textContent = '';
+    photoStatus.textContent = 'Image ready. Select Recognize & Translate to continue.';
+    photoRunBtn.textContent = 'Recognize & Translate';
+    photoRunBtn.classList.remove('hidden');
+    photoStopBtn.classList.add('hidden');
     syncPhotoOutputVisibility();
     setWorkspace('photo');
-    runPhotoTranslate();
   }
 
   function inferImageMime(filename) {
@@ -430,6 +442,8 @@
       if (loadId !== photoReqId) return;
       photoDataUrl = prepared.dataUrl;
       photoRes = null;
+      photoOcrRes = null;
+      pendingPhotoTranslation = null;
       photoPreview.src = photoDataUrl;
       photoStage.classList.remove('hidden');
       photoOverlayLayer.replaceChildren();
@@ -442,9 +456,11 @@
       photoCopyBiBtn.disabled = true;
       photoOutput.replaceChildren();
       photoFoot.classList.add('hidden');
-      photoStatus.textContent = '';
+      photoStatus.textContent = 'Image ready. Select Recognize & Translate to continue.';
+      photoRunBtn.textContent = 'Recognize & Translate';
+      photoRunBtn.classList.remove('hidden');
+      photoStopBtn.classList.add('hidden');
       syncPhotoOutputVisibility();
-      runPhotoTranslate();
     } catch (e) {
       if (loadId !== photoReqId) return;
       photoStatus.textContent = String(e.message || e);
@@ -456,6 +472,10 @@
     photoReqId += 1;
     photoDataUrl = '';
     photoRes = null;
+    photoOcrRes = null;
+    pendingPhotoTranslation = null;
+    photoRunBtn.classList.add('hidden');
+    photoStopBtn.classList.add('hidden');
     photoFileInput.value = '';
     if (photoCameraInput) photoCameraInput.value = '';
     photoPreview.removeAttribute('src');
@@ -605,18 +625,19 @@
       const warn = document.createElement('div');
       warn.className = 'ws-error-box';
       const msg = document.createElement('div');
-      msg.textContent = `OCR succeeded, translation notice: ${photoRes.message}`;
+      const iosZhRu = platformOs === 'ios' && photoRes.detected_lang === 'zh' && photoLangSel.value === 'ru';
+      msg.textContent = `OCR succeeded, translation notice: ${photoRes.message}${iosZhRu ? ' iOS has no Chinese → Russian on-device translation pack. Use a configured online provider or LAN translator.' : ''}`;
       const actions = document.createElement('div');
       actions.className = 'ws-inline-actions';
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn-sm';
-      btn.textContent = 'Open Translation Settings';
+      btn.textContent = 'Open Online Translation Settings';
       btn.addEventListener('click', () => openSettings('translation'));
       const retryBtn = document.createElement('button');
       retryBtn.type = 'button';
       retryBtn.className = 'btn-sm';
-      retryBtn.textContent = 'Retry';
+      retryBtn.textContent = 'Retry translation';
       retryBtn.addEventListener('click', () => runPhotoTranslate());
       actions.append(btn, retryBtn);
       warn.append(msg, actions);
@@ -641,7 +662,7 @@
         return;
       }
 
-      if (photoDisplayMode !== 'translation') {
+      if (photoDisplayMode !== 'translation' || !seg.translation) {
         const srcLine = document.createElement('div');
         srcLine.className = 'bi-src';
         if (seg.prefix) {
@@ -676,26 +697,76 @@
   async function runPhotoTranslate() {
     if (!photoDataUrl) return;
     const reqId = ++photoReqId;
-    photoRes = null;
-    photoCopySrcBtn.disabled = true;
-    photoCopyBiBtn.disabled = true;
+    const native = isUsingNativePhotoOcr();
+    if (!native) photoRes = null;
+    photoCopySrcBtn.disabled = !photoOcrRes?.source_text;
+    photoCopyBiBtn.disabled = !photoOcrRes?.source_text;
     photoOverlayLayer.replaceChildren();
     photoOverlayLayer.classList.add('hidden');
     photoOverlayToggle.classList.add('hidden');
-    photoStatus.textContent = 'Recognizing & translating photo…';
-    photoOutput.replaceChildren();
+    photoRunBtn.classList.add('hidden');
+    photoStopBtn.classList.remove('hidden');
+    photoStatus.textContent = native && photoOcrRes ? 'Translating recognized text…' : 'Recognizing text…';
+    syncPhotoOutputVisibility();
+    if (!photoOcrRes) photoOutput.replaceChildren();
     photoFoot.classList.add('hidden');
+    const started = Date.now();
+    const timer = setInterval(() => {
+      if (reqId !== photoReqId) return clearInterval(timer);
+      const stage = native && photoOcrRes
+        ? (platformOs === 'ios' && photoLangSel.value === 'ru' && photoOcrRes.detected_lang === 'zh'
+          ? 'Translating online (iOS has no Chinese → Russian offline pack)'
+          : 'Translating recognized text')
+        : 'Recognizing text';
+      photoStatus.textContent = `${stage}… ${Math.floor((Date.now() - started) / 1000)}s`;
+    }, 1000);
+    const limited = (promise, ms, stage) => new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error(`${stage} timed out after ${ms / 1000}s.`)), ms);
+      promise.then(
+        (value) => { clearTimeout(timeout); resolve(value); },
+        (error) => { clearTimeout(timeout); reject(error); },
+      );
+    });
     try {
-      const res = await invoke('translate_photo', {
-        imageDataUrl: photoDataUrl,
-        targetLang: photoLangSel.value || 'auto',
-        profileId: photoProfileSel.value || null,
-        engine: photoEngineSel.value || 'vlm',
-      });
+      let res;
+      if (native) {
+        if (!photoOcrRes) {
+          const ocr = await limited(invoke('recognize_photo', { imageDataUrl: photoDataUrl }), 20000, 'OCR');
+          if (reqId !== photoReqId) return;
+          if (ocr.status !== 'ok') { res = ocr; }
+          else {
+            photoOcrRes = ocr;
+            photoRes = ocr;
+            photoCopySrcBtn.disabled = false;
+            photoCopyBiBtn.disabled = false;
+            renderPhotoResult();
+            photoStatus.textContent = 'OCR complete. Translating recognized text…';
+          }
+        }
+        if (!res) {
+          const target = photoLangSel.value || 'auto';
+          if (!pendingPhotoTranslation || pendingPhotoTranslation.target !== target) {
+            const request = invoke('translate_ocr_photo', {
+              segments: photoOcrRes.segments,
+              targetLang: target,
+            });
+            pendingPhotoTranslation = { target, request };
+            request.finally(() => { if (pendingPhotoTranslation?.request === request) pendingPhotoTranslation = null; }).catch(() => {});
+          }
+          res = await limited(pendingPhotoTranslation.request, 35000, 'Translation');
+        }
+      } else {
+        res = await limited(invoke('translate_photo', {
+          imageDataUrl: photoDataUrl,
+          targetLang: photoLangSel.value || 'auto',
+          profileId: photoProfileSel.value || null,
+          engine: photoEngineSel.value || 'vlm',
+        }), 60000, 'Photo analysis');
+      }
       if (reqId !== photoReqId) return;
       photoRes = res;
       if (res.status === 'ok') {
-        photoStatus.textContent = `${res.segments.length} segments`;
+        photoStatus.textContent = `${res.segments.length} segments · ${Math.floor((Date.now() - started) / 1000)}s`;
         photoCopySrcBtn.disabled = false;
         photoCopyBiBtn.disabled = false;
       } else {
@@ -704,15 +775,33 @@
       renderPhotoResult();
     } catch (e) {
       if (reqId !== photoReqId) return;
+      pendingPhotoTranslation = null;
       const errText = String(e);
-      photoRes = {
+      photoRes = photoOcrRes ? { ...photoOcrRes, message: errText } : {
         status: /No AI profile/i.test(errText) ? 'not_configured' : 'error',
-        message: `Photo translate error: ${errText}`,
+        message: `Photo processing error: ${errText}`,
       };
-      photoStatus.textContent = '';
+      photoStatus.textContent = photoOcrRes ? 'OCR complete; translation unavailable.' : '';
       renderPhotoResult();
+    } finally {
+      clearInterval(timer);
+      if (reqId === photoReqId) photoStopBtn.classList.add('hidden');
     }
   }
+
+  photoRunBtn.addEventListener('click', runPhotoTranslate);
+  photoStopBtn.addEventListener('click', () => {
+    photoReqId += 1;
+    pendingPhotoTranslation = null;
+    photoStopBtn.classList.add('hidden');
+    photoRes = photoOcrRes;
+    if (photoOcrRes) renderPhotoResult();
+    photoStatus.textContent = photoOcrRes
+      ? 'Stopped waiting. Recognized text is available; you can retry translation.'
+      : 'Stopped waiting. Image is ready to retry.';
+    photoRunBtn.textContent = photoOcrRes ? 'Retry translation' : 'Recognize & Translate';
+    photoRunBtn.classList.remove('hidden');
+  });
 
   function flashCopyBtn(btn) {
     btn.classList.add('copied');
