@@ -84,6 +84,9 @@
   function setWorkspace(name, fromPopstate = false) {
     const prev = activeWorkspace;
     activeWorkspace = name;
+    if (name !== 'dict') {
+      window.__hyVoice?.hideWorkspace?.();
+    }
     clearDragHighlights();
     hidePopover();
     ui.setHeaderCollapsed?.(false);

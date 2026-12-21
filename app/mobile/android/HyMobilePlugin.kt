@@ -1,15 +1,21 @@
 package dev.hy.dictionary
 
+import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.view.WindowManager
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -21,6 +27,7 @@ import app.tauri.plugin.Plugin
 import java.io.File
 import java.lang.ref.WeakReference
 import java.security.KeyStore
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -59,6 +66,134 @@ class Ct2TranslateArgs {
 @InvokeArg
 class KeepScreenOnArgs {
     var enabled: Boolean = false
+}
+
+@InvokeArg
+class VoiceStartArgs {
+    var direction: String = "ru-zh"
+    var asrLang: String = "ru"
+    var modelKind: String = "giga-am-v2-ru"
+    var vadModelPath: String = ""
+    var encoderPath: String = ""
+    var decoderPath: String = ""
+    var joinerPath: String = ""
+    var modelPath: String = ""
+    var tokensPath: String = ""
+    var minSilenceDuration: Float = 0.65f
+    var minSpeechDuration: Float = 0.18f
+    var maxSpeechDuration: Float = 15.0f
+    var threshold: Float = 0.35f
+    var numThreads: Int = 2
+    var enablePreview: Boolean = true
+}
+
+@InvokeArg
+class VoiceInjectWavArgs {
+    var wavPath: String = ""
+    var direction: String = "ru-zh"
+    var asrLang: String = "ru"
+    var modelKind: String = "giga-am-v2-ru"
+    var vadModelPath: String = ""
+    var encoderPath: String = ""
+    var decoderPath: String = ""
+    var joinerPath: String = ""
+    var modelPath: String = ""
+    var tokensPath: String = ""
+    var minSilenceDuration: Float = 0.65f
+    var minSpeechDuration: Float = 0.18f
+    var maxSpeechDuration: Float = 15.0f
+    var threshold: Float = 0.35f
+    var numThreads: Int = 2
+}
+
+/**
+ * Bounded process-wide queue bridging Kotlin HyVoiceEngine events to Rust `app.emit("hy-voice-event")`.
+ * Avoids Tauri 2 Android `Plugin.trigger()` dropping events when JS uses `window.__TAURI__.event.listen`.
+ */
+object VoiceEventQueue {
+    private const val MAX_EVENTS = 256
+    private val queue = ConcurrentLinkedQueue<JSObject>()
+    private val size = AtomicInteger(0)
+
+    fun clear() {
+        queue.clear()
+        size.set(0)
+    }
+
+    fun push(obj: JSObject) {
+        val type = obj.optString("type", "")
+        // Never allow high-frequency telemetry frames to crowd out segment/error/state events.
+        if (size.get() >= MAX_EVENTS) {
+            if (type == "vad") return
+            if (queue.poll() != null) {
+                size.decrementAndGet()
+            }
+        }
+        queue.add(obj)
+        size.incrementAndGet()
+    }
+
+    fun drain(maxItems: Int = 96): List<JSObject> {
+        val out = ArrayList<JSObject>()
+        while (out.size < maxItems) {
+            val item = queue.poll() ?: break
+            size.decrementAndGet()
+            out.add(item)
+        }
+        return out
+    }
+}
+
+@InvokeArg
+class VoiceSpeakArgs {
+    var text: String = ""
+    var lang: String = "zh"
+}
+
+/**
+ * Coordinates runtime RECORD_AUDIO permission prompts across MainActivity callbacks.
+ */
+object VoicePermissionStore {
+    const val REQ_RECORD_AUDIO = 42107
+    private val pendingCallback = AtomicReference<((Boolean, Boolean) -> Unit)?>(null)
+
+    fun isGranted(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
+    fun shouldShowRationale(activity: Activity): Boolean =
+        ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.RECORD_AUDIO)
+
+    fun request(activity: Activity, callback: (Boolean, Boolean) -> Unit) {
+        if (isGranted(activity)) {
+            callback(true, false)
+            return
+        }
+        pendingCallback.getAndSet(callback)?.invoke(false, shouldShowRationale(activity))
+        activity.runOnUiThread {
+            ActivityCompat.requestPermissions(
+                activity,
+                arrayOf(Manifest.permission.RECORD_AUDIO),
+                REQ_RECORD_AUDIO,
+            )
+        }
+    }
+
+    fun onResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+        activity: Activity,
+    ) {
+        if (requestCode != REQ_RECORD_AUDIO) return
+        val cb = pendingCallback.getAndSet(null) ?: return
+        val granted = permissions.indices.any { i ->
+            permissions[i] == Manifest.permission.RECORD_AUDIO &&
+                i < grantResults.size &&
+                grantResults[i] == PackageManager.PERMISSION_GRANTED
+        }
+        cb(granted, !granted && shouldShowRationale(activity))
+    }
 }
 
 /**
@@ -155,6 +290,9 @@ class HyMobilePlugin(private val activity: Activity) : Plugin(activity) {
         private const val MAX_CACHED_EXPORTS = 10
         private val ct2Executor = Executors.newSingleThreadExecutor { r ->
             Thread(r, "hy-ct2-worker").apply { isDaemon = true }
+        }
+        private val voiceBridgeExecutor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "hy-voice-bridge").apply { isDaemon = true }
         }
     }
 
@@ -420,6 +558,284 @@ class HyMobilePlugin(private val activity: Activity) : Plugin(activity) {
             invoke.resolve(res)
         } catch (e: Exception) {
             invoke.reject("Failed to update keep-screen-on state: ${e.message}")
+        }
+    }
+
+    private fun isDebuggableBuild(): Boolean =
+        (activity.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
+    private fun emitVoiceEvent(ev: VoiceEvent) {
+        val obj = JSObject()
+        obj.put("type", ev.type)
+        obj.put("direction", ev.direction)
+        obj.put("asrLang", ev.asrLang)
+        ev.state?.let { obj.put("state", it) }
+        ev.stage?.let { obj.put("stage", it) }
+        ev.code?.let { obj.put("code", it) }
+        ev.speaking?.let { obj.put("speaking", it) }
+        ev.level?.let { obj.put("level", it.toDouble()) }
+        ev.peak?.let { obj.put("peak", it.toDouble()) }
+        ev.elapsedMs?.let { obj.put("elapsedMs", it) }
+        ev.audioSource?.let { obj.put("audioSource", it) }
+        ev.sampleRate?.let { obj.put("sampleRate", it) }
+        ev.text?.let { obj.put("text", it) }
+        ev.utteranceId?.let { obj.put("utteranceId", it) }
+        ev.durationMs?.let { obj.put("durationMs", it) }
+        ev.message?.let { obj.put("message", it) }
+        VoiceEventQueue.push(obj)
+        trigger("hy-voice-event", obj)
+    }
+
+    @Command
+    fun voiceDrainEvents(invoke: Invoke) {
+        val drained = VoiceEventQueue.drain(96)
+        val arr = JSArray()
+        for (item in drained) {
+            arr.put(item)
+        }
+        val res = JSObject()
+        res.put("events", arr)
+        res.put("listening", HyVoiceEngine.isListening())
+        invoke.resolve(res)
+    }
+
+    @Command
+    fun voiceStatus(invoke: Invoke) {
+        val target = KeepScreenOnStore.current(activity)
+        val res = JSObject()
+        res.put("sherpaAvailable", HyVoiceEngine.isAvailable())
+        res.put("listening", HyVoiceEngine.isListening())
+        res.put("activeModelLang", HyVoiceEngine.activeLoadedLang())
+        res.put("direction", HyVoiceEngine.currentDirection())
+        res.put("micPermissionGranted", VoicePermissionStore.isGranted(target))
+        res.put("debugWavInjectionAllowed", isDebuggableBuild())
+        invoke.resolve(res)
+    }
+
+    @Command
+    fun voicePermissionStatus(invoke: Invoke) {
+        val target = KeepScreenOnStore.current(activity)
+        val res = JSObject()
+        res.put("granted", VoicePermissionStore.isGranted(target))
+        res.put("shouldShowRationale", VoicePermissionStore.shouldShowRationale(target))
+        invoke.resolve(res)
+    }
+
+    @Command
+    fun requestVoicePermission(invoke: Invoke) {
+        val target = KeepScreenOnStore.current(activity)
+        VoicePermissionStore.request(target) { granted, shouldShowRationale ->
+            val res = JSObject()
+            res.put("granted", granted)
+            res.put("shouldShowRationale", shouldShowRationale)
+            invoke.resolve(res)
+        }
+    }
+
+    @Command
+    fun openAppSettings(invoke: Invoke) {
+        try {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", activity.packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val target = KeepScreenOnStore.current(activity)
+            target.runOnUiThread {
+                if (target.isFinishing || target.isDestroyed) {
+                    activity.applicationContext.startActivity(intent)
+                } else {
+                    target.startActivity(intent)
+                }
+            }
+            val res = JSObject()
+            res.put("ok", true)
+            invoke.resolve(res)
+        } catch (e: Exception) {
+            invoke.reject("Failed to open app settings: ${e.message}")
+        }
+    }
+
+    @Command
+    fun voiceStartListening(invoke: Invoke) {
+        val args = try {
+            invoke.parseArgs(VoiceStartArgs::class.java)
+        } catch (e: Exception) {
+            invoke.reject("Invalid voice start arguments: ${e.message}")
+            return
+        }
+        val target = KeepScreenOnStore.current(activity)
+        if (!VoicePermissionStore.isGranted(target)) {
+            invoke.reject("Microphone permission (RECORD_AUDIO) is not granted.")
+            return
+        }
+        val cfg = VoiceEngineConfig(
+            direction = VoiceAudioUtils.normalizeDirection(args.direction),
+            asrLang = args.asrLang.trim().lowercase(),
+            modelKind = args.modelKind.trim(),
+            vadModelPath = args.vadModelPath.trim(),
+            encoderPath = args.encoderPath.trim(),
+            decoderPath = args.decoderPath.trim(),
+            joinerPath = args.joinerPath.trim(),
+            modelPath = args.modelPath.trim(),
+            tokensPath = args.tokensPath.trim(),
+            minSilenceDuration = args.minSilenceDuration,
+            minSpeechDuration = args.minSpeechDuration,
+            maxSpeechDuration = args.maxSpeechDuration,
+            threshold = args.threshold,
+            numThreads = args.numThreads,
+            enablePreview = args.enablePreview,
+        )
+        voiceBridgeExecutor.execute {
+            var keepAwakeAcquired = false
+            try {
+                VoiceEventQueue.clear()
+                KeepScreenOnStore.update(true, activity)
+                keepAwakeAcquired = true
+                HyVoiceEngine.startListening(
+                    config = cfg,
+                    listener = { ev -> emitVoiceEvent(ev) },
+                    onStopped = {
+                        KeepScreenOnStore.update(false, activity)
+                    },
+                )
+                val res = JSObject()
+                res.put("ok", true)
+                res.put("listening", true)
+                res.put("direction", cfg.direction)
+                res.put("activeModelLang", HyVoiceEngine.activeLoadedLang())
+                invoke.resolve(res)
+            } catch (t: Throwable) {
+                if (keepAwakeAcquired) {
+                    KeepScreenOnStore.update(false, activity)
+                }
+                invoke.reject("Failed to start offline voice capture: ${t.message ?: t.javaClass.simpleName}")
+            }
+        }
+    }
+
+    @Command
+    fun voiceStopListening(invoke: Invoke) {
+        voiceBridgeExecutor.execute {
+            try {
+                HyVoiceEngine.stopListening()
+                val res = JSObject()
+                res.put("ok", true)
+                res.put("listening", false)
+                invoke.resolve(res)
+            } catch (t: Throwable) {
+                invoke.reject("Failed to stop voice capture: ${t.message ?: t.javaClass.simpleName}")
+            }
+        }
+    }
+
+    @Command
+    fun voiceReleaseResources(invoke: Invoke) {
+        voiceBridgeExecutor.execute {
+            try {
+                HyVoiceEngine.releaseResources()
+                val res = JSObject()
+                res.put("ok", true)
+                invoke.resolve(res)
+            } catch (t: Throwable) {
+                invoke.reject("Failed to release voice resources: ${t.message ?: t.javaClass.simpleName}")
+            }
+        }
+    }
+
+    /**
+     * Debug/test-only WAV audio injection through the full Silero VAD -> Sherpa-ONNX pipeline.
+     * Strictly disabled in non-debuggable release APKs.
+     */
+    @Command
+    fun voiceInjectWav(invoke: Invoke) {
+        if (!isDebuggableBuild()) {
+            invoke.reject("WAV injection is disabled in release builds.")
+            return
+        }
+        val args = try {
+            invoke.parseArgs(VoiceInjectWavArgs::class.java)
+        } catch (e: Exception) {
+            invoke.reject("Invalid WAV injection arguments: ${e.message}")
+            return
+        }
+        val wavPath = args.wavPath.trim()
+        if (wavPath.isEmpty()) {
+            invoke.reject("Missing wavPath.")
+            return
+        }
+        val cfg = VoiceEngineConfig(
+            direction = VoiceAudioUtils.normalizeDirection(args.direction),
+            asrLang = args.asrLang.trim().lowercase(),
+            modelKind = args.modelKind.trim(),
+            vadModelPath = args.vadModelPath.trim(),
+            encoderPath = args.encoderPath.trim(),
+            decoderPath = args.decoderPath.trim(),
+            joinerPath = args.joinerPath.trim(),
+            modelPath = args.modelPath.trim(),
+            tokensPath = args.tokensPath.trim(),
+            minSilenceDuration = args.minSilenceDuration,
+            minSpeechDuration = args.minSpeechDuration,
+            maxSpeechDuration = args.maxSpeechDuration,
+            threshold = args.threshold,
+            numThreads = args.numThreads,
+            enablePreview = false,
+        )
+        voiceBridgeExecutor.execute {
+            try {
+                VoiceEventQueue.clear()
+                val segments = HyVoiceEngine.injectWavForTesting(
+                    wavPath = wavPath,
+                    config = cfg,
+                    listener = { ev -> emitVoiceEvent(ev) },
+                )
+                val arr = JSArray()
+                for (seg in segments) {
+                    val item = JSObject()
+                    item.put("utteranceId", seg.utteranceId)
+                    item.put("direction", seg.direction)
+                    item.put("asrLang", seg.asrLang)
+                    item.put("text", seg.text)
+                    item.put("durationMs", seg.durationMs)
+                    arr.put(item)
+                }
+                val res = JSObject()
+                res.put("ok", true)
+                res.put("direction", cfg.direction)
+                res.put("asrLang", cfg.asrLang)
+                res.put("activeModelLang", HyVoiceEngine.activeLoadedLang())
+                res.put("segments", arr)
+                invoke.resolve(res)
+            } catch (t: Throwable) {
+                invoke.reject("WAV injection failed: ${t.message ?: t.javaClass.simpleName}")
+            }
+        }
+    }
+
+    @Command
+    fun voiceSpeakText(invoke: Invoke) {
+        val args = try {
+            invoke.parseArgs(VoiceSpeakArgs::class.java)
+        } catch (e: Exception) {
+            invoke.reject("Invalid TTS arguments: ${e.message}")
+            return
+        }
+        voiceBridgeExecutor.execute {
+            val outcome = HyVoiceEngine.speakText(activity.applicationContext, args.text, args.lang)
+            val res = JSObject()
+            res.put("ok", outcome.ok)
+            res.put("unavailable", outcome.unavailable)
+            outcome.message?.let { res.put("message", it) }
+            invoke.resolve(res)
+        }
+    }
+
+    @Command
+    fun voiceStopSpeaking(invoke: Invoke) {
+        voiceBridgeExecutor.execute {
+            HyVoiceEngine.stopSpeaking()
+            val res = JSObject()
+            res.put("ok", true)
+            invoke.resolve(res)
         }
     }
 }

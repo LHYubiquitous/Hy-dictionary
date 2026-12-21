@@ -983,6 +983,26 @@ where
     Err(host_errors.join("; "))
 }
 
+#[cfg(any(test, target_os = "android"))]
+fn prepare_argos_model_partial(
+    model_file: &Path,
+    model_url: &str,
+) -> Result<std::path::PathBuf, String> {
+    let origin_file = model_file.with_extension("origin");
+    let mut hash = crate::dict_packs::Sha256::new();
+    hash.update(model_url.as_bytes());
+    let origin = hash.finalize_hex();
+    if model_file.exists()
+        && std::fs::read_to_string(&origin_file).ok().as_deref() != Some(origin.as_str())
+    {
+        std::fs::remove_file(model_file)
+            .map_err(|e| format!("Failed to reset model partial from another host: {e}"))?;
+    }
+    std::fs::write(&origin_file, origin)
+        .map_err(|e| format!("Failed to record model download host: {e}"))?;
+    Ok(origin_file)
+}
+
 fn check_model_cancel(cancel: Option<&AtomicBool>) -> Result<(), String> {
     if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
         Err(crate::http::DOWNLOAD_CANCELLED_ERR.to_owned())
@@ -1139,13 +1159,16 @@ pub fn split_sentences_offline(line: &str, from_code: &str) -> Vec<String> {
     }
 }
 
-/// Strips residual SentencePiece word-boundary markers (`▁`, U+2581) that some Argos models
-/// (notably `translate-en_zh-1_9`) retain after C++ `SentencePieceProcessor::Decode`, matching
-/// `argostranslate`'s `SentencePieceTokenizer.decode()` without altering ASCII underscores.
+/// Strips residual SentencePiece word-boundary markers (`▁`, U+2581) and occasional OPUS-MT
+/// Wikipedia dead-link artifacts (`[永久失效連結]` / `[永久失效链接]`) that Argos `en_zh` models
+/// can emit on unpunctuated transcripts, without altering ASCII underscores.
 fn sanitize_ct2_hop_output(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
+    let cleaned = raw
+        .replace("[永久失效連結]", " ")
+        .replace("[永久失效链接]", " ");
+    let mut out = String::with_capacity(cleaned.len());
     let mut prev_space = false;
-    for ch in raw.chars() {
+    for ch in cleaned.chars() {
         let mapped = if ch == '\u{2581}' { ' ' } else { ch };
         if mapped == ' ' {
             if !prev_space && !out.is_empty() {
@@ -1332,6 +1355,95 @@ fn run_android_ct2_argos(
             batch,
         )
     })
+}
+
+/// Normalizes unpunctuated lowercase ASR transcripts (notably GigaAM v2 Russian) before feeding
+/// Argos CTranslate2 so OPUS-MT does not mis-segment or hallucinate on bare lowercase clauses.
+pub fn prepare_voice_transcript_for_ct2(text: &str, from_code: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let mut out = if from_code == "ru" {
+        let mut chars = trimmed.chars();
+        match chars.next() {
+            Some(first) => {
+                let mut s = first.to_uppercase().to_string();
+                s.push_str(chars.as_str());
+                s
+            }
+            None => String::new(),
+        }
+    } else {
+        trimmed.to_owned()
+    };
+    let has_terminal_punct = out
+        .chars()
+        .last()
+        .is_some_and(|c| matches!(c, '.' | '!' | '?' | '。' | '！' | '？' | '…'));
+    if !has_terminal_punct {
+        if from_code == "ru" {
+            let low = trimmed.to_lowercase();
+            let is_question = [
+                "как ", "где ", "куда ", "откуда ", "когда ", "почему ", "зачем ", "сколько ",
+                "кто ", "что ", "какой ", "какая ", "какое ", "какие ", "можно ли",
+            ]
+            .iter()
+            .any(|q| low.starts_with(q) || low.contains(&format!(" {q}")));
+            out.push(if is_question { '?' } else { '.' });
+        } else if from_code == "zh" {
+            out.push('。');
+        }
+    }
+    out
+}
+
+/// Strictly offline voice utterance translation (`ru-zh` or `zh-ru`) via the on-device
+/// `argos-ct2-android` pipeline (`ru -> en -> zh` or `zh -> en -> ru`).
+/// Never makes any network request and uses the explicit voice direction instead of heuristic
+/// language detection so short utterances are never misrouted.
+pub fn translate_voice_offline(
+    app_data_dir: &Path,
+    text: &str,
+    direction: &str,
+) -> Result<TranslationResult, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("Recognized speech transcript is empty.".to_owned());
+    }
+    if trimmed.len() > MAX_TEXT_BYTES {
+        return Err("Recognized speech transcript exceeds maximum length.".to_owned());
+    }
+    let norm = crate::voice_models::normalize_voice_direction(direction);
+    let (source_code, target_code, detected) = if norm == "zh-ru" {
+        ("zh", "ru".to_owned(), DetectedLang::Zh)
+    } else {
+        ("ru", "zh".to_owned(), DetectedLang::Ru)
+    };
+    let pair = ResolvedLangPair {
+        detected,
+        source_code,
+        target_code,
+    };
+    let prepared = prepare_voice_transcript_for_ct2(trimmed, source_code);
+    #[cfg(target_os = "android")]
+    {
+        let mut res = run_android_ct2_argos(app_data_dir, &prepared, &pair)?;
+        res.source = trimmed.to_owned();
+        Ok(res)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = prepared;
+        let packs = installed_argos_packs(app_data_dir);
+        if argos_pivot_steps(packs, pair.source_code, &pair.target_code).is_none() {
+            return Err(format!(
+                "Required offline Argos packs for {}->{} are not installed.",
+                pair.source_code, pair.target_code
+            ));
+        }
+        Err("Offline Android voice translation (argos-ct2-android) is only available on Android.".to_owned())
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -2609,6 +2721,7 @@ where
             ),
         );
         let model_file = app_data_dir.join(format!(".dl-{}", spec.filename));
+        let origin_file = model_file.with_extension("origin");
         let model_urls = build_argos_model_urls(spec.filename, custom_mirror);
         let dl_outcome = download_across_argos_hosts(
             &model_urls,
@@ -2624,14 +2737,12 @@ where
                         ),
                     );
                 }
+                prepare_argos_model_partial(&model_file, model_url)?;
                 let mut last_emitted_bytes: u64 = 0;
-                crate::http::download_to_file_with_progress(
+                crate::http::download_argos_model_with_progress(
                     model_url,
                     &model_file,
-                    45,
                     256 * 1024 * 1024,
-                    false,
-                    None,
                     cancel.clone(),
                     |dl, total| {
                         if dl > 0
@@ -2673,6 +2784,7 @@ where
         if let Err(err) = dl_outcome {
             if err == crate::http::DOWNLOAD_CANCELLED_ERR {
                 let _ = std::fs::remove_file(&model_file);
+                let _ = std::fs::remove_file(&origin_file);
                 return Err(err);
             }
             // Keep partial `.dl-<filename>` on disk across transient errors so the next retry can resume.
@@ -2695,6 +2807,7 @@ where
         );
         let install_res = crate::argos_zip::install_argosmodel_archive_cancellable(app_data_dir, &model_file, true, cancel.as_deref());
         let _ = std::fs::remove_file(&model_file);
+        let _ = std::fs::remove_file(&origin_file);
         install_res?;
 
         check_model_cancel(cancel.as_deref())?;
@@ -5069,6 +5182,26 @@ mod tests {
     }
 
     #[test]
+    fn model_partial_resumes_only_from_its_original_host() {
+        let dest = std::env::temp_dir().join(format!(
+            "hy-model-origin-{}-{}.argosmodel",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let source = prepare_argos_model_partial(&dest, "https://first.example/model").unwrap();
+        std::fs::write(&dest, b"partial bytes").unwrap();
+        prepare_argos_model_partial(&dest, "https://first.example/model").unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"partial bytes");
+        prepare_argos_model_partial(&dest, "https://second.example/model").unwrap();
+        assert!(!dest.exists());
+        assert!(!std::fs::read_to_string(&source).unwrap().contains("second.example"));
+        let _ = std::fs::remove_file(source);
+    }
+
+    #[test]
     fn aggregates_multi_host_argos_download_errors_without_masking() {
         let urls = build_argos_model_urls("translate-ru_en-1_9.argosmodel", "");
         let mut switched = Vec::new();
@@ -5338,5 +5471,28 @@ mod tests {
         let override_order = build_online_candidate_order(&settings, Some("google-free"));
         assert_eq!(override_order.len(), 1);
         assert_eq!(override_order[0].id, "google-free");
+    }
+
+    #[test]
+    fn voice_transcript_prep_and_ct2_artifact_cleanup() {
+        assert_eq!(
+            prepare_voice_transcript_for_ct2(
+                "добрый день как дойти до ближайшей станции метро",
+                "ru"
+            ),
+            "Добрый день как дойти до ближайшей станции метро?"
+        );
+        assert_eq!(
+            prepare_voice_transcript_for_ct2("у лукоморья дуб зеленый", "ru"),
+            "У лукоморья дуб зеленый."
+        );
+        assert_eq!(
+            prepare_voice_transcript_for_ct2("开放时间，早上9点至下午5点。", "zh"),
+            "开放时间，早上9点至下午5点。"
+        );
+        assert_eq!(
+            sanitize_ct2_hop_output("[永久失效連結] ▁你好世界 [永久失效链接]"),
+            "你好世界"
+        );
     }
 }

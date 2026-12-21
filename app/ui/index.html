@@ -37,6 +37,14 @@
           <span class="quick-hint">PDF / MD / TXT</span>
         </span>
       </button>
+
+      <button id="voice-open" type="button" class="quick-action-btn hidden" aria-label="Offline Voice Translate" aria-pressed="false" title="离线语音同传：俄语 ↔ 中文实时语音识别与离线翻译">
+        <span class="quick-icon" aria-hidden="true">🎙️</span>
+        <span class="quick-copy">
+          <span class="quick-label">离线语音</span>
+          <span class="quick-hint">RU ↔ ZH</span>
+        </span>
+      </button>
       <button id="history-toggle" type="button" class="quick-action-btn quick-tool-util" aria-label="Search History" title="Search History: recent lookups and filter">
         <span class="quick-icon" aria-hidden="true">🕒</span>
         <span class="quick-copy">
@@ -335,6 +343,69 @@
       </div>
     </div>
   </div>
+</section>
+
+<!-- Android Offline Real-Time Voice Translation Workspace (RU <-> ZH) -->
+<section id="voice-view" class="workspace-wrap voice-view hidden" aria-label="Offline Voice Translate">
+  <div class="voice-topbar">
+    <button id="voice-back" type="button" class="voice-btn">← 返回</button>
+    <div id="voice-ready-indicator" class="voice-ready-indicator hidden" aria-live="polite">
+      <span class="voice-ready-dot" aria-hidden="true"></span>
+      <span>Ready</span>
+    </div>
+    <button id="voice-packs-btn" type="button" class="voice-btn">模型包</button>
+  </div>
+
+  <div id="voice-direction-toggle" class="voice-dir-bar" role="tablist" aria-label="Voice translation direction">
+    <button type="button" class="voice-dir-btn active" data-voice-dir="ru-zh" role="tab" aria-selected="true">RU → ZH</button>
+    <button type="button" class="voice-dir-btn" data-voice-dir="zh-ru" role="tab" aria-selected="false">ZH → RU</button>
+  </div>
+
+  <div id="voice-readiness-bar" class="voice-alert-card hidden" role="status">
+    <span id="voice-readiness-text" class="voice-alert-text"></span>
+    <button id="voice-open-settings" type="button" class="voice-btn voice-btn-primary">去安装</button>
+  </div>
+
+  <div id="voice-perm-bar" class="voice-alert-card hidden" role="alert">
+    <span id="voice-perm-text" class="voice-alert-text">需要麦克风权限才能离线语音翻译</span>
+    <div class="ws-inline-actions">
+      <button id="voice-grant-perm" type="button" class="voice-btn voice-btn-primary">开启麦克风</button>
+      <button id="voice-open-app-settings" type="button" class="voice-btn hidden">去设置</button>
+    </div>
+  </div>
+
+  <div id="voice-diag-bar" class="voice-alert-card hidden" role="alert">
+    <span id="voice-diag-text" class="voice-alert-text"></span>
+    <button id="voice-diag-dismiss" type="button" class="voice-btn">知道了</button>
+  </div>
+
+  <div class="voice-action-bar">
+    <button id="voice-mic-btn" type="button" class="voice-btn voice-btn-primary voice-mic-btn" aria-pressed="false">开始说话</button>
+    <button id="voice-clear-btn" type="button" class="voice-btn voice-clear-btn hidden">清空</button>
+  </div>
+
+  <div id="voice-live-strip" class="voice-live-strip hidden" aria-live="polite">
+    <div class="voice-telemetry-row">
+      <span id="voice-rec-dot" class="voice-rec-dot hidden" aria-hidden="true"></span>
+      <span id="voice-timer" class="voice-timer hidden" aria-live="off">00:00</span>
+      <span id="voice-vad-pill" class="voice-stage-text hidden"></span>
+      <span id="voice-level-label" class="voice-level-label"></span>
+    </div>
+    <div id="voice-meter-bars" class="voice-meter-bars" aria-hidden="true"></div>
+    <div class="voice-level-track" aria-hidden="true">
+      <div id="voice-level-bar" class="voice-level-bar"></div>
+    </div>
+  </div>
+
+  <div id="voice-partial-card" class="voice-partial-card hidden" aria-live="polite">
+    <div id="voice-partial-text" class="voice-partial-text"></div>
+  </div>
+
+  <div id="voice-empty" class="voice-empty">
+    <div id="voice-empty-title" class="voice-empty-title">点击「开始说话」进行离线语音翻译</div>
+  </div>
+
+  <div id="voice-feed" class="voice-feed"></div>
 </section>
 
 <div id="preview-popover" class="popover hidden" role="dialog" aria-label="Selection preview">
@@ -696,6 +767,24 @@
             </details>
           </div>
 
+          <div id="voice-models-group" class="settings-group hidden">
+            <div class="settings-group-title">Offline Voice Models (Android · Sherpa-ONNX)</div>
+            <div id="voice-models-summary" class="settings-hint" style="margin-bottom: 10px;">
+              On-demand downloads with pinned SHA-256 verification and offline local archive import. Requires matching Argos offline packs above for RU ↔ ZH translation.
+            </div>
+            <div id="voice-models-list" class="voice-models-list"></div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <div>Import Local Voice Archive 导入本地语音模型</div>
+                <div id="voice-model-import-msg" class="settings-hint">Import official silero_vad.onnx or Sherpa-ONNX .tar.bz2 offline (SHA-256 verified).</div>
+              </div>
+              <div class="history-limit-ctrl">
+                <button id="voice-model-import" type="button" class="btn-sm">Import Model…</button>
+                <button id="voice-model-import-cancel" type="button" class="btn-sm pack-cancel-btn hidden">Cancel</button>
+              </div>
+            </div>
+          </div>
+
           <div class="settings-group">
             <div id="tr-online-title" class="settings-group-title">Online Fallback</div>
             <div class="setting-row">
@@ -814,5 +903,6 @@
 <script src="app.js"></script>
 <script src="photo_doc.js"></script>
 <script src="pdf_reader.js"></script>
+<script src="voice.js"></script>
 </body>
 </html>

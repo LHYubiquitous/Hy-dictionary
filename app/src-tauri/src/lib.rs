@@ -27,6 +27,7 @@ mod platform;
 mod secrets;
 mod translate;
 mod vision;
+mod voice_models;
 use ai::{AiConfig, AiConfigView, AiProfile, AiSupplementResponse};
 use clipboard_watch::ClipboardSettings;
 use dict_packs::PackStatusDto;
@@ -40,6 +41,7 @@ use translate::{
     TranslationSettings, TranslationSettingsView,
 };
 use vision::PhotoTranslateResponse;
+use voice_models::{ImportedVoiceModelResult, VoiceSystemStatus};
 
 struct Inner {
     catalog: Catalog,
@@ -1369,6 +1371,7 @@ struct PlatformInfo {
     os: &'static str,
     is_mobile: bool,
     supports_argos_local: bool,
+    supports_offline_voice: bool,
     ct2_available: bool,
     supports_clipboard_watch: bool,
     secret_storage: &'static str,
@@ -1383,12 +1386,438 @@ fn get_platform_info() -> PlatformInfo {
         os: platform::os_name(),
         is_mobile,
         supports_argos_local: cfg!(any(desktop, target_os = "android")),
+        supports_offline_voice: cfg!(target_os = "android"),
         ct2_available: mobile_bridge::android_ct2_available(),
         supports_clipboard_watch: !is_mobile,
         secret_storage: secrets::storage_label(),
         has_native_ocr: vision::has_native_ocr(),
         native_ocr_label: vision::native_ocr_label(),
     }
+}
+
+#[derive(Serialize)]
+struct VoiceTranslatedSegment {
+    utterance_id: u64,
+    direction: String,
+    asr_lang: String,
+    text: String,
+    duration_ms: u64,
+    translation: Option<TranslationResult>,
+    translation_error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct VoiceInjectWavTestResult {
+    ok: bool,
+    direction: String,
+    asr_lang: String,
+    active_model_lang: Option<String>,
+    segments: Vec<VoiceTranslatedSegment>,
+}
+
+#[tauri::command]
+fn get_voice_status(state: tauri::State<AppState>) -> Result<VoiceSystemStatus, String> {
+    let inner = lock(&state)?;
+    Ok(voice_models::voice_system_status(&inner.app_data_dir))
+}
+
+#[tauri::command]
+async fn install_voice_model(
+    model_id: String,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    cancels: tauri::State<'_, PackCancelState>,
+) -> Result<VoiceSystemStatus, String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (app_data_dir, custom_mirror) = {
+        let inner = lock(&state)?;
+        (
+            inner.app_data_dir.clone(),
+            inner.translation.model_mirror_url.clone(),
+        )
+    };
+    let norm_id = model_id.trim().to_ascii_lowercase();
+    let cancel_key = format!("voice-model:{norm_id}");
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    {
+        let mut map = cancels
+            .0
+            .lock()
+            .map_err(|_| "voice model cancel state poisoned".to_owned())?;
+        if map.contains_key(&cancel_key) {
+            return Err("Voice model installation is already in progress.".to_owned());
+        }
+        map.insert(cancel_key.clone(), Arc::clone(&cancel_flag));
+    }
+    let _cancel_guard = PackCancelGuard {
+        map: &cancels.0,
+        pack_id: cancel_key,
+        token: Arc::clone(&cancel_flag),
+    };
+    let _keep_screen_on = mobile_bridge::KeepScreenOnGuard::acquire();
+    let app_clone = app.clone();
+    let cancel_for_task = Arc::clone(&cancel_flag);
+    let status = tauri::async_runtime::spawn_blocking(move || {
+        voice_models::install_voice_model_cancellable(
+            &app_data_dir,
+            &norm_id,
+            &custom_mirror,
+            Some(cancel_for_task),
+            |progress| {
+                let _ = app_clone.emit("voice-model-progress", &progress);
+            },
+        )
+    })
+    .await
+    .map_err(|e| format!("Voice model install task failed: {e}"))??;
+    if cancel_flag.load(Ordering::Relaxed) {
+        return Err(http::DOWNLOAD_CANCELLED_ERR.to_owned());
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+fn cancel_voice_model_install(
+    model_id: String,
+    cancels: tauri::State<'_, PackCancelState>,
+) -> Result<bool, String> {
+    use std::sync::atomic::Ordering;
+    let key = format!("voice-model:{}", model_id.trim().to_ascii_lowercase());
+    let map = cancels
+        .0
+        .lock()
+        .map_err(|_| "voice model cancel state poisoned".to_owned())?;
+    if let Some(flag) = map.get(&key) {
+        flag.store(true, Ordering::Relaxed);
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+async fn import_voice_model(
+    path: String,
+    expected_model_id: Option<String>,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    cancels: tauri::State<'_, PackCancelState>,
+) -> Result<ImportedVoiceModelResult, String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let raw = path.trim().to_owned();
+    if raw.is_empty() {
+        return Err("No voice model file selected.".to_owned());
+    }
+    let app_data_dir = {
+        let inner = lock(&state)?;
+        inner.app_data_dir.clone()
+    };
+    let cancel_key = "voice-model-import".to_owned();
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    {
+        let mut map = cancels
+            .0
+            .lock()
+            .map_err(|_| "voice model cancel state poisoned".to_owned())?;
+        if map.contains_key(&cancel_key) {
+            return Err("Voice model import is already in progress.".to_owned());
+        }
+        map.insert(cancel_key.clone(), Arc::clone(&cancel_flag));
+    }
+    let _cancel_guard = PackCancelGuard {
+        map: &cancels.0,
+        pack_id: cancel_key,
+        token: Arc::clone(&cancel_flag),
+    };
+    let _keep_screen_on = mobile_bridge::KeepScreenOnGuard::acquire();
+    let app_clone = app.clone();
+    let cancel_for_task = Arc::clone(&cancel_flag);
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::{Read, Write};
+        if cancel_for_task.load(Ordering::Relaxed) {
+            return Err(http::DOWNLOAD_CANCELLED_ERR.to_owned());
+        }
+        std::fs::create_dir_all(&app_data_dir)
+            .map_err(|e| format!("Failed to prepare app data dir: {e}"))?;
+        let is_uri = raw.starts_with("content://") || raw.starts_with("file://");
+        let (file_path, temp_copy) = if is_uri {
+            let mut src = mobile_import::open_picked_file(&app_clone, &raw)?;
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let tmp = app_data_dir.join(format!(".import-voice-{nonce}.bin"));
+            let mut dst = std::fs::File::create(&tmp)
+                .map_err(|e| format!("Failed staging selected voice model: {e}"))?;
+            let copy_res: Result<(), String> = (|| {
+                let mut buffer = [0u8; 64 * 1024];
+                loop {
+                    if cancel_for_task.load(Ordering::Relaxed) {
+                        return Err(http::DOWNLOAD_CANCELLED_ERR.to_owned());
+                    }
+                    let count = src
+                        .read(&mut buffer)
+                        .map_err(|e| format!("Failed reading selected voice model: {e}"))?;
+                    if count == 0 {
+                        return Ok(());
+                    }
+                    dst.write_all(&buffer[..count])
+                        .map_err(|e| format!("Failed writing staged voice model: {e}"))?;
+                }
+            })();
+            if let Err(e) = copy_res {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e);
+            }
+            (tmp.clone(), Some(tmp))
+        } else {
+            (PathBuf::from(&raw), None)
+        };
+        let res = voice_models::import_voice_model_from_file_cancellable(
+            &app_data_dir,
+            &file_path,
+            expected_model_id.as_deref(),
+            Some(&cancel_for_task),
+        );
+        if let Some(tmp) = temp_copy {
+            let _ = std::fs::remove_file(tmp);
+        }
+        res
+    })
+    .await
+    .map_err(|e| format!("Voice model import task failed: {e}"))?
+}
+
+#[tauri::command]
+fn cancel_voice_model_import(cancels: tauri::State<'_, PackCancelState>) -> Result<bool, String> {
+    use std::sync::atomic::Ordering;
+    let map = cancels
+        .0
+        .lock()
+        .map_err(|_| "voice model cancel state poisoned".to_owned())?;
+    if let Some(flag) = map.get("voice-model-import") {
+        flag.store(true, Ordering::Relaxed);
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+fn remove_voice_model(
+    model_id: String,
+    state: tauri::State<AppState>,
+) -> Result<VoiceSystemStatus, String> {
+    let inner = lock(&state)?;
+    voice_models::remove_voice_model(&inner.app_data_dir, &model_id)
+}
+
+#[tauri::command]
+fn voice_permission_status() -> mobile_bridge::AndroidVoicePermissionStatus {
+    mobile_bridge::android_voice_permission_status()
+}
+
+#[tauri::command]
+async fn request_voice_permission() -> Result<mobile_bridge::AndroidVoicePermissionStatus, String> {
+    tauri::async_runtime::spawn_blocking(mobile_bridge::android_request_voice_permission)
+        .await
+        .map_err(|e| format!("Permission request failed: {e}"))?
+}
+
+#[tauri::command]
+fn open_android_app_settings() -> Result<(), String> {
+    mobile_bridge::android_open_app_settings()
+}
+
+static VOICE_EVENT_PUMP_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn drain_and_emit_voice_events(app: &tauri::AppHandle) -> (usize, bool) {
+    let (events, still_listening) = mobile_bridge::android_voice_drain_events();
+    let count = events.len();
+    for ev in events {
+        let _ = app.emit("hy-voice-event", &ev);
+    }
+    (count, still_listening)
+}
+
+fn start_voice_event_pump(app: tauri::AppHandle) {
+    use std::sync::atomic::Ordering;
+    let generation = VOICE_EVENT_PUMP_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    std::thread::Builder::new()
+        .name("hy-voice-event-pump".to_owned())
+        .spawn(move || {
+            let mut idle_polls = 0u32;
+            loop {
+                if VOICE_EVENT_PUMP_GEN.load(Ordering::SeqCst) != generation {
+                    break;
+                }
+                let (count, still_listening) = drain_and_emit_voice_events(&app);
+                if still_listening || count > 0 {
+                    idle_polls = 0;
+                } else {
+                    idle_polls += 1;
+                    // Allow a short tail window for Stop-flush decode events to land cleanly.
+                    if idle_polls >= 15 {
+                        break;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(65));
+            }
+        })
+        .ok();
+}
+
+#[tauri::command]
+async fn voice_start_listening(
+    direction: String,
+    enable_preview: Option<bool>,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<VoiceSystemStatus, String> {
+    let app_data_dir = {
+        let inner = lock(&state)?;
+        inner.app_data_dir.clone()
+    };
+    let dir = voice_models::normalize_voice_direction(&direction).to_owned();
+    let preview = enable_preview.unwrap_or(true);
+    let app_for_pump = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = voice_models::voice_system_status(&app_data_dir);
+        let readiness = if dir == "zh-ru" { &st.zh_ru } else { &st.ru_zh };
+        if !readiness.ready {
+            return Err(format!("Cannot start offline voice translation: {}", readiness.detail));
+        }
+        let payload = voice_models::resolve_start_payload(&app_data_dir, &dir, preview)?;
+        mobile_bridge::android_voice_start_listening(payload)?;
+        start_voice_event_pump(app_for_pump);
+        Ok(voice_models::voice_system_status(&app_data_dir))
+    })
+    .await
+    .map_err(|e| format!("Voice start task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn voice_stop_listening(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<VoiceSystemStatus, String> {
+    let app_data_dir = {
+        let inner = lock(&state)?;
+        inner.app_data_dir.clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        mobile_bridge::android_voice_stop_listening()?;
+        // Drain every event produced during Stop-flush (final segment, diagnostic, idle state)
+        // and emit directly via Rust AppHandle -> WebView `window.__TAURI__.event.listen`.
+        for _ in 0..8 {
+            let (count, still_listening) = drain_and_emit_voice_events(&app);
+            if count == 0 && !still_listening {
+                break;
+            }
+        }
+        Ok(voice_models::voice_system_status(&app_data_dir))
+    })
+    .await
+    .map_err(|e| format!("Voice stop task failed: {e}"))?
+}
+
+#[tauri::command]
+fn voice_release_resources() -> Result<(), String> {
+    VOICE_EVENT_PUMP_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    mobile_bridge::android_voice_release_resources();
+    Ok(())
+}
+
+#[tauri::command]
+async fn voice_translate_utterance(
+    text: String,
+    direction: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<TranslationResult, String> {
+    let app_data_dir = {
+        let inner = lock(&state)?;
+        inner.app_data_dir.clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        translate::translate_voice_offline(&app_data_dir, &text, &direction)
+    })
+    .await
+    .map_err(|e| format!("Voice translation task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn voice_inject_wav_test(
+    wav_path: String,
+    direction: String,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<VoiceInjectWavTestResult, String> {
+    let app_data_dir = {
+        let inner = lock(&state)?;
+        inner.app_data_dir.clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let payload = voice_models::resolve_inject_wav_payload(&app_data_dir, &direction, &wav_path)?;
+        let resp = mobile_bridge::android_voice_inject_wav(payload)?;
+        // Drain & emit queued Kotlin voice events (vad level/stage/segment/diagnostic/state)
+        // through the exact same Rust -> WebView event path used by live microphone capture.
+        for _ in 0..8 {
+            let (count, _) = drain_and_emit_voice_events(&app);
+            if count == 0 {
+                break;
+            }
+        }
+        let mut translated_segments = Vec::with_capacity(resp.segments.len());
+        for seg in resp.segments {
+            match translate::translate_voice_offline(&app_data_dir, &seg.text, &seg.direction) {
+                Ok(tr) => translated_segments.push(VoiceTranslatedSegment {
+                    utterance_id: seg.utterance_id,
+                    direction: seg.direction,
+                    asr_lang: seg.asr_lang,
+                    text: seg.text,
+                    duration_ms: seg.duration_ms,
+                    translation: Some(tr),
+                    translation_error: None,
+                }),
+                Err(err) => translated_segments.push(VoiceTranslatedSegment {
+                    utterance_id: seg.utterance_id,
+                    direction: seg.direction,
+                    asr_lang: seg.asr_lang,
+                    text: seg.text,
+                    duration_ms: seg.duration_ms,
+                    translation: None,
+                    translation_error: Some(err),
+                }),
+            }
+        }
+        Ok(VoiceInjectWavTestResult {
+            ok: resp.ok,
+            direction: resp.direction,
+            asr_lang: resp.asr_lang,
+            active_model_lang: resp.active_model_lang,
+            segments: translated_segments,
+        })
+    })
+    .await
+    .map_err(|e| format!("WAV injection task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn voice_speak_text(
+    text: String,
+    lang: String,
+) -> Result<mobile_bridge::AndroidVoiceTtsOutcome, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        mobile_bridge::android_voice_speak_text(&text, &lang)
+    })
+    .await
+    .map_err(|e| format!("Voice TTS task failed: {e}"))?
+}
+
+#[tauri::command]
+fn voice_stop_speaking() -> Result<(), String> {
+    mobile_bridge::android_voice_stop_speaking();
+    Ok(())
 }
 
 /// Reads plain text from the system clipboard. Only called when user explicitly enables
@@ -3086,6 +3515,22 @@ pub fn run() {
             reconstruct_pdf_page,
             export_document_bilingual,
             share_export_file,
+            get_voice_status,
+            install_voice_model,
+            cancel_voice_model_install,
+            import_voice_model,
+            cancel_voice_model_import,
+            remove_voice_model,
+            voice_permission_status,
+            request_voice_permission,
+            open_android_app_settings,
+            voice_start_listening,
+            voice_stop_listening,
+            voice_release_resources,
+            voice_translate_utterance,
+            voice_inject_wav_test,
+            voice_speak_text,
+            voice_stop_speaking,
             search
         ])
         .build(tauri::generate_context!())

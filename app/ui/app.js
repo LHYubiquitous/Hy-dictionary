@@ -202,6 +202,7 @@ function renderTabs() {
 function openInNewTab(query) {
   hidePopover();
   window.__hyPhotoDoc?.showDictionary?.();
+  window.__hyVoice?.hideWorkspace?.();
   const id = nextTabId++;
   tabs.push(createTab(id, query.slice(0, 22), query));
   activeTabId = id;
@@ -657,6 +658,7 @@ function applyIncomingQuickLookup(rawPayload) {
   historyPopover.classList.add('hidden');
   hidePopover();
   window.__hyPhotoDoc?.showDictionary?.();
+  window.__hyVoice?.hideWorkspace?.();
   q.value = text;
   autoGrowInput();
   runSearch();
@@ -2528,6 +2530,7 @@ async function runLookup(query, keepSentence = false, autoTranslateFallback = fa
 
 async function runSearch() {
   window.__hyPhotoDoc?.showDictionary?.();
+  window.__hyVoice?.hideWorkspace?.();
   if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null; }
   hidePopover();
   autoGrowInput();
@@ -4055,6 +4058,7 @@ function renderOfflineModelStatus(st) {
   }
   renderOfflineInstallJobs();
   renderHomeReadiness();
+  window.__hyVoice?.refreshStatus?.();
 }
 
 function renderOfflineInstallJobs() {
@@ -4348,6 +4352,10 @@ window.addEventListener('popstate', () => {
     hidePopover();
     return;
   }
+  if (window.__hyVoice?.isActive?.()) {
+    window.__hyVoice.showDictionary();
+    return;
+  }
   if (window.__hyPhotoDoc?.getActiveWorkspace && window.__hyPhotoDoc.getActiveWorkspace() !== 'dict') {
     window.__hyPhotoDoc.showDictionary();
   }
@@ -4359,6 +4367,7 @@ function applyPlatformInfo(info) {
     os: info.os || 'unknown',
     is_mobile: Boolean(info.is_mobile),
     supports_argos_local: info.supports_argos_local !== false,
+    supports_offline_voice: Boolean(info.supports_offline_voice),
     ct2_available: Boolean(info.ct2_available),
     supports_clipboard_watch: info.supports_clipboard_watch !== false,
     secret_storage: info.secret_storage || 'OS credential storage',
@@ -4405,6 +4414,7 @@ function applyPlatformInfo(info) {
   }
   if (trConfig.online_profiles?.length) renderTrProfileCards();
   window.__hyPhotoDoc?.syncPlatformInfo?.(platformInfo);
+  window.__hyVoice?.syncPlatformInfo?.(platformInfo);
 }
 
 invoke('get_platform_info').then(applyPlatformInfo).catch(() => {});
@@ -4433,6 +4443,10 @@ window.__hyUi = {
   hidePopover,
   openSettings,
   setHeaderCollapsed,
+  openInNewTab,
+  queueInstall,
+  cancelInstall,
+  installJob,
   getAiConfig: () => aiConfig,
   getPlatformInfo: () => platformInfo,
 };
