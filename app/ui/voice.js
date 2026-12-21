@@ -1,6 +1,6 @@
 // Android Offline Real-Time Voice Translation Workspace (RU <-> ZH) & Settings Voice Model Manager
-// Powered by Sherpa-ONNX (Silero VAD + GigaAM v2 RU / SenseVoice ZH int8) + Argos CTranslate2.
-// Security rule: zero innerHTML anywhere; all DOM nodes created via createElement + textContent.
+// Minimalist exception-only UI: green Ready indicator when healthy, live meter only while recording,
+// clean translation-first cards with compact SVG copy icon. Zero innerHTML anywhere.
 
 (function initOfflineVoiceWorkspace() {
   const ui = window.__hyUi;
@@ -12,7 +12,6 @@
     appendClickableText,
     hidePopover,
     openSettings,
-    openInNewTab,
     queueInstall,
     cancelInstall,
     installJob,
@@ -27,9 +26,9 @@
   const voiceBackBtn = document.getElementById('voice-back');
 
   // Voice workspace DOM
-  const voiceEngineBadge = document.getElementById('voice-engine-badge');
+  const voiceReadyIndicator = document.getElementById('voice-ready-indicator');
+  const voicePacksBtn = document.getElementById('voice-packs-btn');
   const voiceDirToggle = document.getElementById('voice-direction-toggle');
-  const voiceSwapDirBtn = document.getElementById('voice-swap-dir');
   const voiceReadinessBar = document.getElementById('voice-readiness-bar');
   const voiceReadinessText = document.getElementById('voice-readiness-text');
   const voiceOpenSettingsBtn = document.getElementById('voice-open-settings');
@@ -42,15 +41,14 @@
   const voiceDiagDismissBtn = document.getElementById('voice-diag-dismiss');
   const voiceMicBtn = document.getElementById('voice-mic-btn');
   const voiceClearBtn = document.getElementById('voice-clear-btn');
+  const voiceLiveStrip = document.getElementById('voice-live-strip');
   const voiceRecDot = document.getElementById('voice-rec-dot');
   const voiceVadPill = document.getElementById('voice-vad-pill');
   const voiceTimerEl = document.getElementById('voice-timer');
   const voiceLevelLabel = document.getElementById('voice-level-label');
-  const voiceStatusText = document.getElementById('voice-status-text');
   const voiceMeterBarsWrap = document.getElementById('voice-meter-bars');
   const voiceLevelBar = document.getElementById('voice-level-bar');
   const voicePartialCard = document.getElementById('voice-partial-card');
-  const voicePartialDir = document.getElementById('voice-partial-dir');
   const voicePartialText = document.getElementById('voice-partial-text');
   const voiceEmpty = document.getElementById('voice-empty');
   const voiceEmptyTitle = document.getElementById('voice-empty-title');
@@ -63,6 +61,9 @@
   const voiceModelImportBtn = document.getElementById('voice-model-import');
   const voiceModelImportCancelBtn = document.getElementById('voice-model-import-cancel');
   const voiceModelImportMsg = document.getElementById('voice-model-import-msg');
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const METER_BAR_COUNT = 12;
 
   let supportsOfflineVoice = false;
   let isMobilePlatform = false;
@@ -79,9 +80,11 @@
   let timerStartedAt = 0;
   let timerHandle = null;
 
-  const METER_BAR_COUNT = 12;
   const meterBars = [];
   const meterHistory = new Array(METER_BAR_COUNT).fill(0);
+  const voiceModelProgress = new Map();
+  const voiceModelErrors = new Map();
+  const renderedUtteranceIds = new Set();
 
   if (voiceMeterBarsWrap) {
     voiceMeterBarsWrap.replaceChildren();
@@ -93,11 +96,44 @@
     }
   }
 
+  function createCopyIconSvg(checked) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    if (checked) {
+      const path = document.createElementNS(SVG_NS, 'path');
+      path.setAttribute('d', 'M20 6L9 17l-5-5');
+      svg.append(path);
+    } else {
+      const rect = document.createElementNS(SVG_NS, 'rect');
+      rect.setAttribute('x', '9');
+      rect.setAttribute('y', '9');
+      rect.setAttribute('width', '13');
+      rect.setAttribute('height', '13');
+      rect.setAttribute('rx', '2');
+      const path = document.createElementNS(SVG_NS, 'path');
+      path.setAttribute('d', 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1');
+      svg.append(rect, path);
+    }
+    return svg;
+  }
+
   function formatTimer(ms) {
     const totalSec = Math.max(0, Math.floor(ms / 1000));
     const mm = String(Math.floor(totalSec / 60)).padStart(2, '0');
     const ss = String(totalSec % 60).padStart(2, '0');
     return `${mm}:${ss}`;
+  }
+
+  function syncLiveStripVisibility() {
+    if (!voiceLiveStrip) return;
+    const active = listening || starting || currentStage === 'recognizing' || currentStage === 'translating';
+    voiceLiveStrip.classList.toggle('hidden', !active);
   }
 
   function startTimer(initialElapsedMs = 0) {
@@ -131,9 +167,7 @@
       voiceLevelBar.style.width = `${pct}%`;
     }
     if (voiceLevelLabel) {
-      voiceLevelLabel.textContent = listening || pct > 0
-        ? (pct < 2 ? '输入 0%（静音）' : `音量 ${pct}%`)
-        : '';
+      voiceLevelLabel.textContent = listening ? (pct < 2 ? '静音' : `${pct}%`) : '';
     }
     meterHistory.shift();
     meterHistory.push(clamped);
@@ -160,26 +194,27 @@
 
   function setStagePill(stage) {
     currentStage = stage;
-    if (!voiceVadPill) return;
-    voiceVadPill.classList.remove('voice-pill-live', 'voice-pill-speech', 'voice-pill-busy');
-    if (stage === 'listening') {
-      voiceVadPill.textContent = '正在监听（请说话）';
-      voiceVadPill.classList.add('voice-pill-live');
-    } else if (stage === 'speech') {
-      voiceVadPill.textContent = '已检测到人声';
-      voiceVadPill.classList.add('voice-pill-speech');
-    } else if (stage === 'recognizing') {
-      voiceVadPill.textContent = '离线识别中…';
-      voiceVadPill.classList.add('voice-pill-busy');
-    } else if (stage === 'translating') {
-      voiceVadPill.textContent = '离线翻译中…';
-      voiceVadPill.classList.add('voice-pill-busy');
-    } else {
-      voiceVadPill.textContent = '待机 Idle';
+    if (voiceVadPill) {
+      voiceVadPill.classList.remove('voice-stage-speech', 'voice-stage-busy');
+      if (stage === 'listening') {
+        voiceVadPill.textContent = '正在听…';
+      } else if (stage === 'speech') {
+        voiceVadPill.textContent = '检测到人声';
+        voiceVadPill.classList.add('voice-stage-speech');
+      } else if (stage === 'recognizing') {
+        voiceVadPill.textContent = '识别中…';
+        voiceVadPill.classList.add('voice-stage-busy');
+      } else if (stage === 'translating') {
+        voiceVadPill.textContent = '翻译中…';
+        voiceVadPill.classList.add('voice-stage-busy');
+      } else {
+        voiceVadPill.textContent = '';
+      }
     }
+    syncLiveStripVisibility();
   }
 
-  function showDiagnostic(message, isWarning = true) {
+  function showDiagnostic(message) {
     if (!voiceDiagBar || !voiceDiagText) return;
     const text = String(message || '').trim();
     if (!text) {
@@ -187,7 +222,6 @@
       return;
     }
     voiceDiagText.textContent = text;
-    voiceDiagBar.classList.toggle('voice-banner-warn', isWarning);
     voiceDiagBar.classList.remove('hidden');
   }
 
@@ -196,24 +230,31 @@
     if (voiceDiagText) voiceDiagText.textContent = '';
   }
 
-  const voiceModelProgress = new Map();
-  const voiceModelErrors = new Map();
-  const renderedUtteranceIds = new Set();
-
   function dirLabel(dir) {
     return dir === 'zh-ru' ? 'ZH → RU' : 'RU → ZH';
   }
 
-  function targetLangFor(dir) {
-    return dir === 'zh-ru' ? 'ru' : 'zh';
+  function formatMissingPacksBrief(readiness) {
+    const names = [];
+    for (const id of readiness?.missing_voice_models || []) {
+      if (id === 'silero-vad') names.push('VAD');
+      else if (id === 'asr-ru') names.push('俄语语音包');
+      else if (id === 'asr-zh') names.push('中文语音包');
+      else names.push(id);
+    }
+    for (const id of readiness?.missing_argos_packs || []) {
+      names.push(`${String(id).toUpperCase()} 翻译包`);
+    }
+    return names.length ? `缺少：${names.join('、')}` : '请先安装所需离线模型包';
   }
 
   function syncDirectionButtons() {
     if (!voiceDirToggle) return;
-    voiceDirToggle.querySelectorAll('.tr-seg-btn').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.voiceDir === direction);
+    voiceDirToggle.querySelectorAll('.voice-dir-btn').forEach((btn) => {
+      const active = btn.dataset.voiceDir === direction;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
     });
-    if (voicePartialDir) voicePartialDir.textContent = dirLabel(direction);
     renderReadinessAndControls();
   }
 
@@ -227,29 +268,20 @@
     const runtime = voiceStatus?.runtime || {};
     const sherpaAvailable = Boolean(runtime.sherpaAvailable);
     const permGranted = Boolean(runtime.micPermissionGranted);
+    const isReady = Boolean(voiceStatus && sherpaAvailable && readiness?.ready);
 
-    if (voiceEngineBadge) {
-      voiceEngineBadge.textContent = sherpaAvailable
-        ? 'Sherpa-ONNX · Argos Offline'
-        : 'Voice Runtime Unavailable';
-    }
+    // Exception-only status: green borderless "● Ready" when healthy; alert card ONLY when missing/broken
+    voiceReadyIndicator?.classList.toggle('hidden', !isReady);
 
     if (voiceReadinessBar && voiceReadinessText) {
-      if (!voiceStatus) {
+      if (!voiceStatus || isReady) {
         voiceReadinessBar.classList.add('hidden');
       } else if (!sherpaAvailable) {
         voiceReadinessBar.classList.remove('hidden');
-        voiceReadinessBar.classList.add('voice-banner-warn');
-        voiceReadinessText.textContent =
-          'Sherpa-ONNX native voice library is not bundled in this build.';
-      } else if (readiness && !readiness.ready) {
+        voiceReadinessText.textContent = '当前安装包未内置离线语音引擎';
+      } else {
         voiceReadinessBar.classList.remove('hidden');
-        voiceReadinessBar.classList.add('voice-banner-warn');
-        voiceReadinessText.textContent = `${dirLabel(direction)}: ${readiness.detail}`;
-      } else if (readiness && readiness.ready) {
-        voiceReadinessBar.classList.remove('hidden');
-        voiceReadinessBar.classList.remove('voice-banner-warn');
-        voiceReadinessText.textContent = `${dirLabel(direction)}: ${readiness.detail}`;
+        voiceReadinessText.textContent = formatMissingPacksBrief(readiness);
       }
     }
 
@@ -257,8 +289,8 @@
       if (supportsOfflineVoice && voiceStatus && !permGranted) {
         voicePermBar.classList.remove('hidden');
         voicePermText.textContent = permDeniedOnce
-          ? 'Microphone access was denied. Grant Microphone permission in Android App Settings to enable live speech capture.'
-          : 'Microphone permission (RECORD_AUDIO) is required for offline speech capture.';
+          ? '麦克风权限已拒绝，请在系统设置中开启'
+          : '需要麦克风权限才能离线语音翻译';
         voiceOpenAppSettingsBtn.classList.toggle('hidden', !permDeniedOnce);
       } else {
         voicePermBar.classList.add('hidden');
@@ -266,31 +298,34 @@
     }
 
     if (voiceMicBtn) {
-      const canStart = supportsOfflineVoice && sherpaAvailable && Boolean(readiness?.ready);
+      const canStart = supportsOfflineVoice && isReady;
       voiceMicBtn.disabled = starting || (!listening && !canStart);
       voiceMicBtn.classList.toggle('voice-mic-active', listening);
       voiceMicBtn.setAttribute('aria-pressed', listening ? 'true' : 'false');
       if (starting) {
-        voiceMicBtn.textContent = 'Loading Offline ASR…';
+        voiceMicBtn.textContent = listening ? '识别中…' : '准备中…';
       } else if (listening) {
-        voiceMicBtn.textContent = `Stop Listening 停止 (${dirLabel(direction)})`;
+        voiceMicBtn.textContent = '停止';
       } else {
-        voiceMicBtn.textContent = `Start Listening 开始 (${dirLabel(direction)})`;
+        voiceMicBtn.textContent = '开始说话';
       }
     }
 
-    if (voiceVadPill && !listening && !starting && currentStage !== 'translating' && currentStage !== 'recognizing') {
+    voiceClearBtn?.classList.toggle('hidden', utterances.length === 0);
+
+    if (!listening && !starting && currentStage !== 'translating' && currentStage !== 'recognizing') {
       setStagePill('idle');
-    }
-    if (!listening && !starting) {
       stopTimer();
       resetLevelMeter();
+    } else {
+      syncLiveStripVisibility();
     }
   }
 
   function renderUtteranceFeed() {
     if (!voiceFeed || !voiceEmpty) return;
     voiceEmpty.classList.toggle('hidden', utterances.length > 0);
+    voiceClearBtn?.classList.toggle('hidden', utterances.length === 0);
     voiceFeed.replaceChildren();
 
     for (const item of utterances) {
@@ -299,21 +334,34 @@
       card.dataset.utteranceId = String(item.utteranceId);
 
       const head = document.createElement('div');
-      head.className = 'voice-card-meta';
+      head.className = 'voice-card-head';
 
-      const dirPill = document.createElement('span');
-      dirPill.className = 'status-pill';
-      dirPill.textContent = dirLabel(item.direction);
-      head.append(dirPill);
+      const dirTag = document.createElement('span');
+      dirTag.className = 'voice-card-dir';
+      dirTag.textContent = dirLabel(item.direction);
+      head.append(dirTag);
 
-      const meta = document.createElement('span');
-      meta.className = 'settings-hint';
-      const sec = item.durationMs ? `${(item.durationMs / 1000).toFixed(1)}s` : '';
-      const providerTag = item.provider
-        ? `${item.provider} · ${item.network || 'offline'}`
-        : (item.translating ? 'translating offline…' : 'offline');
-      meta.textContent = [sec, providerTag].filter(Boolean).join(' · ');
-      head.append(meta);
+      const copyPayload = item.translationText || item.sourceText || '';
+      if (copyPayload) {
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'voice-copy-icon-btn';
+        copyBtn.setAttribute('aria-label', 'Copy translation');
+        copyBtn.title = '复制译文';
+        copyBtn.append(createCopyIconSvg(false));
+        copyBtn.addEventListener('click', async () => {
+          const ok = await copyText(item.translationText || item.sourceText || '');
+          if (ok) {
+            copyBtn.classList.add('copied');
+            copyBtn.replaceChildren(createCopyIconSvg(true));
+            setTimeout(() => {
+              copyBtn.classList.remove('copied');
+              copyBtn.replaceChildren(createCopyIconSvg(false));
+            }, 1400);
+          }
+        });
+        head.append(copyBtn);
+      }
       card.append(head);
 
       const srcBlock = document.createElement('div');
@@ -325,7 +373,7 @@
       trBlock.className = 'voice-tr-text';
       if (item.translating) {
         trBlock.classList.add('voice-tr-pending');
-        trBlock.textContent = 'Translating offline…';
+        trBlock.textContent = '翻译中…';
       } else if (item.translationError) {
         trBlock.classList.add('voice-tr-error');
         trBlock.textContent = item.translationError;
@@ -334,75 +382,6 @@
       }
       card.append(trBlock);
 
-      if (item.ttsMessage) {
-        const ttsNote = document.createElement('div');
-        ttsNote.className = 'settings-hint voice-tts-note';
-        ttsNote.textContent = item.ttsMessage;
-        card.append(ttsNote);
-      }
-
-      const actions = document.createElement('div');
-      actions.className = 'voice-card-actions';
-
-      if (item.translationText) {
-        const speakBtn = document.createElement('button');
-        speakBtn.type = 'button';
-        speakBtn.className = 'btn-sm';
-        speakBtn.textContent = '🔊 Read Aloud';
-        speakBtn.addEventListener('click', async () => {
-          item.ttsMessage = '';
-          try {
-            const out = await invoke('voice_speak_text', {
-              text: item.translationText,
-              lang: targetLangFor(item.direction),
-            });
-            if (!out?.ok) {
-              item.ttsMessage = out?.message || 'System TTS voice unavailable on this device.';
-              renderUtteranceFeed();
-            }
-          } catch (e) {
-            item.ttsMessage = `TTS failed: ${e}`;
-            renderUtteranceFeed();
-          }
-        });
-        actions.append(speakBtn);
-
-        const copyTrBtn = document.createElement('button');
-        copyTrBtn.type = 'button';
-        copyTrBtn.className = 'btn-sm';
-        copyTrBtn.textContent = 'Copy Translation';
-        copyTrBtn.addEventListener('click', async () => {
-          const ok = await copyText(item.translationText);
-          copyTrBtn.textContent = ok ? 'Copied ✓' : 'Copy Failed';
-          setTimeout(() => { copyTrBtn.textContent = 'Copy Translation'; }, 1400);
-        });
-        actions.append(copyTrBtn);
-      }
-
-      const copySrcBtn = document.createElement('button');
-      copySrcBtn.type = 'button';
-      copySrcBtn.className = 'btn-sm';
-      copySrcBtn.textContent = 'Copy Source';
-      copySrcBtn.addEventListener('click', async () => {
-        const ok = await copyText(item.sourceText);
-        copySrcBtn.textContent = ok ? 'Copied ✓' : 'Copy Failed';
-        setTimeout(() => { copySrcBtn.textContent = 'Copy Source'; }, 1400);
-      });
-      actions.append(copySrcBtn);
-
-      const lookupBtn = document.createElement('button');
-      lookupBtn.type = 'button';
-      lookupBtn.className = 'btn-sm';
-      lookupBtn.textContent = 'Look Up';
-      lookupBtn.addEventListener('click', () => {
-        if (item.sourceText) {
-          showDictionary();
-          openInNewTab?.(item.sourceText);
-        }
-      });
-      actions.append(lookupBtn);
-
-      card.append(actions);
       voiceFeed.append(card);
     }
   }
@@ -416,13 +395,11 @@
       });
       item.translating = false;
       item.translationText = res?.translation || '';
-      item.provider = res?.provider || 'argos-ct2-android';
-      item.network = res?.network || 'offline';
-      item.translationError = item.translationText ? '' : (res?.message || 'Empty translation.');
+      item.translationError = item.translationText ? '' : (res?.message || '翻译结果为空');
     } catch (e) {
       item.translating = false;
       item.translationError = String(e);
-      showDiagnostic(`离线翻译失败: ${e}`, true);
+      showDiagnostic(`离线翻译失败: ${e}`);
     }
     setStagePill(listening ? 'listening' : 'idle');
     renderUtteranceFeed();
@@ -443,13 +420,9 @@
       direction: payload.direction === 'zh-ru' ? 'zh-ru' : 'ru-zh',
       asrLang: payload.asrLang || (payload.direction === 'zh-ru' ? 'zh' : 'ru'),
       sourceText: text,
-      durationMs: Number(payload.durationMs || 0),
       translating: true,
       translationText: '',
       translationError: '',
-      provider: '',
-      network: 'offline',
-      ttsMessage: '',
     };
     utterances.unshift(item);
     if (utterances.length > 40) utterances.length = 40;
@@ -464,7 +437,7 @@
       renderReadinessAndControls();
       renderVoiceModelCards();
     } catch (e) {
-      if (voiceStatusText) voiceStatusText.textContent = `Voice status error: ${e}`;
+      showDiagnostic(`状态检查失败: ${e}`);
     }
   }
 
@@ -473,6 +446,7 @@
     hidePopover();
     window.__hyPhotoDoc?.showDictionary?.();
     isWorkspaceActive = true;
+    document.body.classList.add('voice-workspace-active');
     dictView?.classList.add('hidden');
     photoView?.classList.add('hidden');
     docView?.classList.add('hidden');
@@ -493,6 +467,7 @@
   function hideWorkspace(releaseNative = false) {
     if (!isWorkspaceActive) return;
     isWorkspaceActive = false;
+    document.body.classList.remove('voice-workspace-active');
     voiceView?.classList.add('hidden');
     voiceOpenBtn?.classList.remove('active');
     voiceOpenBtn?.setAttribute('aria-pressed', 'false');
@@ -500,7 +475,6 @@
       listening = false;
       invoke('voice_stop_listening').catch(() => {});
     }
-    invoke('voice_stop_speaking').catch(() => {});
     if (releaseNative) {
       invoke('voice_release_resources').catch(() => {});
     }
@@ -531,7 +505,6 @@
     if (listening) {
       starting = true;
       setStagePill('recognizing');
-      if (voiceStatusText) voiceStatusText.textContent = '正在结束录音并识别剩余语音…';
       renderReadinessAndControls();
       try {
         voiceStatus = await invoke('voice_stop_listening');
@@ -539,10 +512,8 @@
         stopTimer();
         resetLevelMeter();
         setStagePill('idle');
-        if (voiceStatusText) voiceStatusText.textContent = '已停止录音。离线模型就绪。';
       } catch (e) {
-        showDiagnostic(`停止录音失败: ${e}`, true);
-        if (voiceStatusText) voiceStatusText.textContent = `Stop failed: ${e}`;
+        showDiagnostic(`停止录音失败: ${e}`);
       } finally {
         starting = false;
         if (voicePartialCard) voicePartialCard.classList.add('hidden');
@@ -554,15 +525,13 @@
     clearDiagnostic();
     starting = true;
     setStagePill('recognizing');
-    if (voiceStatusText) voiceStatusText.textContent = `正在检查麦克风权限并加载 ${dirLabel(direction)} 离线模型…`;
     renderReadinessAndControls();
 
     try {
       const granted = await ensureMicPermission();
       if (!granted) {
         setStagePill('idle');
-        showDiagnostic('未授予麦克风权限（RECORD_AUDIO），请在系统弹窗或应用设置中开启。', true);
-        if (voiceStatusText) voiceStatusText.textContent = 'Microphone permission is required for live capture.';
+        showDiagnostic('未授予麦克风权限，请先开启后再试');
         return;
       }
       voiceStatus = await invoke('voice_start_listening', {
@@ -572,15 +541,11 @@
       listening = true;
       startTimer(0);
       setStagePill('listening');
-      if (voiceStatusText) {
-        voiceStatusText.textContent = `正在离线监听 (${dirLabel(direction)}) — 请自然说话，停顿约 0.7 秒或点“停止”即刻翻译。`;
-      }
     } catch (e) {
       listening = false;
       stopTimer();
       setStagePill('idle');
-      showDiagnostic(`启动离线语音失败: ${e}`, true);
-      if (voiceStatusText) voiceStatusText.textContent = String(e);
+      showDiagnostic(`启动失败: ${e}`);
     } finally {
       starting = false;
       renderReadinessAndControls();
@@ -722,7 +687,7 @@
     if (voiceModelsSummary && voiceStatus) {
       const ruOk = voiceStatus.ru_zh?.ready ? 'RU→ZH Ready ✓' : 'RU→ZH Needs Packs';
       const zhOk = voiceStatus.zh_ru?.ready ? 'ZH→RU Ready ✓' : 'ZH→RU Needs Packs';
-      voiceModelsSummary.textContent = `${ruOk} · ${zhOk}. SHA-256 verified on-demand models (never bundled in APK).`;
+      voiceModelsSummary.textContent = `${ruOk} · ${zhOk}. SHA-256 verified on-demand models.`;
     }
   }
 
@@ -825,13 +790,11 @@
     else showWorkspace();
   });
   voiceBackBtn?.addEventListener('click', showDictionary);
+  voicePacksBtn?.addEventListener('click', () => openSettings?.('translation'));
   voiceDirToggle?.addEventListener('click', (ev) => {
-    const btn = ev.target.closest('.tr-seg-btn');
+    const btn = ev.target.closest('.voice-dir-btn');
     if (!btn) return;
     switchDirection(btn.dataset.voiceDir);
-  });
-  voiceSwapDirBtn?.addEventListener('click', () => {
-    switchDirection(direction === 'ru-zh' ? 'zh-ru' : 'ru-zh');
   });
   voiceOpenSettingsBtn?.addEventListener('click', () => openSettings?.('translation'));
   voiceGrantPermBtn?.addEventListener('click', () => { ensureMicPermission(); });
@@ -857,10 +820,6 @@
         if (listening) {
           startTimer(payload.elapsedMs || 0);
           setStagePill('listening');
-          if (payload.audioSource && voiceStatusText) {
-            const khz = payload.sampleRate ? `${Math.round(payload.sampleRate / 1000)}kHz` : '16kHz';
-            voiceStatusText.textContent = `正在离线监听 (${dirLabel(direction)} · ${payload.audioSource} ${khz})`;
-          }
         } else {
           stopTimer();
           if (voicePartialCard) voicePartialCard.classList.add('hidden');
@@ -890,14 +849,11 @@
         clearDiagnostic();
         handleSegmentEvent(payload);
       } else if (payload.type === 'diagnostic') {
-        const isWarn = payload.code !== 'source_switched';
-        showDiagnostic(payload.message || '未检测到有效人声，请靠近麦克风重试', isWarn);
-        if (voiceStatusText && payload.message) {
-          voiceStatusText.textContent = String(payload.message);
+        if (payload.code !== 'source_switched') {
+          showDiagnostic(payload.message || '未检测到有效人声，请靠近麦克风重试');
         }
       } else if (payload.type === 'error') {
-        showDiagnostic(String(payload.message || 'Voice error'), true);
-        if (voiceStatusText) voiceStatusText.textContent = String(payload.message || 'Voice error');
+        showDiagnostic(String(payload.message || '语音识别出错'));
       }
     });
 
@@ -916,7 +872,7 @@
     voiceOpenBtn?.classList.toggle('hidden', !supportsOfflineVoice);
     voiceModelsGroup?.classList.toggle('hidden', !supportsOfflineVoice);
     if (voiceEmptyTitle && !supportsOfflineVoice) {
-      voiceEmptyTitle.textContent = 'Offline voice translation is available on Android.';
+      voiceEmptyTitle.textContent = '离线语音翻译仅在 Android 上可用';
     }
     if (supportsOfflineVoice) {
       refreshStatus();
@@ -944,13 +900,9 @@
         direction: seg.direction || targetDir,
         asrLang: seg.asr_lang || (targetDir === 'zh-ru' ? 'zh' : 'ru'),
         sourceText: seg.text || '',
-        durationMs: Number(seg.duration_ms || 0),
         translating: false,
         translationText: seg.translation?.translation || '',
         translationError: seg.translation_error || '',
-        provider: seg.translation?.provider || 'argos-ct2-android',
-        network: seg.translation?.network || 'offline',
-        ttsMessage: '',
       });
     }
     renderUtteranceFeed();

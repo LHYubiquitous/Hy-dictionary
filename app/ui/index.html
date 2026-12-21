@@ -285,51 +285,50 @@
 </section>
 
 <!-- Android Offline Real-Time Voice Translation Workspace (RU <-> ZH) -->
-<section id="voice-view" class="workspace-wrap hidden" aria-label="Offline Voice Translate">
-  <div class="ws-toolbar">
-    <div class="ws-toolbar-left">
-      <button id="voice-back" type="button" class="btn-sm">← Dictionary</button>
-      <h2 class="ws-title">Offline Voice</h2>
-      <span id="voice-engine-badge" class="ws-badge">Sherpa-ONNX · Offline</span>
+<section id="voice-view" class="workspace-wrap voice-view hidden" aria-label="Offline Voice Translate">
+  <div class="voice-topbar">
+    <button id="voice-back" type="button" class="voice-btn">← 返回</button>
+    <div id="voice-ready-indicator" class="voice-ready-indicator hidden" aria-live="polite">
+      <span class="voice-ready-dot" aria-hidden="true"></span>
+      <span>Ready</span>
     </div>
-    <div class="ws-toolbar-right">
-      <div id="voice-direction-toggle" class="tr-seg-toggle" role="tablist" aria-label="Voice translation direction">
-        <button type="button" class="tr-seg-btn active" data-voice-dir="ru-zh">RU → ZH</button>
-        <button type="button" class="tr-seg-btn" data-voice-dir="zh-ru">ZH → RU</button>
-      </div>
-      <button id="voice-swap-dir" type="button" class="btn-sm" title="Swap RU <-> ZH direction">⇄ Swap</button>
-    </div>
+    <button id="voice-packs-btn" type="button" class="voice-btn">模型包</button>
   </div>
 
-  <div id="voice-readiness-bar" class="voice-banner hidden" role="status">
-    <span id="voice-readiness-text" class="voice-banner-text"></span>
-    <button id="voice-open-settings" type="button" class="btn-sm">Manage Packs</button>
+  <div id="voice-direction-toggle" class="voice-dir-bar" role="tablist" aria-label="Voice translation direction">
+    <button type="button" class="voice-dir-btn active" data-voice-dir="ru-zh" role="tab" aria-selected="true">RU → ZH</button>
+    <button type="button" class="voice-dir-btn" data-voice-dir="zh-ru" role="tab" aria-selected="false">ZH → RU</button>
   </div>
 
-  <div id="voice-perm-bar" class="voice-banner voice-banner-warn hidden" role="alert">
-    <span id="voice-perm-text" class="voice-banner-text">Microphone permission is required for live voice capture.</span>
+  <div id="voice-readiness-bar" class="voice-alert-card hidden" role="status">
+    <span id="voice-readiness-text" class="voice-alert-text"></span>
+    <button id="voice-open-settings" type="button" class="voice-btn voice-btn-primary">去安装</button>
+  </div>
+
+  <div id="voice-perm-bar" class="voice-alert-card hidden" role="alert">
+    <span id="voice-perm-text" class="voice-alert-text">需要麦克风权限才能离线语音翻译</span>
     <div class="ws-inline-actions">
-      <button id="voice-grant-perm" type="button" class="btn-primary btn-sm">Allow Mic</button>
-      <button id="voice-open-app-settings" type="button" class="btn-sm hidden">App Settings</button>
+      <button id="voice-grant-perm" type="button" class="voice-btn voice-btn-primary">开启麦克风</button>
+      <button id="voice-open-app-settings" type="button" class="voice-btn hidden">去设置</button>
     </div>
   </div>
 
-  <div id="voice-diag-bar" class="voice-banner voice-banner-warn hidden" role="alert">
-    <span id="voice-diag-text" class="voice-banner-text"></span>
-    <button id="voice-diag-dismiss" type="button" class="btn-sm">OK</button>
+  <div id="voice-diag-bar" class="voice-alert-card hidden" role="alert">
+    <span id="voice-diag-text" class="voice-alert-text"></span>
+    <button id="voice-diag-dismiss" type="button" class="voice-btn">知道了</button>
   </div>
 
-  <div class="voice-control-card">
-    <div class="voice-control-main">
-      <button id="voice-mic-btn" type="button" class="btn-primary voice-mic-btn" aria-pressed="false">Start Listening 开始录音</button>
-      <button id="voice-clear-btn" type="button" class="btn-sm">Clear</button>
-    </div>
+  <div class="voice-action-bar">
+    <button id="voice-mic-btn" type="button" class="voice-btn voice-btn-primary voice-mic-btn" aria-pressed="false">开始说话</button>
+    <button id="voice-clear-btn" type="button" class="voice-btn voice-clear-btn hidden">清空</button>
+  </div>
+
+  <div id="voice-live-strip" class="voice-live-strip hidden" aria-live="polite">
     <div class="voice-telemetry-row">
       <span id="voice-rec-dot" class="voice-rec-dot hidden" aria-hidden="true"></span>
-      <span id="voice-vad-pill" class="status-pill">待机 Idle</span>
+      <span id="voice-vad-pill" class="voice-stage-text">正在听…</span>
       <span id="voice-timer" class="voice-timer hidden" aria-live="off">00:00</span>
-      <span id="voice-level-label" class="settings-hint voice-level-label"></span>
-      <span id="voice-status-text" class="settings-hint">Ready for offline RU ↔ ZH speech translation.</span>
+      <span id="voice-level-label" class="voice-level-label"></span>
     </div>
     <div id="voice-meter-bars" class="voice-meter-bars" aria-hidden="true"></div>
     <div class="voice-level-track" aria-hidden="true">
@@ -338,17 +337,11 @@
   </div>
 
   <div id="voice-partial-card" class="voice-partial-card hidden" aria-live="polite">
-    <div class="voice-card-meta">
-      <span class="status-pill">Listening…</span>
-      <span id="voice-partial-dir" class="settings-hint">RU → ZH</span>
-    </div>
     <div id="voice-partial-text" class="voice-partial-text"></div>
   </div>
 
   <div id="voice-empty" class="voice-empty">
-    <div class="photo-empty-icon">🎙️</div>
-    <div id="voice-empty-title" class="photo-empty-title">Tap Start Listening to speak Russian or Chinese completely offline</div>
-    <div class="settings-hint">Silero VAD detects speech pauses automatically and translates through local Argos CTranslate2 with zero network calls.</div>
+    <div id="voice-empty-title" class="voice-empty-title">点击「开始说话」进行离线语音翻译</div>
   </div>
 
   <div id="voice-feed" class="voice-feed"></div>

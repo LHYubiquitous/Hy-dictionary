@@ -79,6 +79,16 @@ if (!/ui\.getPlatformInfo\?\.\(\)/.test(voiceJs)) {
   console.error("voice.js must pull ui.getPlatformInfo?.() on init to avoid startup race.");
   process.exit(1);
 }
+for (const banned of ["Sherpa-ONNX · Argos Offline", "argos-ct2-android", "Read Aloud", "Copy Translation", "Copy Source"]) {
+  if (voiceJs.includes(banned)) {
+    console.error(`voice.js must keep minimalist UI without verbose/redundant label: ${banned}`);
+    process.exit(1);
+  }
+}
+if (html.includes('id="voice-swap-dir"') || html.includes('id="voice-engine-badge"')) {
+  console.error("index.html must not reintroduce redundant voice-swap-dir or voice-engine-badge elements.");
+  process.exit(1);
+}
 for (const selector of [".group-footer", ".ai-card-foot"]) {
   const re = new RegExp(`\\${selector}\\s*\\{[^}]*flex-wrap:\\s*wrap`, "s");
   if (!re.test(css)) {
