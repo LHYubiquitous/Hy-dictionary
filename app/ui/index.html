@@ -123,6 +123,18 @@
 
   <section id="sentence-box" class="hidden"></section>
   <p id="status" role="status"></p>
+  <section id="mobile-empty-guide" class="mobile-empty-guide hidden" aria-labelledby="mobile-empty-title">
+    <h2 id="mobile-empty-title">Get started</h2>
+    <p>Search above, or use the tools in the row above:</p>
+    <ul>
+      <li><span aria-hidden="true">📷</span> <strong>Photo</strong> — choose or take a picture for text recognition and translation.</li>
+      <li><span aria-hidden="true">📄</span> <strong>Document</strong> — open a PDF, Markdown, TXT, or HTML file.</li>
+      <li><span aria-hidden="true">🕒</span> <strong>History</strong> — revisit recent searches.</li>
+      <li><span aria-hidden="true">📋</span> <strong>Clipboard</strong> — turn on copy-to-search.</li>
+      <li><span aria-hidden="true">⚙</span> <strong>Settings</strong> — manage dictionaries and translation.</li>
+    </ul>
+    <button id="mobile-guide-settings" type="button" class="btn-primary">Open Settings to download dictionaries and offline translation packs</button>
+  </section>
   <main id="results"></main>
 
   <section id="ai-bar" class="hidden">
@@ -426,7 +438,7 @@
         <img src="assets/logo-128.png" alt="App icon" width="28" height="28" class="brand-logo">
         <div class="settings-brand-text">
           <div class="settings-brand-name">Hy-dictionary</div>
-          <div class="settings-brand-ver">v0.3.5</div>
+          <div class="settings-brand-ver">v0.3.6</div>
         </div>
       </div>
       <div class="settings-nav-title">Settings</div>
@@ -786,7 +798,7 @@
           </div>
 
           <div class="settings-group">
-            <div id="tr-online-title" class="settings-group-title">Online Fallback</div>
+            <div id="tr-online-title" class="settings-group-title">Online Fallback (Optional)</div>
             <div class="setting-row">
               <div class="setting-label">
                 <div>Enable online translation</div>
@@ -794,16 +806,17 @@
               </div>
               <input id="tr-online" type="checkbox">
             </div>
-            <div class="setting-row">
+            <div id="tr-online-provider-row" class="setting-row">
               <div class="setting-label">
-                <div>Active provider</div>
+                <div>Online service</div>
                 <div id="tr-msg" class="settings-hint"></div>
               </div>
-              <select id="tr-active-profile" aria-label="Active online translation provider"></select>
+              <select id="tr-active-profile" aria-label="Online fallback service"></select>
             </div>
           </div>
 
-          <div class="panel-toolbar" style="margin-top: 2px;">
+          <div id="tr-online-profiles">
+            <div class="panel-toolbar" style="margin-top: 2px;">
             <div class="toolbar-info">
               <div class="settings-group-title">Online Providers</div>
               <div id="tr-profiles-hint" class="settings-hint"></div>
@@ -819,8 +832,9 @@
               </select>
               <button id="tr-add-profile" type="button" class="btn-primary">+ Add</button>
             </div>
+            </div>
+            <div id="tr-profiles-list" class="ai-profiles-list"></div>
           </div>
-          <div id="tr-profiles-list" class="ai-profiles-list"></div>
         </section>
 
         <!-- Tab 4: AI Providers -->

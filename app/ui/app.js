@@ -15,6 +15,7 @@ async function invoke(command, args) {
 const q = document.getElementById('q');
 const status = document.getElementById('status');
 const results = document.getElementById('results');
+const mobileEmptyGuide = document.getElementById('mobile-empty-guide');
 const sourcesEl = document.getElementById('sources');
 const sourcesMobileList = document.getElementById('sources-mobile-list');
 const sourcesSummary = document.getElementById('sources-summary');
@@ -142,6 +143,18 @@ let activeTabId = tabs[0].id;
 function activeTab() {
   return tabs.find((t) => t.id === activeTabId) || tabs[0];
 }
+
+function shouldShowMobileEmptyGuide(tab, input, platform) {
+  return platform.is_mobile && platform.os === 'android' && !input.trim()
+    && !tab.query && !tab.lookupQuery && !tab.sentence && !tab.searchRes;
+}
+
+function syncMobileEmptyGuide() {
+  const show = shouldShowMobileEmptyGuide(activeTab(), q.value, platformInfo)
+    && (!homeGuideEl || homeGuideEl.classList.contains('hidden'));
+  mobileEmptyGuide.classList.toggle('hidden', !show);
+}
+document.getElementById('mobile-guide-settings').addEventListener('click', () => openSettings('dictionaries'));
 
 function renderTabs() {
   tabBar.replaceChildren();
@@ -454,6 +467,7 @@ function restoreActiveTab() {
   aiBar.classList.toggle('hidden', !(t.query || t.lookupQuery));
   renderTabAiState(t);
   syncHomeGuide();
+  syncMobileEmptyGuide();
 }
 
 // Auto-expand textarea for long input
@@ -1068,6 +1082,8 @@ function syncTrRows() {
   document.getElementById('tr-model-mirror-row')?.classList.toggle('hidden', !showArgos);
   trOfflineEndpointRow.classList.toggle('hidden', off === 'argos-local');
   document.getElementById('tr-offline-model-row')?.classList.toggle('hidden', off !== 'ollama-local');
+  document.getElementById('tr-online-provider-row')?.classList.toggle('hidden', !trOnline.checked);
+  document.getElementById('tr-online-profiles')?.classList.toggle('hidden', !trOnline.checked);
 }
 trOfflineEngine.addEventListener('change', syncTrRows);
 syncTrRows();
@@ -1354,6 +1370,7 @@ function clearResults(message, keepSentence = false) {
   status.textContent = message || '';
   setHeaderCollapsed(false);
   syncHomeGuide();
+  syncMobileEmptyGuide();
 }
 
 function applyModuleVisibility() {
@@ -2105,6 +2122,15 @@ function appendClickableText(container, text) {
   }
 }
 
+function onlineTranslationControl(tr, cfg) {
+  if (!tr || !cfg.online_enabled || !Array.isArray(cfg.online_profiles) || !cfg.online_profiles.length) {
+    return 'none';
+  }
+  if (tr.network === 'online') return 'provider';
+  if (tr.network === 'offline' && tr.status === 'translated') return 'try-online';
+  return 'none';
+}
+
 function renderSentencePanel(analysis) {
   sentenceBox.replaceChildren();
   const tr = analysis.translation;
@@ -2112,11 +2138,7 @@ function renderSentencePanel(analysis) {
   const useBilingual = hasSegments && trLayout === 'bilingual';
 
   // Top action strip (layout switch + target language + quick online provider switcher + Copy)
-  const canSwitchProvider = Boolean(
-    trConfig.online_enabled
-    && Array.isArray(trConfig.online_profiles)
-    && trConfig.online_profiles.length > 0
-  );
+  const onlineControl = onlineTranslationControl(tr, trConfig);
   if (tr) {
     const bar = document.createElement('div');
     bar.className = 'tr-top-bar';
@@ -2192,10 +2214,40 @@ function renderSentencePanel(analysis) {
     });
     actions.append(langSel);
 
-    if (canSwitchProvider) {
+    if (onlineControl === 'try-online') {
+      const tryOnline = document.createElement('button');
+      tryOnline.type = 'button';
+      tryOnline.className = 'btn-sm tr-try-online';
+      tryOnline.textContent = 'Try online (optional)';
+      tryOnline.setAttribute('aria-label', 'Try online translation with the selected online service');
+      tryOnline.addEventListener('click', async () => {
+        const targetText = (tr?.source || activeTab().query || q.value || '').trim();
+        const providerId = trConfig.active_online_profile_id || trConfig.online_profiles[0]?.id;
+        if (!targetText || !providerId) return;
+        tryOnline.disabled = true;
+        status.textContent = 'Translating online…';
+        try {
+          const updated = await invoke('analyze_sentence', {
+            query: targetText,
+            forceSentence: true,
+            providerId,
+            targetLang: sentenceTargetLang === 'auto' ? null : sentenceTargetLang,
+          });
+          if (updated?.is_sentence) {
+            activeTab().sentence = updated;
+            renderSentencePanel(updated);
+          }
+          status.textContent = '';
+        } catch (e) {
+          status.textContent = `Online translation failed: ${e}`;
+          tryOnline.disabled = false;
+        }
+      });
+      actions.append(tryOnline);
+    } else if (onlineControl === 'provider') {
       const provSel = document.createElement('select');
       provSel.className = 'tr-provider-switch';
-      provSel.setAttribute('aria-label', 'Switch translation provider');
+      provSel.setAttribute('aria-label', 'Online translation service');
       for (const p of trConfig.online_profiles) {
         const opt = document.createElement('option');
         opt.value = p.id;
@@ -2535,6 +2587,7 @@ async function runSearch() {
   hidePopover();
   autoGrowInput();
   const query = q.value.trim();
+  syncMobileEmptyGuide();
   if (!query) { clearResults(''); return; }
   syncHomeGuide();
   const mode = queryMode.value;
@@ -2603,6 +2656,7 @@ q.addEventListener('compositionend', () => {
   isComposing = false;
   resetHistoryCursor();
   autoGrowInput();
+  syncMobileEmptyGuide();
   if (debounceTimer) clearTimeout(debounceTimer);
   const val = q.value.trim();
   if (!val) { clearResults(''); return; }
@@ -2610,6 +2664,7 @@ q.addEventListener('compositionend', () => {
 });
 q.addEventListener('input', () => {
   autoGrowInput();
+  syncMobileEmptyGuide();
   if (isComposing) return;
   resetHistoryCursor();
   if (debounceTimer) clearTimeout(debounceTimer);
@@ -3462,7 +3517,7 @@ async function saveGeneralTranslationSettings(msgEl) {
     if (msgEl) {
       msgEl.textContent = 'Saved ✓';
       setTimeout(() => {
-        if (msgEl === trMsg) msgEl.textContent = 'Primary provider (configured providers below act as automatic fallbacks).';
+        if (msgEl === trMsg) msgEl.textContent = 'Used only for online fallback or when you choose Try online.';
         else if (msgEl === trLangMsg) msgEl.textContent = 'Used when input is Chinese and Target is Auto (switch to RU for ZH ↔ RU mode).';
         else msgEl.textContent = '';
       }, 1500);
@@ -3475,12 +3530,15 @@ async function saveGeneralTranslationSettings(msgEl) {
 document.getElementById('tr-offline-save').addEventListener('click', () => saveGeneralTranslationSettings(trOfflineMsg));
 trDefaultTarget?.addEventListener('change', () => saveGeneralTranslationSettings(trLangMsg));
 trForeignTarget?.addEventListener('change', () => saveGeneralTranslationSettings(trLangMsg));
-trOnline.addEventListener('change', () => saveGeneralTranslationSettings(trMsg));
+trOnline.addEventListener('change', () => {
+  syncTrRows();
+  saveGeneralTranslationSettings(trMsg);
+});
 trActiveSelect.addEventListener('change', async () => {
   try {
     applyTrConfig(await invoke('set_active_tr_profile', { id: trActiveSelect.value }));
     trMsg.textContent = 'Active provider updated ✓';
-    setTimeout(() => { trMsg.textContent = 'Primary provider (configured providers below act as automatic fallbacks).'; }, 1500);
+    setTimeout(() => { trMsg.textContent = 'Used only for online fallback or when you choose Try online.'; }, 1500);
   } catch (e) { trMsg.textContent = `Error: ${e}`; }
 });
 
@@ -4375,6 +4433,7 @@ function applyPlatformInfo(info) {
     native_ocr_label: info.native_ocr_label || '',
   };
   document.body.classList.toggle('is-mobile', platformInfo.is_mobile);
+  syncMobileEmptyGuide();
   if (!platformInfo.supports_clipboard_watch) {
     if (mobileClipEnabled) pollMobileClipboardOnce();
   }
@@ -4452,6 +4511,7 @@ window.__hyUi = {
 };
 renderTabs();
 syncHomeGuide();
+syncMobileEmptyGuide();
 if (!platformInfo.is_mobile && window.innerWidth > 720) {
   q.focus();
 }

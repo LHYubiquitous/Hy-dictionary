@@ -45,7 +45,7 @@ jobs:
         run: |
           TAG="${{ inputs.tag }}"
           VERSION="${TAG#v}"
-          # Mobile-only tags (e.g. v0.3.5-mobile) ship assets named after the app version (0.3.5).
+          # Mobile-only tags (e.g. v0.3.6-mobile) ship assets named after the app version (0.3.6).
           ASSET_VERSION="${VERSION%-mobile}"
           IS_MOBILE_ONLY=false
           if [ "$VERSION" != "$ASSET_VERSION" ]; then
@@ -112,30 +112,30 @@ jobs:
           TITLE="${{ inputs.title }}"
           if [[ "$TAG" == *-mobile ]]; then
           cat > release-notes.md <<'EOF'
-          ## Hy-dictionary v0.3.5-mobile (Android Signed + iOS + iOS Safari Extension) / 移动端专版
+          ## Hy-dictionary v0.3.6-mobile (Android Signed + iOS + iOS Safari Extension) / 移动端专版
 
           **Mobile-only release.** No desktop installers or desktop browser-extension packages are attached; desktop [v0.3.1](https://github.com/LHYubiquitous/Hy-dictionary/releases/tag/v0.3.1) is unchanged.
           **仅移动端发布。** 本次不包含桌面安装包与桌面端浏览器扩展；桌面版仍为 [v0.3.1](https://github.com/LHYubiquitous/Hy-dictionary/releases/tag/v0.3.1)。
 
           ### Highlights & Fixes / 更新与修复
 
-          - **iOS app-container UUID relocation recovery**: Repairs persisted dictionary paths after iOS reinstalls, updates, or re-signing move the app data container, and persists the repaired catalog.
-          - **iOS 应用容器 UUID 迁移恢复**：修复 iOS 重装、更新或重新签名导致应用数据容器迁移后的词典路径，并将修复后的目录写回本地。
-          - **Mobile browser extension UI fixes**: Hides the desktop-only Side Panel control on mobile and stacks Options labels and controls on narrow screens.
-          - **移动浏览器扩展界面修复**：在移动设备隐藏仅桌面端支持的侧栏按钮，并在窄屏设置页将标签与控件分行显示。
+          - **Android offline translation packs**: Repairs stalled EN↔ZH and RU↔EN downloads, with bounded resume and clear failures.
+          - **安卓离线翻译包**：修复中英和英俄翻译包下载卡住，并改进续传与错误提示。
+          - **Offline-first translation UI**: Shows the online provider selector only for online results; offline results offer an optional Try online action. Existing online profiles remain available in Settings.
+          - **离线优先翻译界面**：仅在线翻译结果显示在线服务选择；离线结果提供可选的在线重试入口，设置中的在线配置保留。
           ### Assets / 安装包
 
-          - **Android (arm64-v8a, Release Signed)**: `Hy-dictionary-0.3.5-android-arm64-release.apk` (`dev.hy.dictionary`, signed with release keystore; supports clean install and signed in-place upgrade). / 安卓 arm64 正式签名安装包。
-          - **iOS App (arm64, unsigned)**: `Hy-dictionary-0.3.5-ios-arm64-unsigned.ipa`, sideload with SideStore or Sideloadly. / iOS 主应用未签名 IPA，需自行侧载。
-          - **iOS Safari Extension (arm64, unsigned)**: `hy-dictionary-safari-ios-v0.3.5-unsigned.ipa`, sideload with SideStore or AltServer, then enable in **Settings → Apps → Safari → Extensions**. / iOS Safari 浏览器扩展未签名 IPA。
+          - **Android (arm64-v8a, Release Signed)**: `Hy-dictionary-0.3.6-android-arm64-release.apk` (`dev.hy.dictionary`, signed with release keystore; supports clean install and signed in-place upgrade). / 安卓 arm64 正式签名安装包。
+          - **iOS App (arm64, unsigned)**: `Hy-dictionary-0.3.6-ios-arm64-unsigned.ipa`, sideload with SideStore or Sideloadly. / iOS 主应用未签名 IPA，需自行侧载。
+          - **iOS Safari Extension (arm64, unsigned)**: `hy-dictionary-safari-ios-v0.3.6-unsigned.ipa`, sideload with SideStore or AltServer, then enable in **Settings → Apps → Safari → Extensions**. / iOS Safari 浏览器扩展未签名 IPA。
           - `SHA256SUMS.txt`: verify with `sha256sum -c SHA256SUMS.txt` (macOS: `shasum -a 256 -c SHA256SUMS.txt`).
 
           ### Verification Scope / 验证说明
 
-          - **Local verification (macOS)**: Rust catalog path-repair tests cover exact container UUID relocation for MDX/MDD, catalog save/reload, bundled starter recovery, and unchanged missing desktop paths; core/app suites, extension tests/build, and app UI regression checks pass.
-          - **Not tested**: Windows runtime verification and physical iOS/Android device verification; CI artifact builds and post-build simulator/AVD checks remain required.
-          - **本地验证（macOS）**：Rust 词典目录修复测试覆盖 MDX/MDD 容器 UUID 迁移、目录保存与重载、内置 starter 恢复，以及缺失桌面词典路径保持不变；core/app 测试、扩展测试与构建、应用 UI 回归检查均已通过。
-          - **尚未验证**：Windows 运行时及 iOS/Android 实体设备验证；仍需完成 CI 安装包构建和构建后的模拟器/AVD 检查。
+          - **Verified**: Android AVD checks and exact-head CI results are recorded in the pull request.
+          - **Not tested**: Physical Android/iOS devices and Windows runtime; verify the signed APK on a physical Android device before publishing.
+          - **已验证**：Android AVD 与对应提交的 CI 结果见拉取请求。
+          - **尚未验证**：安卓/iOS 实体设备及 Windows 运行时；发布前请在安卓实体设备验证签名安装包。
           EOF
           else
           cat > release-notes.md <<'EOF'
