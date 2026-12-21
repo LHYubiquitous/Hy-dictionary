@@ -136,32 +136,29 @@
   function renderPhotoIdleGuidance() {
     if (photoDataUrl || photoRes) return;
     photoOutput.replaceChildren();
-    const box = document.createElement('div');
-    box.className = 'ws-empty-output';
     const isNative = isUsingNativePhotoOcr();
     const cfg = ui.getAiConfig?.();
     const activeProf = (cfg?.profiles || []).find((p) => p.id === (photoProfileSel.value || cfg?.active_profile_id));
     const isLocalUrl = (u) => /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0|192\.168\.|10\.)/i.test((u || '').trim());
     const needsKey = !isNative && activeProf && !activeProf.has_api_key && !isLocalUrl(activeProf.base_url);
 
-    const title = document.createElement('strong');
-    title.textContent = isNative
-      ? 'Ready for offline text recognition'
-      : (needsKey ? `Vision AI (${activeProf.name}) needs an API key` : 'Ready for Vision AI photo translation');
-    const desc = document.createElement('div');
-    desc.textContent = isNative
-      ? 'Choose or paste an image to extract text offline, then translate with your configured translation engine.'
-      : (needsKey
-        ? 'Save an API key in Settings → AI Providers before scanning with Vision AI.'
-        : 'Choose, drop, or paste a screenshot to recognize and translate text block by block.');
-    box.append(title, desc);
+    const box = document.createElement('div');
+    box.className = 'ws-empty-output';
     if (needsKey) {
+      const warn = document.createElement('span');
+      warn.className = 'status-pill warn';
+      warn.textContent = `${activeProf.name} needs API key`;
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'btn-sm btn-primary';
-      btn.textContent = 'Configure Vision AI';
+      btn.textContent = 'Configure AI';
       btn.addEventListener('click', () => openSettings('ai'));
-      box.append(btn);
+      box.append(warn, btn);
+    } else {
+      const ready = document.createElement('span');
+      ready.className = 'status-pill ok';
+      ready.textContent = 'Ready';
+      box.append(ready);
     }
     photoOutput.append(box);
   }
@@ -655,8 +652,7 @@
       photoOutput.append(card);
     });
 
-    photoFoot.textContent = `${photoRes.provenance} · ${photoRes.profile_name} (${photoRes.model})${photoRes.cached ? ' · cached' : ''}`;
-    photoFoot.classList.remove('hidden');
+    photoFoot.classList.add('hidden');
   }
 
   async function runPhotoTranslate() {
@@ -700,13 +696,15 @@
     }
   }
 
+  function flashCopyBtn(btn) {
+    btn.classList.add('copied');
+    setTimeout(() => { btn.classList.remove('copied'); }, 1200);
+  }
+
   photoCopySrcBtn.addEventListener('click', () => {
     if (!photoRes?.source_text) return;
     copyText(photoRes.source_text).then((ok) => {
-      if (ok) {
-        photoCopySrcBtn.textContent = 'Copied ✓';
-        setTimeout(() => { photoCopySrcBtn.textContent = 'Copy Source'; }, 1200);
-      }
+      if (ok) flashCopyBtn(photoCopySrcBtn);
     }).catch(() => {});
   });
 
@@ -716,10 +714,7 @@
       .map((s) => (s.translation ? `${s.prefix}${s.source}\n${s.translation}` : `${s.prefix}${s.source}`))
       .join('\n\n');
     copyText(text).then((ok) => {
-      if (ok) {
-        photoCopyBiBtn.textContent = 'Copied ✓';
-        setTimeout(() => { photoCopyBiBtn.textContent = 'Copy Bilingual'; }, 1200);
-      }
+      if (ok) flashCopyBtn(photoCopyBiBtn);
     }).catch(() => {});
   });
 

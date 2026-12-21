@@ -1,6 +1,23 @@
 # Project status
 
-Updated: 2026-12-20 (Asia/Shanghai). Latest: cross-page UI usability, readability, visual hierarchy, and action-guidance polish (`feat/ui-usability-readability-guidance`).
+Updated: 2026-12-21 (Asia/Shanghai). Latest: minimalist copy diet, exception-only `● Ready` status, Copy icon-only controls, and tactile button affordances on PR #21 (`feat/ui-usability-readability-guidance`).
+
+## 2026-12-21: Minimalist copy diet, exception-only Ready status & unmistakable button affordance (`feat/ui-usability-readability-guidance`, Apple Silicon macOS)
+
+- **Ruthless copy diet & exception-only status (`app/ui/index.html`, `app/ui/app.js`, `app/ui/photo_doc.js`, `app/ui/popup.js`)**:
+  - Removed verbose explanatory subtitles, multi-line helper prose, and redundant bilingual walls of text across Home empty state, No-Match cards, Photo Translate, Document Translate, History, Settings (Dictionaries, Display, Translation, AI Providers, Browser Extension), and Copy Popup.
+  - Replaced noisy multi-pill/technical readiness text with a compact green `● Ready` indicator when dictionaries, offline packs, Photo OCR/VLM, AI providers, or the local bridge are healthy; explanatory text and action CTAs appear only when a pack/key/dictionary is missing or incomplete.
+  - Removed per-item raw engine/provenance footers (`argos-ct2-android · offline`, `machine-translation`, etc.) from sentence translation, Photo output, and Copy Popup cards so the translation/definition itself is the single visual focal point.
+  - Replaced text `Copy` / `Copy Bilingual` buttons with compact SVG Copy icon-only buttons (`.icon-copy-btn` / `.pop-copy-btn`, `aria-label`, brief green `✓` tap feedback) on dictionary entries, sentence translations, AI results, Photo output, and Copy Popup.
+- **Unmistakable button affordance vs passive status (`app/ui/style.css`, `app/ui/popup.css`, `app/scripts/check_ui.mjs`)**:
+  - Added raised tactile button styling (`--btn-bg`, `--btn-border`, `--btn-shadow`, crisp hover/active press feedback, custom select dropdown chevrons) across every clickable button, dropdown, segmented control, AI task chip, display module toggle, Home quick-action button, and mobile Settings tab.
+  - Stripped pill borders/fills from passive read-only status indicators (`.status-pill`, `.tr-active-pill`, `.ai-summary-model`, `.ws-badge`) so clickable controls and read-only status are visually unmistakable at a glance.
+  - Extended `app/scripts/check_ui.mjs` to guard `.icon-copy-btn` and `--btn-shadow` alongside 207 DOM IDs and zero-`innerHTML` across all 4 UI scripts.
+- **Local verification (Apple Silicon macOS, pure-UI Node suite + headless Chrome CDP screenshots)**:
+  - `node app/scripts/check_ui.mjs`, `node app/scripts/test_open_dict_ui.mjs` (9/9), `node app/scripts/test_mobile_overlays.mjs`, `node app/scripts/test_photo_doc_drop.mjs` (9/9), `npm test --prefix app`, `node extension/scripts/test.mjs` (34/34), and `git diff --check`: **all passed**.
+  - Headless Chrome CDP screenshots (`after_v2`, 14 mobile 390×844 + 11 desktop 1280×860 + 2 popup 420×340 in Light/Dark): `overflowX=0`, `clipped=0`, and `smallTargets=0` across all 14 mobile screens.
+- **Explicitly `NOT_RUN` locally**: `cargo`, `rustc`, and `gradlew` (intentionally skipped in this pure-UI pass due to parallel `.tools` relocation; covered by GitHub Actions CI on push); physical Android/iOS devices and desktop GUI runs.
+- **Next exact task**: Review PR #21 CI checks and real-device screenshot feedback before merge.
 
 ## 2026-12-20: Cross-page UI usability, readability, visual hierarchy & action guidance (`feat/ui-usability-readability-guidance`, Apple Silicon macOS)
 

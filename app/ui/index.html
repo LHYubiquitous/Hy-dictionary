@@ -77,47 +77,31 @@
 </div>
 
 <div id="dict-view" class="page-wrap">
-  <section id="home-guide" class="home-guide" aria-label="Getting started">
+  <section id="home-guide" class="home-guide" aria-label="Quick start">
     <div class="home-guide-head">
-      <div>
-        <h1 class="home-guide-title">Offline-first Dictionary &amp; Translation</h1>
-        <p id="home-guide-sub" class="home-guide-sub">Look up words, translate sentences, or scan photos and documents.</p>
-      </div>
       <div id="home-readiness-pills" class="home-readiness-pills"></div>
     </div>
     <div id="home-setup-callout" class="guide-callout hidden"></div>
     <div class="home-quick-grid">
       <button id="home-open-dicts" type="button" class="home-action-card">
         <span class="home-action-icon" aria-hidden="true">📚</span>
-        <span class="home-action-body">
-          <span class="home-action-title">Dictionaries &amp; Open Packs</span>
-          <span class="home-action-desc">Install free dictionaries or import MDX / DSL / CSV</span>
-        </span>
+        <span class="home-action-title">Dictionaries</span>
       </button>
       <button id="home-open-tr" type="button" class="home-action-card">
         <span class="home-action-icon" aria-hidden="true">🌐</span>
-        <span class="home-action-body">
-          <span class="home-action-title">Offline Translation Packs</span>
-          <span class="home-action-desc">Manage EN↔ZH, RU↔EN, DE↔EN packs &amp; online fallback</span>
-        </span>
+        <span class="home-action-title">Offline Packs</span>
       </button>
       <button id="home-open-photo" type="button" class="home-action-card">
         <span class="home-action-icon" aria-hidden="true">📷</span>
-        <span class="home-action-body">
-          <span class="home-action-title">Photo Translate</span>
-          <span class="home-action-desc">Paste a screenshot or pick a photo for bilingual output</span>
-        </span>
+        <span class="home-action-title">Photo</span>
       </button>
       <button id="home-open-doc" type="button" class="home-action-card">
         <span class="home-action-icon" aria-hidden="true">📄</span>
-        <span class="home-action-body">
-          <span class="home-action-title">Document &amp; PDF Reader</span>
-          <span class="home-action-desc">Read PDF, Markdown, TXT, or HTML side-by-side</span>
-        </span>
+        <span class="home-action-title">Document</span>
       </button>
     </div>
     <div class="home-samples">
-      <span class="home-samples-label">Try a lookup:</span>
+      <span class="home-samples-label">Try</span>
       <button type="button" class="sample-chip" data-sample-query="resilience">resilience</button>
       <button type="button" class="sample-chip" data-sample-query="Good typography guides the eye effortlessly.">Sample sentence</button>
     </div>
@@ -129,22 +113,19 @@
 
   <section id="ai-bar" class="hidden">
     <div class="ai-bar-head">
-      <div class="ai-bar-title-wrap">
-        <span class="ai-bar-label">AI Supplement</span>
-        <span class="ai-bar-note">Runs only when you click Ask AI</span>
-      </div>
+      <span class="ai-bar-label">AI Supplement</span>
       <div class="ai-bar-right">
         <select id="ai-active-profile" aria-label="AI Profile"></select>
         <button id="ai-run" type="button" class="btn-primary">Ask AI</button>
       </div>
     </div>
     <div id="ai-tasks" class="ai-chips">
-      <label class="ai-chip"><input type="checkbox" value="term" checked> Term 术语</label>
-      <label class="ai-chip"><input type="checkbox" value="context"> Context 语境</label>
-      <label class="ai-chip"><input type="checkbox" value="synonyms"> Synonyms 同义</label>
-      <label class="ai-chip"><input type="checkbox" value="etymology"> Etymology 词源</label>
-      <label class="ai-chip"><input type="checkbox" value="sentence"> Sentence 句子</label>
-      <label class="ai-chip"><input type="checkbox" value="slang"> Slang 俚语</label>
+      <label class="ai-chip"><input type="checkbox" value="term" checked> Term</label>
+      <label class="ai-chip"><input type="checkbox" value="context"> Context</label>
+      <label class="ai-chip"><input type="checkbox" value="synonyms"> Synonyms</label>
+      <label class="ai-chip"><input type="checkbox" value="etymology"> Etymology</label>
+      <label class="ai-chip"><input type="checkbox" value="sentence"> Sentence</label>
+      <label class="ai-chip"><input type="checkbox" value="slang"> Slang</label>
     </div>
     <div id="ai-result" class="hidden"></div>
   </section>
@@ -181,8 +162,7 @@
         <input id="photo-camera-input" type="file" accept="image/*" capture="environment" class="hidden">
         <div id="photo-empty" class="photo-empty">
           <div class="photo-empty-icon" aria-hidden="true">📷</div>
-          <div id="photo-empty-title" class="photo-empty-title">Paste (⌘/Ctrl+V), drop, or choose a photo</div>
-          <div id="photo-empty-hint" class="photo-empty-hint">Recognizes text from screenshots, signs, or book pages and shows bilingual output.</div>
+          <div id="photo-empty-title" class="photo-empty-title">Paste, drop, or choose a photo</div>
           <div class="ws-inline-actions">
             <button id="photo-pick-btn" type="button" class="btn-primary">Choose Photo</button>
             <button id="photo-camera-btn" type="button">Take Photo</button>
@@ -211,8 +191,13 @@
           <button type="button" class="tr-seg-btn" data-photo-mode="translation">Translation</button>
         </div>
         <div class="ws-inline-actions">
-          <button id="photo-copy-src" type="button" class="btn-sm" disabled>Copy Source</button>
-          <button id="photo-copy-bi" type="button" class="btn-sm" disabled>Copy Bilingual</button>
+          <button id="photo-copy-src" type="button" class="btn-sm icon-copy-btn" aria-label="Copy source" title="Copy source" disabled>
+            <svg class="icon-svg" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M3 10.5V3.2A1.2 1.2 0 0 1 4.2 2h6.3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+            <span class="copy-tag">Src</span>
+          </button>
+          <button id="photo-copy-bi" type="button" class="btn-sm icon-copy-btn" aria-label="Copy bilingual" title="Copy bilingual" disabled>
+            <svg class="icon-svg" viewBox="0 0 16 16" aria-hidden="true"><rect x="5" y="5" width="8.5" height="9" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M3 10.5V3.2A1.2 1.2 0 0 1 4.2 2h6.3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+          </button>
         </div>
       </div>
       <div id="photo-status" class="ws-status" role="status"></div>
@@ -274,8 +259,7 @@
 
   <div id="doc-dropzone" class="doc-empty">
     <div class="photo-empty-icon" aria-hidden="true">📄</div>
-    <div id="doc-empty-title" class="photo-empty-title">Drop or choose a PDF, Markdown, TXT, or HTML file</div>
-    <div class="photo-empty-hint">Read side-by-side bilingual translations, click any word for instant lookup, and export to Markdown or HTML.</div>
+    <div id="doc-empty-title" class="photo-empty-title">PDF, Markdown, TXT, or HTML</div>
     <button id="doc-empty-import-btn" type="button" class="btn-primary">Choose File</button>
   </div>
 
@@ -380,7 +364,7 @@
           <div class="panel-toolbar">
             <div class="toolbar-info">
               <div id="sources-summary" class="settings-group-title">Dictionaries (0)</div>
-              <div id="sources-hint" class="settings-hint">Drag any row to reorder. Supports .mdx, StarDict (.ifo), Lingvo (.dsl / .dsl.dz), .csv / .tsv / .json.</div>
+              <div id="sources-hint" class="settings-hint">.mdx · .ifo · .dsl · .csv · .tsv · .json</div>
             </div>
             <button id="import" type="button" class="btn-primary">+ Import…</button>
             <button id="import-cancel" type="button" class="btn-sm pack-cancel-btn hidden">Cancel</button>
@@ -405,10 +389,10 @@
           <div class="settings-group open-packs-group">
             <div class="panel-toolbar open-packs-head">
               <div class="toolbar-info">
-                <div class="settings-group-title">Get Open Dictionaries</div>
-                <div id="packs-status-hint" class="settings-hint">Verified open-source &amp; domain dictionaries with explicit licenses and SHA-256 checks.</div>
+                <div class="settings-group-title">Open Dictionaries</div>
+                <div id="packs-status-hint" class="settings-hint"></div>
               </div>
-              <button id="packs-refresh" type="button" class="btn-sm">Refresh Catalog</button>
+              <button id="packs-refresh" type="button" class="btn-sm">Refresh</button>
             </div>
             <div id="packs-domain-filters" class="pack-filter-bar" role="tablist" aria-label="Filter open dictionaries by domain"></div>
             <div id="packs-list" class="packs-list"></div>
@@ -418,8 +402,7 @@
         <!-- Tab 2: Display -->
         <section class="settings-panel hidden" data-panel="display">
           <div class="settings-group">
-            <div class="settings-group-title">Default View Mode</div>
-            <div class="settings-hint" style="margin-bottom: 12px;">Choose how dictionary entries are displayed.</div>
+            <div class="settings-group-title">Default View</div>
             <div id="view-mode-picker" class="view-picker" role="radiogroup" aria-label="Default view mode">
               <button type="button" class="view-card" data-view="structured" role="radio" aria-checked="true">
                 <div class="view-preview vp-structured">
@@ -458,23 +441,21 @@
 
           <div class="settings-group">
             <div class="settings-group-title">Structured Modules</div>
-            <div class="settings-hint" style="margin-bottom: 10px;">Choose which sections appear in Structured view.</div>
             <div id="modules-bar" class="modules-grid">
-              <label class="mod-toggle"><input type="checkbox" data-mod="phonetics" checked> <span>Phonetics 音标</span></label>
-              <label class="mod-toggle"><input type="checkbox" data-mod="pos" checked> <span>POS 词性</span></label>
-              <label class="mod-toggle"><input type="checkbox" data-mod="definitions" checked> <span>Definitions 释义</span></label>
-              <label class="mod-toggle"><input type="checkbox" data-mod="examples" checked> <span>Examples 例句</span></label>
-              <label class="mod-toggle"><input type="checkbox" data-mod="etymology" checked> <span>Etymology 词源</span></label>
-              <label class="mod-toggle"><input type="checkbox" data-mod="phrases" checked> <span>Phrases 短语</span></label>
+              <label class="mod-toggle"><input type="checkbox" data-mod="phonetics" checked> <span>Phonetics</span></label>
+              <label class="mod-toggle"><input type="checkbox" data-mod="pos" checked> <span>Part of Speech</span></label>
+              <label class="mod-toggle"><input type="checkbox" data-mod="definitions" checked> <span>Definitions</span></label>
+              <label class="mod-toggle"><input type="checkbox" data-mod="examples" checked> <span>Examples</span></label>
+              <label class="mod-toggle"><input type="checkbox" data-mod="etymology" checked> <span>Etymology</span></label>
+              <label class="mod-toggle"><input type="checkbox" data-mod="phrases" checked> <span>Phrases</span></label>
             </div>
           </div>
 
           <div class="settings-group">
-            <div class="settings-group-title">Reading Font Size</div>
+            <div class="settings-group-title">Font Size</div>
             <div class="setting-row">
               <div class="setting-label">
-                <div>Entry &amp; translation text size <span id="font-scale-val" class="status-pill" style="margin-left:6px;">100%</span></div>
-                <div class="settings-hint">Adjusts dictionary definitions, examples, sentences, and AI text.</div>
+                <div>Reading scale <span id="font-scale-val" class="status-pill neutral">100%</span></div>
               </div>
               <div class="font-scale-ctrl">
                 <button id="font-scale-dec" type="button" class="btn-sm" aria-label="Decrease font size">A−</button>
@@ -500,45 +481,42 @@
           </div>
 
           <div id="copy-popup-settings-group" class="settings-group desktop-only">
-            <div class="settings-group-title">Copy Popup &amp; Shortcut 复制弹窗</div>
+            <div class="settings-group-title">Copy Popup &amp; Shortcuts</div>
             <div class="setting-row">
               <div class="setting-label">
                 <div>Enable Copy Popup</div>
-                <div class="settings-hint">Toggle anytime via menu bar tray icon, header 📋, or global shortcut.</div>
               </div>
               <input id="clip-enabled" type="checkbox">
             </div>
             <div class="setting-row">
               <div class="setting-label">
-                <div>Trigger mode 触发方式</div>
-                <div class="settings-hint">Double Copy (2× ⌘C / Ctrl+C within 0.65s) avoids accidental popups.</div>
+                <div>Trigger</div>
               </div>
               <select id="clip-trigger-mode" aria-label="Copy popup trigger mode">
                 <option value="double">Double Copy (2× ⌘C / Ctrl+C)</option>
-                <option value="single">Single Copy (every copy)</option>
+                <option value="single">Single Copy</option>
               </select>
             </div>
             <div class="setting-row">
               <div class="setting-label">
-                <div>Display behavior 弹窗方式</div>
-                <div class="settings-hint">Show floating popup near cursor, or jump straight into main window.</div>
+                <div>Action</div>
               </div>
               <select id="clip-action" aria-label="Copy popup action">
-                <option value="popup">Floating Popup near cursor</option>
-                <option value="main">Open in Main Window</option>
+                <option value="popup">Floating Popup</option>
+                <option value="main">Main Window</option>
               </select>
             </div>
             <div class="setting-row">
               <div class="setting-label">
-                <div>Toggle Copy Popup 开关复制弹窗</div>
-                <div id="clip-toggle-sc-status" class="settings-hint">Click button, then press shortcut…</div>
+                <div>Toggle Copy Popup</div>
+                <div id="clip-toggle-sc-status" class="settings-hint"></div>
               </div>
               <button id="clip-toggle-sc-btn" type="button" class="btn-sm" title="Click to record shortcut">⌥⇧C</button>
             </div>
             <div class="setting-row">
               <div class="setting-label">
-                <div>Show / Hide App 快捷打开/隐藏</div>
-                <div id="clip-open-sc-status" class="settings-hint">Brings Hy-dictionary to front and focuses search.</div>
+                <div>Show / Hide App</div>
+                <div id="clip-open-sc-status" class="settings-hint"></div>
               </div>
               <button id="clip-open-sc-btn" type="button" class="btn-sm" title="Click to record shortcut">⌥⇧D</button>
             </div>
@@ -549,7 +527,7 @@
             <div class="setting-row">
               <div class="setting-label">
                 <div>Max saved items</div>
-                <div id="history-settings-meta" class="settings-hint">0 / 100 saved locally (range 10–2000).</div>
+                <div id="history-settings-meta" class="settings-hint">0 / 100</div>
               </div>
               <div class="history-limit-ctrl">
                 <input id="history-max" type="number" class="num-input" min="10" max="2000" value="100" style="width: 72px;">
@@ -563,18 +541,17 @@
         <!-- Tab 3: Translation -->
         <section class="settings-panel hidden" data-panel="translation">
           <div class="settings-group">
-            <div class="settings-group-title">Languages 语言方向</div>
+            <div class="settings-group-title">Languages</div>
             <div class="setting-row">
               <div class="setting-label">
-                <div>Default target language 默认目标语言</div>
-                <div class="settings-hint">Auto translates DE/RU/EN → 中文, and 中文 → your preferred foreign language below.</div>
+                <div>Target language</div>
               </div>
               <select id="tr-default-target" aria-label="Default target language">
-                <option value="auto">Auto (Smart)</option>
+                <option value="auto">Auto</option>
                 <option value="zh">→ 简体中文 (ZH)</option>
                 <option value="en">→ English (EN)</option>
-                <option value="ru">→ Русский (RU 俄语)</option>
-                <option value="de">→ Deutsch (DE 德语)</option>
+                <option value="ru">→ Русский (RU)</option>
+                <option value="de">→ Deutsch (DE)</option>
                 <option value="ja">→ 日本語 (JA)</option>
                 <option value="ko">→ 한국어 (KO)</option>
                 <option value="fr">→ Français (FR)</option>
@@ -583,13 +560,13 @@
             </div>
             <div class="setting-row">
               <div class="setting-label">
-                <div>Chinese input target 中文输入译为</div>
-                <div id="tr-lang-msg" class="settings-hint">Used when input is Chinese and Target is Auto (switch to RU or DE for ZH ↔ RU / DE mode).</div>
+                <div>Chinese input target</div>
+                <div id="tr-lang-msg" class="settings-hint"></div>
               </div>
               <select id="tr-foreign-target" aria-label="Preferred foreign language for Chinese input">
                 <option value="en">English (ZH ↔ EN)</option>
-                <option value="ru">Русский 俄语 (ZH ↔ RU)</option>
-                <option value="de">Deutsch 德语 (ZH ↔ DE)</option>
+                <option value="ru">Русский (ZH ↔ RU)</option>
+                <option value="de">Deutsch (ZH ↔ DE)</option>
                 <option value="ja">日本語 (JA)</option>
                 <option value="ko">한국어 (KO)</option>
                 <option value="fr">Français (FR)</option>
@@ -599,14 +576,11 @@
           </div>
 
           <div id="tr-offline-group" class="settings-group">
-            <div class="settings-group-head">
-              <div class="settings-group-title">Offline Translation Packs</div>
-              <span class="settings-hint">Download once to translate without internet.</span>
-            </div>
+            <div class="settings-group-title">Offline Packs</div>
             <div id="offline-pkg-row" class="setting-row">
               <div class="setting-label">
-                <div class="setting-label-row"><span>EN ↔ ZH Pack</span> <span id="offline-pkg-pill" class="status-pill neutral">Checking…</span></div>
-                <div id="offline-pkg-detail" class="settings-hint">Checking local installation…</div>
+                <div class="setting-label-row"><span>EN ↔ ZH</span> <span id="offline-pkg-pill" class="status-pill neutral">Checking…</span></div>
+                <div id="offline-pkg-detail" class="settings-hint"></div>
                 <div id="offline-pkg-progress-wrap" class="offline-progress-wrap hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
                   <div id="offline-pkg-progress-bar" class="offline-progress-bar"></div>
                 </div>
@@ -619,83 +593,79 @@
             </div>
             <div id="offline-ru-pkg-row" class="setting-row">
               <div class="setting-label">
-                <div class="setting-label-row"><span>Russian Pack (RU ↔ EN)</span> <span id="offline-ru-pkg-pill" class="status-pill neutral">Checking…</span></div>
-                <div id="offline-ru-pkg-detail" class="settings-hint">Optional (~336 MB RU ↔ EN; pivots RU ↔ ZH offline when EN ↔ ZH is installed)</div>
+                <div class="setting-label-row"><span>RU ↔ EN</span> <span id="offline-ru-pkg-pill" class="status-pill neutral">Checking…</span></div>
+                <div id="offline-ru-pkg-detail" class="settings-hint"></div>
                 <div id="offline-ru-pkg-progress-wrap" class="offline-progress-wrap hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
                   <div id="offline-ru-pkg-progress-bar" class="offline-progress-bar"></div>
                 </div>
               </div>
               <div class="history-limit-ctrl">
-                <button id="offline-ru-pkg-install" type="button" class="btn-primary hidden">Install RU ↔ EN</button>
+                <button id="offline-ru-pkg-install" type="button" class="btn-primary hidden">Install</button>
                 <button id="offline-ru-pkg-cancel" type="button" class="btn-sm pack-cancel-btn hidden">Cancel</button>
                 <button id="offline-ru-pkg-remove" type="button" class="hidden">Remove</button>
               </div>
             </div>
             <div id="offline-de-pkg-row" class="setting-row">
               <div class="setting-label">
-                <div class="setting-label-row"><span>German Pack (DE ↔ EN)</span> <span id="offline-de-pkg-pill" class="status-pill neutral">Checking…</span></div>
-                <div id="offline-de-pkg-detail" class="settings-hint">Optional (~287 MB DE ↔ EN; pivots DE ↔ ZH offline when EN ↔ ZH is installed)</div>
+                <div class="setting-label-row"><span>DE ↔ EN</span> <span id="offline-de-pkg-pill" class="status-pill neutral">Checking…</span></div>
+                <div id="offline-de-pkg-detail" class="settings-hint"></div>
                 <div id="offline-de-pkg-progress-wrap" class="offline-progress-wrap hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
                   <div id="offline-de-pkg-progress-bar" class="offline-progress-bar"></div>
                 </div>
               </div>
               <div class="history-limit-ctrl">
-                <button id="offline-de-pkg-install" type="button" class="btn-primary hidden">Install DE ↔ EN</button>
+                <button id="offline-de-pkg-install" type="button" class="btn-primary hidden">Install</button>
                 <button id="offline-de-pkg-cancel" type="button" class="btn-sm pack-cancel-btn hidden">Cancel</button>
                 <button id="offline-de-pkg-remove" type="button" class="hidden">Remove</button>
               </div>
             </div>
             <details id="tr-advanced-offline" class="settings-disclosure">
               <summary class="settings-disclosure-summary">
-                <span>Advanced Offline Options</span>
-                <span class="settings-disclosure-sub">Engine, local .argosmodel import, mirror URL, Local LLM</span>
+                <span>Advanced Offline</span>
+                <span class="settings-disclosure-sub">Import · Mirror · Local LLM</span>
               </summary>
               <div class="settings-disclosure-body">
                 <div class="setting-row">
                   <div class="setting-label">
                     <div>Engine</div>
-                    <div class="settings-hint">Runs locally on-device first.</div>
                   </div>
                   <select id="tr-offline-engine" aria-label="Offline translation engine">
-                    <option value="argos-local">Argos Local (Offline NMT)</option>
-                    <option value="ollama-local">Local LLM (Ollama / LM Studio)</option>
-                    <option value="custom-local">Custom Local Engine</option>
+                    <option value="argos-local">Argos Local</option>
+                    <option value="ollama-local">Local LLM (Ollama)</option>
+                    <option value="custom-local">Custom Local</option>
                   </select>
                 </div>
                 <div id="offline-pkg-import-row" class="setting-row">
                   <div class="setting-label">
-                    <div>Import Local Model (.argosmodel)</div>
-                    <div id="offline-pkg-import-msg" class="settings-hint">Import a local .argosmodel file (USB / AirDrop / WeChat) with zero internet.</div>
+                    <div>Import .argosmodel</div>
+                    <div id="offline-pkg-import-msg" class="settings-hint"></div>
                   </div>
                   <div class="history-limit-ctrl">
-                    <button id="offline-pkg-import" type="button" class="btn-sm">Import .argosmodel…</button>
+                    <button id="offline-pkg-import" type="button" class="btn-sm">Import…</button>
                     <button id="offline-pkg-import-cancel" type="button" class="btn-sm pack-cancel-btn hidden">Cancel</button>
                   </div>
                 </div>
                 <div id="tr-model-mirror-row" class="setting-row">
                   <div class="setting-label">
-                    <div>Model Mirror URL (Optional)</div>
-                    <div class="settings-hint">HTTP(S) mirror base URL tried first before official Argos hosts (helpful in RU / CN).</div>
+                    <div>Mirror URL</div>
                   </div>
                   <input id="tr-model-mirror" class="tr-url-input" type="url" placeholder="https://mirror.example/argos/v1">
                 </div>
                 <div id="tr-offline-endpoint-row" class="setting-row hidden">
                   <div class="setting-label">
-                    <div>Local Endpoint URL</div>
-                    <div class="settings-hint">e.g. http://127.0.0.1:11434/v1 (Ollama) or LibreTranslate URL.</div>
+                    <div>Endpoint URL</div>
                   </div>
                   <input id="tr-offline-endpoint" class="tr-url-input" type="url" placeholder="http://127.0.0.1:11434/v1">
                 </div>
                 <div id="tr-offline-model-row" class="setting-row hidden">
                   <div class="setting-label">
-                    <div>Local Model ID</div>
-                    <div class="settings-hint">Supports EN / ZH / RU / DE (e.g. qwen2.5:7b, gemma3:4b).</div>
+                    <div>Model ID</div>
                   </div>
                   <input id="tr-offline-model" class="tr-url-input" type="text" placeholder="qwen2.5:7b">
                 </div>
                 <div class="group-footer">
                   <span id="tr-offline-msg" class="settings-hint"></span>
-                  <button id="tr-offline-save" type="button" class="btn-primary">Save Offline</button>
+                  <button id="tr-offline-save" type="button" class="btn-primary">Save</button>
                 </div>
               </div>
             </details>
@@ -706,14 +676,14 @@
             <div class="setting-row">
               <div class="setting-label">
                 <div>Enable online translation</div>
-                <div id="tr-online-hint" class="settings-hint">Used when enabled and offline pack is unavailable; auto-fails over across configured providers in order.</div>
+                <div id="tr-online-hint" class="settings-hint"></div>
               </div>
               <input id="tr-online" type="checkbox">
             </div>
             <div class="setting-row">
               <div class="setting-label">
-                <div>Active Provider</div>
-                <div id="tr-msg" class="settings-hint">Primary provider (configured providers below act as automatic fallbacks).</div>
+                <div>Active provider</div>
+                <div id="tr-msg" class="settings-hint"></div>
               </div>
               <select id="tr-active-profile" aria-label="Active online translation provider"></select>
             </div>
@@ -722,18 +692,18 @@
           <div class="panel-toolbar" style="margin-top: 2px;">
             <div class="toolbar-info">
               <div class="settings-group-title">Online Providers</div>
-              <div id="tr-profiles-hint" class="settings-hint">Click a card to expand; drag to reorder failover priority.</div>
+              <div id="tr-profiles-hint" class="settings-hint"></div>
             </div>
             <div class="ai-add-bar">
               <select id="tr-preset-select" aria-label="Translation provider preset">
                 <option value="mymemory">MyMemory (Free)</option>
-                <option value="google-free">Google Translate (Free · Unofficial)</option>
-                <option value="yandex">Yandex Cloud Translate (RU-friendly)</option>
-                <option value="deepl">DeepL API (Free / Pro)</option>
-                <option value="ai-profile">AI Profile (Reuse)</option>
+                <option value="google-free">Google Translate (Free)</option>
+                <option value="yandex">Yandex Cloud</option>
+                <option value="deepl">DeepL API</option>
+                <option value="ai-profile">AI Profile</option>
                 <option value="custom">Custom HTTP</option>
               </select>
-              <button id="tr-add-profile" type="button" class="btn-primary">+ Add Provider</button>
+              <button id="tr-add-profile" type="button" class="btn-primary">+ Add</button>
             </div>
           </div>
           <div id="tr-profiles-list" class="ai-profiles-list"></div>
@@ -741,27 +711,24 @@
 
         <!-- Tab 4: AI Providers -->
         <section class="settings-panel hidden" data-panel="ai">
-          <div class="guide-banner">
-            <strong>Manual-only AI:</strong> AI runs only when you click <em>Ask AI</em> or choose Vision AI in Photo Translate. API keys stay in OS secure storage.
-          </div>
           <div class="panel-toolbar">
             <div class="toolbar-info">
               <div class="settings-group-title">AI Providers</div>
-              <div id="ai-profiles-hint" class="settings-hint">Click a card to configure API key &amp; model; drag to reorder.</div>
+              <div id="ai-profiles-hint" class="settings-hint"></div>
             </div>
             <div class="ai-add-bar">
               <select id="ai-preset-select" aria-label="Provider preset">
-                <option value="gemini">Gemini (Google AI · Free Tier)</option>
-                <option value="zhipu_cn">Zhipu AI (智谱 国内 · GLM-4V-Flash Free)</option>
-                <option value="zhipu">Zhipu AI (智谱 国际 · Z.ai Free)</option>
-                <option value="openrouter">OpenRouter (Free Vision Models)</option>
+                <option value="gemini">Gemini (Google AI)</option>
+                <option value="zhipu_cn">Zhipu AI (国内)</option>
+                <option value="zhipu">Zhipu AI (国际)</option>
+                <option value="openrouter">OpenRouter</option>
                 <option value="openai">OpenAI</option>
                 <option value="deepseek">DeepSeek</option>
                 <option value="antigravity">Antigravity</option>
-                <option value="ollama">Ollama (Local Offline)</option>
+                <option value="ollama">Ollama (Local)</option>
                 <option value="custom">Custom</option>
               </select>
-              <button id="ai-add-profile" type="button" class="btn-primary">+ Add Provider</button>
+              <button id="ai-add-profile" type="button" class="btn-primary">+ Add</button>
             </div>
           </div>
           <div id="ai-profiles-list" class="ai-profiles-list"></div>
@@ -771,41 +738,36 @@
         <section class="settings-panel hidden" data-panel="extension">
           <div class="settings-group">
             <div class="settings-group-title setting-label-row">
-              <span>Local Loopback Bridge</span>
+              <span>Local Bridge</span>
               <span id="bridge-status-pill" class="status-pill neutral">Stopped</span>
-            </div>
-            <div class="settings-hint" style="margin-bottom: 10px;">
-              Binds strictly to <code>127.0.0.1</code> and accepts only extension origins with your pairing token.
             </div>
             <div class="setting-row">
               <div class="setting-label">
-                <div>Enable desktop bridge</div>
-                <div id="bridge-url-hint" class="settings-hint">Off by default; allows the browser extension to use offline MDX dictionaries and translation.</div>
+                <div>Enable bridge</div>
+                <div id="bridge-url-hint" class="settings-hint"></div>
               </div>
               <input id="bridge-enabled" type="checkbox">
             </div>
             <div class="setting-row">
               <div class="setting-label">
                 <div>Pairing token</div>
-                <div class="settings-hint">Paste into the Hy-dictionary browser extension Options page.</div>
               </div>
               <div class="history-limit-ctrl">
                 <input id="bridge-token" class="tr-url-input" style="width: 175px; font-family: monospace;" type="password" readonly autocomplete="off">
                 <button id="bridge-token-reveal" type="button">Show</button>
-                <button id="bridge-token-copy" type="button" class="btn-primary">Copy Token</button>
+                <button id="bridge-token-copy" type="button" class="btn-primary">Copy</button>
                 <button id="bridge-token-regen" type="button">Regenerate</button>
               </div>
             </div>
             <details class="settings-disclosure">
               <summary class="settings-disclosure-summary">
-                <span>Advanced Bridge Port</span>
-                <span class="settings-disclosure-sub">Default 18423 (loopback only)</span>
+                <span>Port</span>
+                <span class="settings-disclosure-sub">18423</span>
               </summary>
               <div class="settings-disclosure-body">
                 <div class="setting-row">
                   <div class="setting-label">
                     <div>Loopback port</div>
-                    <div class="settings-hint">Default 18423 (range 1024–65535).</div>
                   </div>
                   <div class="history-limit-ctrl">
                     <input id="bridge-port" type="number" class="num-input" min="1024" max="65535" value="18423" style="width: 88px;">

@@ -85,7 +85,7 @@ if (!css.includes("overflow-wrap: anywhere")) {
   console.error("style.css must set overflow-wrap: anywhere on footer status messages.");
   process.exit(1);
 }
-for (const uxToken of [":focus-visible", ".status-pill.ok", ".status-pill.warn", ".status-pill.err", ".settings-disclosure", ".empty-recovery-card", ".tr-error-card"]) {
+for (const uxToken of [":focus-visible", ".status-pill.ok", ".status-pill.warn", ".status-pill.err", ".settings-disclosure", ".empty-recovery-card", ".tr-error-card", ".icon-copy-btn", "--btn-shadow"]) {
   if (!css.includes(uxToken)) {
     console.error(`style.css is missing required UX/readability/guidance token: ${uxToken}`);
     process.exit(1);
