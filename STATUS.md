@@ -1,5 +1,11 @@
 # Project status
 
+## Android mobile browser extension touch checkpoint (2026-12-22, `codex/android-extension-touch-selection`)
+
+- Base: `origin/main` `ec90856a2b1562091bcbbd18e4fa99de7abc702b`; isolated linked worktree. Source audit found that a delayed `selectionchange` could offer the same selection again after a touch dismissal, and the lookup trigger and minimized floating control had 36 px and 24 px touch widths respectively.
+- `extension/src/content.js` suppresses reopening the dismissed selection until the selection text changes; the trigger positioning now reserves 44 px on mobile/coarse pointers. `extension/src/content.css` gives the trigger and minimized floating control 44 px touch widths. The closed Shadow DOM, text-only rendering, and background-only network path remain in place.
+- macOS Node 26: `node --test extension/scripts/test.mjs` passed 34/34; `node --check extension/src/content.js` and `git diff --check` passed. The test includes source-level touch sizing and suppression assertions. Android Firefox/Kiwi/Edge device touch selection, real translation provider response, narrow-screen screenshots, and Android extension runtime remain **NOT_RUN**; this macOS host has no Android browser simulator connected. Next: exercise selection, dismiss, new selection, and page translation on a real Android extension-capable browser, then attach screenshots and inspect hit targets at 360 px viewport.
+
 ## PR #19 reconciliation after PR #17 (2026-12-21, `fix/ios-photo-timeout`)
 
 - Merged `origin/main` `6507e296b50138ad9aa16a20415a708cdcdc789b` into PR #19 after PR #17 landed. The sole content conflict was the top of `STATUS.md`; both histories were retained. PR #17's pack manifest, pin verification, HTTP, and iOS TLS files merged without manual code changes, alongside all earlier Android, voice, and UI changes.
