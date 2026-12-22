@@ -1455,7 +1455,7 @@
       bottom: (rect.endBottom ?? rect.bottom) + 2,
     };
     const vp = getViewportBox();
-    const trigSize = IS_MOBILE || window.matchMedia?.("(pointer: coarse)")?.matches ? 36 : 22;
+    const trigSize = IS_MOBILE || window.matchMedia?.("(pointer: coarse)")?.matches ? 44 : 22;
     const pos = clampPopoverPosition(
       anchor,
       { width: trigSize, height: trigSize },
@@ -1704,6 +1704,7 @@
   let lastTouchAt = 0;
   let dismissedOnTouchStart = false;
   let dismissedSelectionText = "";
+  let suppressedSelectionText = "";
 
   function isOverlayOpen() {
     return Boolean(
@@ -1726,12 +1727,10 @@
       selectionTriggerTimer = null;
       const sel = readCurrentSelection();
       if (!sel) return;
-      // Safari can deliver selectionchange after a tap dismisses the overlay.
-      // Keep that selection dismissed until its text actually changes.
-      if (IS_IOS && dismissedSelectionText) {
-        if (sel.text === dismissedSelectionText) return;
-        dismissedSelectionText = "";
-      }
+      // Touch selectionchange can arrive after a tap dismisses the overlay.
+      // Require a different selection before offering the same lookup again.
+      if (sel.text === suppressedSelectionText) return;
+      suppressedSelectionText = "";
       if (triggers.instant) {
         if (publicConfig.bridgeEnabled || publicConfig.standaloneOnlineEnabled) {
           openLookupCard(sel.text, sel.rect, "auto");
@@ -1747,11 +1746,11 @@
   document.addEventListener("touchstart", (ev) => {
     lastTouchAt = Date.now();
     dismissedOnTouchStart = false;
-    if (!IS_IOS) dismissedSelectionText = "";
     if (eventIsInsideHost(ev)) return;
     if (isOverlayOpen()) {
       dismissedOnTouchStart = true;
       dismissedSelectionText = readCurrentSelection()?.text || "";
+      suppressedSelectionText = dismissedSelectionText;
       hideAll();
     }
   }, { passive: true });
@@ -1764,10 +1763,9 @@
       dismissedOnTouchStart = false;
       const currentText = readCurrentSelection()?.text || "";
       if (!currentText || currentText === dismissedSelectionText) {
-        if (!IS_IOS) dismissedSelectionText = "";
         return;
       }
-      if (!IS_IOS) dismissedSelectionText = "";
+      dismissedSelectionText = "";
     }
     triggerFromCurrentSelection(80);
   }, { passive: true });
@@ -1783,7 +1781,8 @@
       if (isEditableTarget(document.activeElement)) return;
       const sel = readCurrentSelection();
       if (!sel) {
-        if (IS_IOS) dismissedSelectionText = "";
+        // iOS may retain the same text after a collapsed selection is selected again.
+        if (IS_IOS) suppressedSelectionText = "";
         hideTrigger();
         return;
       }

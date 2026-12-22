@@ -1,5 +1,11 @@
 # Project status
 
+## Android mobile browser extension touch checkpoint (2026-12-22, `codex/android-extension-touch-selection`)
+
+- Base: `origin/main` `ec90856a2b1562091bcbbd18e4fa99de7abc702b`; isolated linked worktree. Source audit found that a delayed `selectionchange` could offer the same selection again after a touch dismissal, and the lookup trigger and minimized floating control had 36 px and 24 px touch widths respectively.
+- `extension/src/content.js` suppresses reopening the dismissed selection until the selection text changes; the trigger positioning now reserves 44 px on mobile/coarse pointers. `extension/src/content.css` gives the trigger and minimized floating control 44 px touch widths. The closed Shadow DOM, text-only rendering, and background-only network path remain in place.
+- macOS Node 26: `node --test extension/scripts/test.mjs` passed 34/34; `node --check extension/src/content.js` and `git diff --check` passed. The test includes source-level touch sizing and suppression assertions. Android Firefox/Kiwi/Edge device touch selection, real translation provider response, narrow-screen screenshots, and Android extension runtime remain **NOT_RUN**; this macOS host has no Android browser simulator connected. Next: exercise selection, dismiss, new selection, and page translation on a real Android extension-capable browser, then attach screenshots and inspect hit targets at 360 px viewport.
+
 ## PR #19 reconciliation after PR #17 (2026-12-21, `fix/ios-photo-timeout`)
 
 - Merged `origin/main` `6507e296b50138ad9aa16a20415a708cdcdc789b` into PR #19 after PR #17 landed. The sole content conflict was the top of `STATUS.md`; both histories were retained. PR #17's pack manifest, pin verification, HTTP, and iOS TLS files merged without manual code changes, alongside all earlier Android, voice, and UI changes.
@@ -722,7 +728,7 @@ Updated: 2026-12-21 (Asia/Shanghai). Latest: Owner physical Android device verif
 
 ## 2026-12-22 iOS Safari selection overlay checkpoint
 
-- Apple Silicon macOS, branch `Haoyu/ios-safari-sprint` from `ec90856`: iOS Safari now keeps a tapped-away selection dismissed across delayed `selectionchange` events, clearing the dismissal when the selection changes or collapses. Android and desktop behavior is gated out by `isIOSDevice()`.
+- Apple Silicon macOS, branch `Haoyu/ios-safari-sprint` rebased on `7686fdc`: PR #22 already keeps tapped-away selections dismissed across delayed `selectionchange` events and sets a 44px trigger target. This follow-up clears that suppression when an iOS Safari selection collapses, allowing the same text to be selected again; Android keeps the PR #22 behavior.
 - Commands: `node --check extension/src/content.js`; `node --test extension/scripts/test.mjs --test-name-pattern='Safari'` (34 passed); `node extension/scripts/build.mjs` (Safari WebExt bundle built). Interactive iOS Safari touch verification and screenshot: `NOT_RUN`; next task is to check tap-away, same-selection suppression, and selecting new text on device or simulator.
 
 ## 2026-12-15 pinned CC-CEDICT follow-up on v0.3.5 main

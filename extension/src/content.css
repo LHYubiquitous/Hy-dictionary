@@ -854,8 +854,8 @@
 /* Touch devices (iOS / iPadOS Safari & Android browsers): safe-area insets, touch targets, no keyboard-only hints. */
 @media (hover: none) and (pointer: coarse) {
   .hy-trigger {
-    width: 36px;
-    height: 36px;
+    width: 44px;
+    height: 44px;
     border-radius: 10px;
     font-size: 13px;
   }
@@ -877,8 +877,8 @@
   }
 
   .hy-fab.hy-fab-minimized {
-    min-width: 24px;
-    width: 24px;
+    min-width: 44px;
+    width: 44px;
     height: 48px;
   }
 
