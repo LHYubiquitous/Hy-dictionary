@@ -29,6 +29,7 @@
     normalizeSelectionText,
     isTranslatableParagraph,
     isMobileDevice,
+    isIOSDevice,
     formatShortcut,
     matchesShortcut,
     isHostBlocked,
@@ -48,6 +49,7 @@
     }
   })();
   const IS_MOBILE = typeof isMobileDevice === "function" && isMobileDevice();
+  const IS_IOS = typeof isIOSDevice === "function" && isIOSDevice();
 
   function getViewportBox() {
     const vv = window.visualViewport;
@@ -1724,6 +1726,12 @@
       selectionTriggerTimer = null;
       const sel = readCurrentSelection();
       if (!sel) return;
+      // Safari can deliver selectionchange after a tap dismisses the overlay.
+      // Keep that selection dismissed until its text actually changes.
+      if (IS_IOS && dismissedSelectionText) {
+        if (sel.text === dismissedSelectionText) return;
+        dismissedSelectionText = "";
+      }
       if (triggers.instant) {
         if (publicConfig.bridgeEnabled || publicConfig.standaloneOnlineEnabled) {
           openLookupCard(sel.text, sel.rect, "auto");
@@ -1739,7 +1747,7 @@
   document.addEventListener("touchstart", (ev) => {
     lastTouchAt = Date.now();
     dismissedOnTouchStart = false;
-    dismissedSelectionText = "";
+    if (!IS_IOS) dismissedSelectionText = "";
     if (eventIsInsideHost(ev)) return;
     if (isOverlayOpen()) {
       dismissedOnTouchStart = true;
@@ -1756,10 +1764,10 @@
       dismissedOnTouchStart = false;
       const currentText = readCurrentSelection()?.text || "";
       if (!currentText || currentText === dismissedSelectionText) {
-        dismissedSelectionText = "";
+        if (!IS_IOS) dismissedSelectionText = "";
         return;
       }
-      dismissedSelectionText = "";
+      if (!IS_IOS) dismissedSelectionText = "";
     }
     triggerFromCurrentSelection(80);
   }, { passive: true });
@@ -1775,6 +1783,7 @@
       if (isEditableTarget(document.activeElement)) return;
       const sel = readCurrentSelection();
       if (!sel) {
+        if (IS_IOS) dismissedSelectionText = "";
         hideTrigger();
         return;
       }
