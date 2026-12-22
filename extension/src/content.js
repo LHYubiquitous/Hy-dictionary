@@ -29,6 +29,7 @@
     normalizeSelectionText,
     isTranslatableParagraph,
     isMobileDevice,
+    isIOSDevice,
     formatShortcut,
     matchesShortcut,
     isHostBlocked,
@@ -48,6 +49,7 @@
     }
   })();
   const IS_MOBILE = typeof isMobileDevice === "function" && isMobileDevice();
+  const IS_IOS = typeof isIOSDevice === "function" && isIOSDevice();
 
   function getViewportBox() {
     const vv = window.visualViewport;
@@ -1779,6 +1781,8 @@
       if (isEditableTarget(document.activeElement)) return;
       const sel = readCurrentSelection();
       if (!sel) {
+        // iOS may retain the same text after a collapsed selection is selected again.
+        if (IS_IOS) suppressedSelectionText = "";
         hideTrigger();
         return;
       }
