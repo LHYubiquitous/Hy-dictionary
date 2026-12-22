@@ -730,6 +730,7 @@ Updated: 2026-12-21 (Asia/Shanghai). Latest: Owner physical Android device verif
 
 - Apple Silicon macOS, branch `Haoyu/ios-safari-sprint` rebased on `7686fdc`: PR #22 already keeps tapped-away selections dismissed across delayed `selectionchange` events and sets a 44px trigger target. This follow-up clears that suppression when an iOS Safari selection collapses, allowing the same text to be selected again; Android keeps the PR #22 behavior.
 - Commands: `node --check extension/src/content.js`; `node --test extension/scripts/test.mjs --test-name-pattern='Safari'` (34 passed); `node extension/scripts/build.mjs` (Safari WebExt bundle built). Interactive iOS Safari touch verification and screenshot: `NOT_RUN`; next task is to check tap-away, same-selection suppression, and selecting new text on device or simulator.
+- Post-PR #22 reconciliation: `node --check extension/src/content.js`, `node --test --test-name-pattern='Safari|mobile|iOS|Android' extension/scripts/test.mjs` (12 passed), and `node extension/scripts/build.mjs` (Safari WebExt bundle built) passed on Apple Silicon macOS. Interactive iOS Safari remains `NOT_RUN`.
 
 ## 2026-12-15 pinned CC-CEDICT follow-up on v0.3.5 main
 
