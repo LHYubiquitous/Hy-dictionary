@@ -1453,7 +1453,7 @@
       bottom: (rect.endBottom ?? rect.bottom) + 2,
     };
     const vp = getViewportBox();
-    const trigSize = IS_MOBILE || window.matchMedia?.("(pointer: coarse)")?.matches ? 36 : 22;
+    const trigSize = IS_MOBILE || window.matchMedia?.("(pointer: coarse)")?.matches ? 44 : 22;
     const pos = clampPopoverPosition(
       anchor,
       { width: trigSize, height: trigSize },
@@ -1702,6 +1702,7 @@
   let lastTouchAt = 0;
   let dismissedOnTouchStart = false;
   let dismissedSelectionText = "";
+  let suppressedSelectionText = "";
 
   function isOverlayOpen() {
     return Boolean(
@@ -1724,6 +1725,10 @@
       selectionTriggerTimer = null;
       const sel = readCurrentSelection();
       if (!sel) return;
+      // Touch selectionchange can arrive after a tap dismisses the overlay.
+      // Require a different selection before offering the same lookup again.
+      if (sel.text === suppressedSelectionText) return;
+      suppressedSelectionText = "";
       if (triggers.instant) {
         if (publicConfig.bridgeEnabled || publicConfig.standaloneOnlineEnabled) {
           openLookupCard(sel.text, sel.rect, "auto");
@@ -1739,11 +1744,11 @@
   document.addEventListener("touchstart", (ev) => {
     lastTouchAt = Date.now();
     dismissedOnTouchStart = false;
-    dismissedSelectionText = "";
     if (eventIsInsideHost(ev)) return;
     if (isOverlayOpen()) {
       dismissedOnTouchStart = true;
       dismissedSelectionText = readCurrentSelection()?.text || "";
+      suppressedSelectionText = dismissedSelectionText;
       hideAll();
     }
   }, { passive: true });
@@ -1756,7 +1761,6 @@
       dismissedOnTouchStart = false;
       const currentText = readCurrentSelection()?.text || "";
       if (!currentText || currentText === dismissedSelectionText) {
-        dismissedSelectionText = "";
         return;
       }
       dismissedSelectionText = "";

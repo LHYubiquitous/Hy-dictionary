@@ -1984,7 +1984,9 @@ test("mobile extension UI avoids inline touch overrides, dead desktop controls, 
   assert.match(contentJs, /if\s*\(fabLongPressed\)\s*\{\s*return;\s*\}/);
   assert.match(contentJs, /dismissedOnTouchStart/);
   assert.match(contentCss, /\.hy-fab-panel\s*\{[\s\S]*overflow-y:\s*auto/);
-  assert.match(contentCss, /@media \(hover: none\) and \(pointer: coarse\)[\s\S]*\.hy-trigger\s*\{[\s\S]*width:\s*36px/);
+  assert.match(contentCss, /@media \(hover: none\) and \(pointer: coarse\)[\s\S]*\.hy-trigger\s*\{[\s\S]*width:\s*44px/);
+  assert.match(contentCss, /@media \(hover: none\) and \(pointer: coarse\)[\s\S]*\.hy-fab\.hy-fab-minimized\s*\{[\s\S]*width:\s*44px/);
+  assert.match(contentJs, /if \(sel\.text === suppressedSelectionText\) return/);
 });
 
 test("extension manifest version aligns with app version and release.yml mobile packaging ships iOS Safari IPA only", () => {
