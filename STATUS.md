@@ -1,5 +1,12 @@
 # Project status
 
+## v0.3.7-mobile release preparation (2026-12-22, `release/v0.3.7-mobile`)
+
+- Based on `origin/main` `374ce9afa57d65beb514f57493abb886a6de4c38` after PR #22/#23. Existing `v0.3.6-mobile` points to `ec90856`; the release needs a new tag. Bumped app, core, extension, lockfile and visible app versions to `0.3.7` and updated the mobile release notes for Android selection dismissal/touch targets and iOS Safari selection dismissal/reselection.
+- The prior main Mobile CI `51009852343` and Extension CI `51009852680` passed at `374ce9a`, but contain version `0.3.6` assets and cannot be used for a `v0.3.7-mobile` release. Obtain successful new main runs after this PR merges. iOS Safari physical touch behavior and current Android Kiwi extension runtime remain `NOT_RUN`.
+- Apple Silicon macOS checks: `node --test extension/scripts/test.mjs` 34/34 passed; `node extension/scripts/build.mjs` produced Chromium v0.3.7 ZIP and Safari WebExt; `node app/scripts/check_ui.mjs` passed 256 DOM ID bindings; offline locked Cargo metadata for app and core passed with project-local Rust 1.97.1/cache; `git diff --check` passed. No full native build or physical-device test was run.
+- No release or tag created. Next: open this PR, review its CI, then use new main Mobile and Extension artifact run IDs to dispatch the Publish Release workflow with no desktop `source_run_id`.
+
 ## Android mobile browser extension touch checkpoint (2026-12-22, `codex/android-extension-touch-selection`)
 
 - Base: `origin/main` `ec90856a2b1562091bcbbd18e4fa99de7abc702b`; isolated linked worktree. Source audit found that a delayed `selectionchange` could offer the same selection again after a touch dismissal, and the lookup trigger and minimized floating control had 36 px and 24 px touch widths respectively.

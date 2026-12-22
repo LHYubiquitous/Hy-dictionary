@@ -1930,15 +1930,15 @@ test("Safari host Main.html separates iOS standalone copy from macOS MDX copy an
     customizeSafariXcodeProject({
       projectDir: tmpProj,
       repoRoot: path.resolve(EXT_ROOT, ".."),
-      version: "0.3.6",
+      version: "0.3.7",
     });
 
     const html = fs.readFileSync(path.join(lprojDir, "Main.html"), "utf8");
     const css = fs.readFileSync(path.join(resDir, "Style.css"), "utf8");
     assert.match(html, /viewport-fit=cover/);
     assert.doesNotMatch(html, /user-scalable=no/);
-    assert.match(html, /class="hy-ver platform-ios">v0\.3\.6 · Standalone Bilingual Translation/);
-    assert.match(html, /class="hy-ver platform-mac">v0\.3\.6 · Hybrid Local MDX/);
+    assert.match(html, /class="hy-ver platform-ios">v0\.3\.7 · Standalone Bilingual Translation/);
+    assert.match(html, /class="hy-ver platform-mac">v0\.3\.7 · Hybrid Local MDX/);
     assert.match(css, /env\(safe-area-inset-bottom\)/);
   } finally {
     fs.rmSync(tmpProj, { recursive: true, force: true });

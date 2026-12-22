@@ -45,7 +45,7 @@ jobs:
         run: |
           TAG="${{ inputs.tag }}"
           VERSION="${TAG#v}"
-          # Mobile-only tags (e.g. v0.3.6-mobile) ship assets named after the app version (0.3.6).
+          # Mobile-only tags (e.g. v0.3.7-mobile) ship assets named after the app version (0.3.7).
           ASSET_VERSION="${VERSION%-mobile}"
           IS_MOBILE_ONLY=false
           if [ "$VERSION" != "$ASSET_VERSION" ]; then
@@ -112,30 +112,31 @@ jobs:
           TITLE="${{ inputs.title }}"
           if [[ "$TAG" == *-mobile ]]; then
           cat > release-notes.md <<'EOF'
-          ## Hy-dictionary v0.3.6-mobile (Android Signed + iOS + iOS Safari Extension) / 移动端专版
+          ## Hy-dictionary v0.3.7-mobile (Android Signed + iOS + iOS Safari Extension) / 移动端专版
 
           **Mobile-only release.** No desktop installers or desktop browser-extension packages are attached; desktop [v0.3.1](https://github.com/LHYubiquitous/Hy-dictionary/releases/tag/v0.3.1) is unchanged.
           **仅移动端发布。** 本次不包含桌面安装包与桌面端浏览器扩展；桌面版仍为 [v0.3.1](https://github.com/LHYubiquitous/Hy-dictionary/releases/tag/v0.3.1)。
 
           ### Highlights & Fixes / 更新与修复
 
-          - **Android offline translation packs**: Repairs stalled EN↔ZH and RU↔EN downloads, with bounded resume and clear failures.
-          - **安卓离线翻译包**：修复中英和英俄翻译包下载卡住，并改进续传与错误提示。
-          - **Offline-first translation UI**: Shows the online provider selector only for online results; offline results offer an optional Try online action. Existing online profiles remain available in Settings.
-          - **离线优先翻译界面**：仅在线翻译结果显示在线服务选择；离线结果提供可选的在线重试入口，设置中的在线配置保留。
+          - **Android browser extension**: Larger touch targets and selection-dismissal handling prevent the selection overlay from reopening after a tap away (PR #22).
+          - **安卓浏览器扩展**：扩大触控区域；点按关闭选词浮层后，不会因延迟的选区事件重新弹出（PR #22）。
+          - **iOS Safari extension**: Dismissed selection overlays stay closed; collapsing a selection allows the same text to be selected again (PR #23).
+          - **iOS Safari 扩展**：关闭选词浮层后保持关闭；选区收起后可再次选择同一段文字（PR #23）。
+
           ### Assets / 安装包
 
-          - **Android (arm64-v8a, Release Signed)**: `Hy-dictionary-0.3.6-android-arm64-release.apk` (`dev.hy.dictionary`, signed with release keystore; supports clean install and signed in-place upgrade). / 安卓 arm64 正式签名安装包。
-          - **iOS App (arm64, unsigned)**: `Hy-dictionary-0.3.6-ios-arm64-unsigned.ipa`, sideload with SideStore or Sideloadly. / iOS 主应用未签名 IPA，需自行侧载。
-          - **iOS Safari Extension (arm64, unsigned)**: `hy-dictionary-safari-ios-v0.3.6-unsigned.ipa`, sideload with SideStore or AltServer, then enable in **Settings → Apps → Safari → Extensions**. / iOS Safari 浏览器扩展未签名 IPA。
+          - **Android (arm64-v8a, Release Signed)**: `Hy-dictionary-0.3.7-android-arm64-release.apk` (`dev.hy.dictionary`, signed with release keystore). / 安卓 arm64 正式签名安装包。
+          - **iOS App (arm64, unsigned)**: `Hy-dictionary-0.3.7-ios-arm64-unsigned.ipa`, sideload with SideStore or Sideloadly. / iOS 主应用未签名 IPA，需自行侧载。
+          - **iOS Safari Extension (arm64, unsigned)**: `hy-dictionary-safari-ios-v0.3.7-unsigned.ipa`, sideload with SideStore or AltServer, then enable in **Settings → Apps → Safari → Extensions**. / iOS Safari 浏览器扩展未签名 IPA。
           - `SHA256SUMS.txt`: verify with `sha256sum -c SHA256SUMS.txt` (macOS: `shasum -a 256 -c SHA256SUMS.txt`).
 
           ### Verification Scope / 验证说明
 
-          - **Verified**: Android AVD checks and exact-head CI results are recorded in the pull request.
-          - **Not tested**: Physical Android/iOS devices and Windows runtime; verify the signed APK on a physical Android device before publishing.
-          - **已验证**：Android AVD 与对应提交的 CI 结果见拉取请求。
-          - **尚未验证**：安卓/iOS 实体设备及 Windows 运行时；发布前请在安卓实体设备验证签名安装包。
+          - **Verified**: Exact-head Mobile and Browser Extension CI results are linked from the release PR.
+          - **Not tested**: iOS Safari touch behavior on a physical device and the current Android extension in Kiwi remain NOT_RUN.
+          - **已验证**：本次提交的移动端与浏览器扩展 CI 结果见发布 PR。
+          - **尚未验证**：iOS Safari 真机触控及当前版安卓 Kiwi 扩展实测仍为 NOT_RUN。
           EOF
           else
           cat > release-notes.md <<'EOF'
