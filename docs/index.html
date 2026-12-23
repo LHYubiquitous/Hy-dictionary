@@ -1,0 +1,868 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Hy-dictionary — 离线查词与双语阅读工具</title>
+  <meta name="description" content="Hy-dictionary 是一款基于 Tauri 2 + Rust 的开源全平台离线词典与双语阅读工具。支持 0ms 查词、PDF 分屏对译、系统离线 OCR 与按需 AI。" />
+  <meta property="og:title" content="Hy-dictionary" />
+  <meta property="og:description" content="Offline-first cross-platform dictionary and bilingual reader built with Tauri 2 + Rust." />
+  <meta property="og:type" content="website" />
+  <meta property="og:image" content="./icon.png" />
+  <link rel="icon" type="image/png" href="./icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" />
+  <style>
+    /* Utilitarian-Editorial Dark · Inter + Noto Sans SC · centered hero + framed app showcase · open hairline 3-col grid · 1 tinted download band · open spec table */
+    :root {
+      --paper: #090A0E;
+      --band: #101218;
+      --surface: #151821;
+      --surface-2: #1C202C;
+      --ink: #F3F4F6;
+      --ink2: #D1D5DF;
+      --mute: #949BA8;
+      --hair: rgba(255, 255, 255, 0.09);
+      --hair-strong: rgba(255, 255, 255, 0.16);
+      --accent: #7E1322;
+      --accent-hover: #991B2E;
+      --accent-text: #FB7185;
+      --accent-tint: rgba(126, 19, 34, 0.24);
+      --accent-border: rgba(251, 113, 133, 0.34);
+      --pad-x: clamp(20px, 5vw, 56px);
+      --max-w: 1080px;
+      --display: "Inter", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", sans-serif;
+      --sans: "Inter", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif;
+      --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html {
+      scroll-behavior: smooth;
+      background: var(--paper);
+      color: var(--ink);
+      font-family: var(--sans);
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+    body {
+      background: var(--paper);
+      color: var(--ink);
+      font-size: 16px;
+      line-height: 1.65;
+      overflow-x: hidden;
+    }
+    a { color: inherit; text-decoration: none; }
+    button { font-family: inherit; cursor: pointer; border: none; background: none; color: inherit; }
+
+    .wrap { max-width: var(--max-w); margin: 0 auto; padding-inline: var(--pad-x); }
+
+    /* Navigation */
+    .nav {
+      position: sticky; top: 0; z-index: 50;
+      background: rgba(9, 10, 14, 0.84);
+      backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--hair);
+    }
+    .nav-inner {
+      height: 60px; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    }
+    .brand {
+      display: flex; align-items: center; gap: 10px;
+      font-family: var(--display); font-weight: 700; font-size: 16px; letter-spacing: -0.015em; white-space: nowrap;
+    }
+    .brand img { width: 26px; height: 26px; border-radius: 6px; flex-shrink: 0; }
+    .nav-links { display: flex; align-items: center; gap: 28px; font-size: 14.5px; color: var(--mute); }
+    .nav-links a { transition: color .15s ease; }
+    .nav-links a:hover { color: var(--ink); }
+    .nav-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+    .lang-btn {
+      padding: 5px 11px; border-radius: 8px; font-size: 13px;
+      color: var(--mute); border: 1px solid var(--hair); background: var(--surface);
+      white-space: nowrap; transition: border-color .15s ease, color .15s ease;
+    }
+    .lang-btn:hover { color: var(--ink); border-color: var(--hair-strong); }
+
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+      padding: 10px 20px; border-radius: 9px; font-size: 14.5px; font-weight: 600;
+      white-space: nowrap; transition: background .15s ease, border-color .15s ease, transform .1s ease;
+    }
+    .btn:active { transform: translateY(1px); }
+    .btn-primary {
+      background: var(--accent); color: #FFFFFF;
+      border: 1px solid rgba(251, 113, 133, 0.28);
+    }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-secondary {
+      background: var(--surface); color: var(--ink);
+      border: 1px solid var(--hair-strong);
+    }
+    .btn-secondary:hover { background: var(--surface-2); }
+    .btn-sm { padding: 5px 13px; font-size: 13px; border-radius: 8px; }
+
+    /* Hero */
+    .hero {
+      padding: clamp(56px, 7.2vw, 88px) 0 44px;
+      text-align: center;
+    }
+    .hero-mark {
+      display: inline-flex; align-items: center; gap: 11px;
+      margin-bottom: 22px;
+    }
+    .hero-mark img {
+      width: 44px; height: 44px; border-radius: 11px;
+      box-shadow: 0 10px 26px -6px rgba(126, 19, 34, 0.65);
+    }
+    .hero-ver {
+      font-family: var(--mono); font-size: 12.5px; color: var(--mute);
+      padding: 4px 11px; border-radius: 999px; background: var(--surface); border: 1px solid var(--hair);
+    }
+    .hero h1 {
+      font-family: var(--display);
+      font-size: clamp(34px, 4.8vw, 54px);
+      font-weight: 800;
+      line-height: 1.15;
+      letter-spacing: -0.028em;
+      color: var(--ink);
+      max-width: 820px;
+      margin: 0 auto 16px;
+      text-wrap: pretty;
+    }
+    .hero-sub {
+      font-size: clamp(16px, 1.65vw, 18.5px);
+      color: var(--mute);
+      max-width: 650px;
+      margin: 0 auto 28px;
+      line-height: 1.7;
+      text-wrap: pretty;
+    }
+    .hero-actions {
+      display: flex; flex-wrap: wrap; justify-content: center; gap: 12px;
+      margin-bottom: 18px;
+    }
+    .hero-actions .btn { padding: 11px 24px; font-size: 15px; border-radius: 10px; }
+    .hero-platforms {
+      font-size: 13.5px; color: var(--mute);
+    }
+
+    /* Framed App Showcase */
+    .showcase { padding: 6px 0 84px; }
+    .seg-wrap { display: flex; justify-content: center; margin-bottom: 20px; }
+    .seg {
+      display: inline-flex; flex-wrap: wrap; justify-content: center; gap: 4px;
+      padding: 4px; border-radius: 11px; background: var(--surface); border: 1px solid var(--hair);
+    }
+    .seg-btn {
+      padding: 7px 15px; border-radius: 8px; font-size: 14px;
+      color: var(--mute); transition: all .15s ease;
+    }
+    .seg-btn:hover { color: var(--ink); }
+    .seg-btn.active {
+      background: var(--accent); color: #FFFFFF;
+    }
+
+    .stage {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--hair-strong);
+      border-radius: 20px;
+      padding: clamp(14px, 2.2vw, 22px);
+      box-shadow: 0 28px 70px -24px rgba(0, 0, 0, 0.7);
+    }
+    .win {
+      font-family: var(--ui);
+      background: #F4F5F7;
+      color: #181A20;
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.55);
+    }
+    .win-bar {
+      height: 40px; background: #FFFFFF; border-bottom: 1px solid #E5E7EB;
+      display: flex; align-items: center; justify-content: space-between; padding: 0 14px;
+      font-size: 12.5px; color: #6B7280;
+    }
+    .dots { display: flex; gap: 7px; }
+    .dots i { width: 10px; height: 10px; border-radius: 50%; display: block; }
+    .dots .r { background: #FF5F56; } .dots .y { background: #FFBD2E; } .dots .g { background: #27C93F; }
+    .win-tools { display: flex; gap: 6px; }
+    .wt { padding: 2px 8px; border-radius: 5px; background: #F3F4F6; border: 1px solid #E5E7EB; color: #4B5563; font-size: 12px; }
+    .wt.on { background: #FDF2F4; color: #7E1322; border-color: #F2C6CE; }
+
+    .win-body { padding: 20px; min-height: 264px; }
+    .pane { display: none; }
+    .pane.active { display: block; }
+
+    .qbox {
+      background: #FFFFFF; border: 1px solid #D1D5DB; border-radius: 9px;
+      padding: 11px 14px; font-size: 15px; font-weight: 500; color: #111827;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      margin-bottom: 12px;
+    }
+    .ms {
+      font-family: var(--mono); font-size: 12px; font-weight: 600;
+      padding: 2px 8px; border-radius: 5px; background: #ECFDF5; color: #047857;
+      border: 1px solid #A7F3D0; white-space: nowrap;
+    }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+    .chip {
+      padding: 5px 11px; border-radius: 7px; font-size: 12.5px; font-weight: 500;
+      background: #FFFFFF; border: 1px solid #D1D5DB; color: #374151;
+    }
+    .chip.on { background: #7E1322; color: #FFFFFF; border-color: #7E1322; }
+
+    .dict-card { background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 10px; padding: 16px 18px; }
+    .w-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 10px; margin-bottom: 8px; }
+    .w-word { font-size: 22px; font-weight: 750; color: #111827; letter-spacing: -0.02em; }
+    .w-ipa { font-family: var(--mono); font-size: 13px; color: #6B7280; }
+    .w-pos { font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 4px; background: #FDF2F4; color: #7E1322; }
+    .senses { list-style: none; display: grid; gap: 7px; font-size: 14px; color: #1F2937; }
+    .senses li { display: flex; gap: 8px; }
+    .senses b { color: #7E1322; }
+
+    .ai-box { margin-top: 12px; background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 10px; padding: 13px 16px; }
+    .ai-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+    .ai-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .ai-chip { padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; border: 1px solid #D1D5DB; background: #F9FAFB; color: #4B5563; }
+    .ai-chip.on { background: #FDF2F4; color: #7E1322; border-color: #F2C6CE; }
+    .ask-btn { padding: 6px 14px; border-radius: 7px; font-size: 13px; font-weight: 600; background: #7E1322; color: #FFFFFF; }
+    .ask-btn:hover { background: #991B2E; }
+    .ai-out { margin-top: 11px; padding-top: 11px; border-top: 1px dashed #D1D5DB; font-size: 13.5px; color: #374151; line-height: 1.65; }
+    .ai-src { font-family: var(--mono); font-size: 12px; color: #6B7280; margin-bottom: 5px; }
+
+    .split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .split-col { background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 10px; padding: 15px 17px; font-size: 14px; line-height: 1.72; color: #1F2937; }
+    .split-hd { font-size: 12px; font-weight: 700; color: #7E1322; margin-bottom: 8px; display: flex; justify-content: space-between; font-family: var(--mono); }
+    .hl { background: rgba(126, 19, 34, 0.12); color: #7E1322; padding: 1px 4px; border-radius: 3px; font-weight: 600; }
+
+    .web-box { background: #FFFFFF; border: 1px solid #E5E7EB; border-radius: 10px; padding: 18px 20px; }
+    .web-p { font-size: 14.5px; color: #374151; line-height: 1.8; }
+    .sel { background: #FCE7F3; color: #831843; padding: 1px 4px; border-radius: 3px; }
+    .trig { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 5px; vertical-align: middle; margin-left: 4px; background: #7E1322; }
+    .trig img { width: 14px; height: 14px; border-radius: 2px; }
+    .pop { margin-top: 14px; background: #FAFAFB; border: 1px solid #E5E7EB; border-left: 3px solid #7E1322; border-radius: 8px; padding: 13px 15px; }
+
+    /* Open-canvas sections */
+    .sec { padding: 72px 0; }
+    .sec-head { margin-bottom: 36px; }
+    .sec-head h2 {
+      font-family: var(--display);
+      font-size: clamp(24px, 2.8vw, 30px);
+      font-weight: 700; letter-spacing: -0.02em; line-height: 1.25;
+      color: var(--ink);
+    }
+
+    /* Open 3-column hairline grid (0 boxed cards) */
+    .fgrid {
+      display: grid; grid-template-columns: repeat(3, 1fr);
+      gap: 36px 32px;
+    }
+    .fitem {
+      border-top: 1px solid var(--hair);
+      padding-top: 18px;
+    }
+    .fitem h3 {
+      font-size: 17px; font-weight: 700; color: var(--ink);
+      margin-bottom: 8px;
+    }
+    .fitem p {
+      font-size: 14.5px; color: var(--mute); line-height: 1.72;
+      margin-bottom: 12px;
+    }
+    .fspec {
+      font-family: var(--mono); font-size: 12px; color: var(--ink2);
+    }
+
+    /* Single tinted band for Downloads */
+    .band-dl {
+      background: var(--band);
+      border-top: 1px solid var(--hair);
+      border-bottom: 1px solid var(--hair);
+      padding: 68px 0;
+    }
+    .dl-layout {
+      display: grid; grid-template-columns: 240px 1fr; gap: 36px; align-items: start;
+    }
+    .os-list { display: flex; flex-direction: column; gap: 4px; }
+    .os-btn {
+      text-align: left; padding: 10px 14px; border-radius: 9px;
+      font-size: 14.5px; color: var(--mute);
+      transition: background .14s ease, color .14s ease;
+    }
+    .os-btn:hover { color: var(--ink); background: rgba(255, 255, 255, 0.04); }
+    .os-btn.active {
+      background: var(--surface-2); color: var(--ink); font-weight: 600;
+      box-shadow: 0 0 0 1px var(--hair-strong);
+    }
+    .dl-content {
+      background: var(--surface); border: 1px solid var(--hair); border-radius: 14px;
+      padding: 26px 28px;
+    }
+    .dl-pane { display: none; }
+    .dl-pane.active { display: block; }
+    .dl-pane h3 {
+      font-family: var(--display); font-weight: 700; font-size: 18px; letter-spacing: -0.015em;
+      margin-bottom: 10px; color: var(--ink);
+    }
+    .dl-line { font-size: 14.5px; color: var(--ink2); line-height: 1.72; }
+    .dl-line code {
+      font-family: var(--mono); font-size: 12.5px; color: var(--accent-text);
+      background: var(--accent-tint); padding: 2px 6px; border-radius: 5px;
+    }
+    .cmd {
+      background: #06070A; color: #F3F4F6; border: 1px solid var(--hair-strong); border-radius: 10px;
+      padding: 13px 15px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      font-family: var(--mono); font-size: 12.5px; overflow-x: auto;
+      margin: 14px 0 14px;
+    }
+    .copy-btn {
+      padding: 5px 11px; border-radius: 6px; font-size: 12px; font-weight: 600;
+      background: rgba(255,255,255,0.1); color: #FFFFFF; border: 1px solid var(--hair-strong); white-space: nowrap;
+    }
+    .copy-btn:hover { background: rgba(255,255,255,0.2); }
+    .dl-btns { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+
+    /* Open Spec Table */
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; text-align: left; }
+    th, td { padding: 14px 14px 14px 0; border-bottom: 1px solid var(--hair); vertical-align: top; }
+    th { font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--mute); text-transform: uppercase; letter-spacing: 0.04em; border-bottom: 1px solid var(--hair-strong); }
+    td:first-child { font-weight: 600; color: var(--ink); white-space: nowrap; padding-right: 24px; }
+    td { color: var(--ink2); }
+    tr:last-child td { border-bottom: none; }
+
+    /* Footer */
+    footer { border-top: 1px solid var(--hair); padding: 28px 0 40px; font-size: 13.5px; color: var(--mute); }
+    .foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+    .foot-links { display: flex; gap: 20px; }
+    .foot-links a:hover { color: var(--ink); }
+
+    @media screen and (max-width: 860px) {
+      .fgrid { grid-template-columns: 1fr 1fr; }
+      .dl-layout { grid-template-columns: 1fr; gap: 16px; }
+      .os-list { flex-direction: row; flex-wrap: wrap; }
+      .split { grid-template-columns: 1fr; }
+      .nav-links { display: none; }
+    }
+    @media screen and (max-width: 560px) {
+      .fgrid { grid-template-columns: 1fr; gap: 24px; }
+      .win-tools { display: none; }
+      .dl-content { padding: 20px; }
+    }
+  </style>
+</head>
+<body>
+  <nav class="nav">
+    <div class="wrap nav-inner">
+      <a class="brand" href="#">
+        <img src="./icon.png" alt="Hy-dictionary" />
+        <span>Hy-dictionary</span>
+      </a>
+      <div class="nav-links">
+        <a href="#preview" data-i18n="nav_preview">界面预览</a>
+        <a href="#features" data-i18n="nav_features">功能</a>
+        <a href="#download" data-i18n="nav_download">下载</a>
+        <a href="#platforms" data-i18n="nav_platforms">平台支持</a>
+      </div>
+      <div class="nav-right">
+        <button class="lang-btn" id="langToggle" aria-label="Switch language">EN</button>
+        <a class="btn btn-secondary btn-sm" href="https://github.com/LHYubiquitous/Hy-dictionary" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </nav>
+
+  <header class="hero">
+    <div class="wrap">
+      <div class="hero-mark">
+        <img src="./icon.png" alt="Hy-dictionary" />
+        <span class="hero-ver">v0.3.6 · MIT · Tauri 2 + Rust</span>
+      </div>
+      <h1 data-i18n="hero_h1">本地 0ms 查词与双语阅读</h1>
+      <p class="hero-sub" data-i18n="hero_sub">
+        支持离线词典、PDF 分屏对译、系统离线 OCR、浏览器划词脚标与按需 AI。无需登录，零广告，零弹窗。
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="#download" data-i18n="cta_dl">下载安装包</a>
+        <a class="btn btn-secondary" href="https://github.com/LHYubiquitous/Hy-dictionary" target="_blank" rel="noopener" data-i18n="cta_src">GitHub 仓库</a>
+      </div>
+      <div class="hero-platforms" data-i18n="platforms_line">
+        macOS · Windows · Linux · Chrome / Edge / Brave / Safari 插件 · Android · iOS · 微信小程序
+      </div>
+    </div>
+  </header>
+
+  <section class="showcase" id="preview">
+    <div class="wrap">
+      <div class="seg-wrap">
+        <div class="seg" role="tablist">
+          <button class="seg-btn active" data-pane="p-lookup" data-i18n="t_lookup">查词 / 整句</button>
+          <button class="seg-btn" data-pane="p-ai" data-i18n="t_ai">AI Supplement</button>
+          <button class="seg-btn" data-pane="p-pdf" data-i18n="t_pdf">PDF 分屏 &amp; OCR</button>
+          <button class="seg-btn" data-pane="p-ext" data-i18n="t_ext">浏览器划词脚标</button>
+        </div>
+      </div>
+
+      <div class="stage">
+        <div class="win">
+          <div class="win-bar">
+            <div class="dots"><i class="r"></i><i class="y"></i><i class="g"></i></div>
+            <span style="font-weight:600;color:#374151;">Hy-dictionary</span>
+            <div class="win-tools">
+              <span class="wt">Photo</span>
+              <span class="wt">Document</span>
+              <span class="wt">🕒 History</span>
+              <span class="wt on">📋 Watch</span>
+            </div>
+          </div>
+
+          <div class="win-body">
+            <div class="pane active" id="p-lookup">
+              <div class="qbox">
+                <span id="qText">resilience</span>
+                <span class="ms">Local · 0ms</span>
+              </div>
+              <div class="chips">
+                <button class="chip on" data-sample="resilience">resilience</button>
+                <button class="chip" data-sample="hedging">hedging</button>
+                <button class="chip" data-sample="sentence" data-i18n="chip_sent">整句对译</button>
+              </div>
+              <div class="dict-card" id="qResult"></div>
+            </div>
+
+            <div class="pane" id="p-ai">
+              <div class="dict-card">
+                <div class="w-head">
+                  <span class="w-word">hedging</span>
+                  <span class="w-ipa">/ˈhedʒɪŋ/</span>
+                  <span class="w-pos">n. / v.</span>
+                  <span class="ms" style="margin-left:auto;">Local Dict First</span>
+                </div>
+                <ul class="senses">
+                  <li><b>1.</b><span>套期保值；对冲（金融中通过反向头寸降低价格波动风险）</span></li>
+                  <li><b>2.</b><span>措辞保留；模糊限制语（学术写作中限定断言强度）</span></li>
+                </ul>
+              </div>
+              <div class="ai-box">
+                <div class="ai-top">
+                  <div class="ai-chips" id="aiChips">
+                    <button class="ai-chip on" data-chip="Term">Term</button>
+                    <button class="ai-chip on" data-chip="Context">Context</button>
+                    <button class="ai-chip" data-chip="Synonyms">Synonyms</button>
+                    <button class="ai-chip" data-chip="Etymology">Etymology</button>
+                    <button class="ai-chip" data-chip="Sentence">Sentence</button>
+                    <button class="ai-chip" data-chip="Slang">Slang</button>
+                  </div>
+                  <button class="ask-btn" id="askAiBtn">Ask AI</button>
+                </div>
+                <div class="ai-out" id="aiOut">
+                  <div class="ai-src">Idle · Manual-only (OS Keychain BYOK / Ollama Local)</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="pane" id="p-pdf">
+              <div class="split">
+                <div class="split-col">
+                  <div class="split-hd"><span>PDF ORIGINAL</span><span>4 / 18</span></div>
+                  Modern distributed databases rely on <span class="hl">quorum</span> consensus to preserve linearizability under network partitions. When a follower lags behind, snapshot transfer restores state without blocking reads.
+                </div>
+                <div class="split-col">
+                  <div class="split-hd"><span>BILINGUAL SPLIT · ARGOS / LOCAL LLM</span><span>CLICK LOOKUP</span></div>
+                  现代分布式数据库依赖 <span class="hl">法定人数（quorum）</span> 共识机制，在网络分区下仍保持线性一致性。从节点落后时，快照传输在不阻塞读取的情况下恢复状态。
+                </div>
+              </div>
+              <div class="ai-box" style="margin-top:12px;padding:11px 16px;">
+                <div class="ai-src" style="margin-bottom:0;">Photo Translate · Apple Vision (macOS / iOS) · WinRT OCR (Windows) · Offline Bounding Box</div>
+              </div>
+            </div>
+
+            <div class="pane" id="p-ext">
+              <div class="web-box">
+                <div class="web-p">
+                  In empirical finance, <span class="sel">volatility clustering</span><span class="trig" title="hy-trigger"><img src="./icon.png" alt="" /></span> describes the tendency of large asset price swings to be followed by further large swings.
+                </div>
+                <div class="pop">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+                    <strong style="font-size:15px;color:#111827;">volatility clustering</strong>
+                    <span style="font-family:var(--mono);font-size:12px;color:#047857;">Desktop · 0ms</span>
+                  </div>
+                  <div style="font-size:13.5px;color:#374151;margin-bottom:9px;">
+                    波动率聚集（金融时间序列中，大幅波动往往成簇出现，小幅波动亦然）
+                  </div>
+                  <div style="display:flex;gap:6px;">
+                    <span class="wt on">Open in Desktop ↗</span>
+                    <span class="wt">Ask AI</span>
+                    <span class="wt">Aa Bilingual</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec" id="features">
+    <div class="wrap">
+      <div class="sec-head">
+        <h2 data-i18n="h_features">核心功能</h2>
+      </div>
+      <div class="fgrid">
+        <div class="fitem">
+          <h3 data-i18n="f1_t">0ms 本地词典引擎</h3>
+          <p data-i18n="f1_d">内置 4.5 万词 MIT 英汉词典，一键安装 12 个开源词包（CS、数学、AI、医学、金融、法律、ECDICT 77 万词），支持自备词典导入。</p>
+          <div class="fspec">.mdx / .mdd · StarDict · .dsl · CSV</div>
+        </div>
+        <div class="fitem">
+          <h3 data-i18n="f2_t">多语种词句一体</h3>
+          <p data-i18n="f2_d">统一输入框自动区分单词、短语与段落，支持词形还原、逐句双语卡片与多标签（Open in Tab ↗）不覆盖查询。</p>
+          <div class="fspec">EN · ZH · RU · DE · Multi-Tab</div>
+        </div>
+        <div class="fitem">
+          <h3 data-i18n="f3_t">按需触发 AI Supplement</h3>
+          <p data-i18n="f3_d">查词默认不调用 AI，手动点击 Ask AI 后按选中的 Term / Context / Synonyms / Etymology / Sentence / Slang 流式输出。</p>
+          <div class="fspec">OS Keychain BYOK · Ollama Local</div>
+        </div>
+        <div class="fitem">
+          <h3 data-i18n="f4_t">PDF 分屏 &amp; 离线 OCR</h3>
+          <p data-i18n="f4_d">拖入 PDF / Markdown / TXT / HTML 同步分屏对译并支持点词即查；截图或拍照直接调用系统原生离线 OCR。</p>
+          <div class="fspec">Split PDF · Apple Vision · WinRT OCR</div>
+        </div>
+        <div class="fitem">
+          <h3 data-i18n="f5_t">浏览器插件 &amp; 桌面联动</h3>
+          <p data-i18n="f5_d">Chrome / Edge / Brave / Safari 插件提供 Aa 整页双语、划词脚标小窗与侧边栏译图，回环直连桌面端本地词库。</p>
+          <div class="fspec" data-i18n="f5_s">MV3 Extension · 划词脚标 · 剪贴板监听</div>
+        </div>
+        <div class="fitem">
+          <h3 data-i18n="f6_t">离线优先 · MIT 开源</h3>
+          <p data-i18n="f6_d">无需账号登录，桌面端在线翻译默认关闭，可选 Argos 本地离线翻译包；代码全部开源，不捆绑商业词典。</p>
+          <div class="fspec">MIT License · Argos Offline · No Login</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="band-dl" id="download">
+    <div class="wrap">
+      <div class="sec-head">
+        <h2 data-i18n="h_download">下载安装</h2>
+      </div>
+      <div class="dl-layout">
+        <div class="os-list" id="dlTabs">
+          <button class="os-btn active" data-os="macos">macOS (Apple Silicon)</button>
+          <button class="os-btn" data-os="windows">Windows (x64)</button>
+          <button class="os-btn" data-os="linux">Linux (x64)</button>
+          <button class="os-btn" data-os="extension" data-i18n="os_ext">浏览器插件</button>
+          <button class="os-btn" data-os="mobile" data-i18n="os_mob">Android / iOS / 小程序</button>
+        </div>
+
+        <div class="dl-content">
+          <div class="dl-pane active" id="os-macos">
+            <h3>macOS (Apple Silicon M1–M4)</h3>
+            <p class="dl-line" data-i18n="mac_1">推荐一行命令安装（自动校验 SHA-256 并免浏览器 Gatekeeper 隔离提示）：</p>
+            <div class="cmd">
+              <code id="macCmd">curl -fsSL https://raw.githubusercontent.com/LHYubiquitous/Hy-dictionary/main/scripts/install-macos.sh | sh</code>
+              <button class="copy-btn" data-copy="macCmd" data-i18n="btn_copy">复制</button>
+            </div>
+            <p class="dl-line" data-i18n="mac_2">如手动下载 <code>.dmg</code> 拖入 Applications，首次打开前执行一次 <code>xattr -cr /Applications/Hy-dictionary.app</code>。</p>
+            <div class="dl-btns">
+              <a class="btn btn-primary" href="https://github.com/LHYubiquitous/Hy-dictionary/releases" target="_blank" rel="noopener" data-i18n="btn_rel">前往 GitHub Releases</a>
+            </div>
+          </div>
+
+          <div class="dl-pane" id="os-windows">
+            <h3>Windows (x64)</h3>
+            <p class="dl-line" data-i18n="win_1">提供 <code>x64-setup.exe</code>（推荐，用户级 NSIS 安装包）与 <code>x64_en-US.msi</code>。</p>
+            <div class="dl-btns">
+              <a class="btn btn-primary" href="https://github.com/LHYubiquitous/Hy-dictionary/releases" target="_blank" rel="noopener" data-i18n="btn_win">下载 .exe / .msi</a>
+            </div>
+          </div>
+
+          <div class="dl-pane" id="os-linux">
+            <h3>Linux (x64)</h3>
+            <p class="dl-line" data-i18n="lin_1">提供 <code>.deb</code>（Debian/Ubuntu）、<code>.rpm</code>（Fedora/openSUSE）与 <code>.AppImage</code>。</p>
+            <div class="dl-btns">
+              <a class="btn btn-primary" href="https://github.com/LHYubiquitous/Hy-dictionary/releases" target="_blank" rel="noopener" data-i18n="btn_lin">下载 .deb / .rpm / .AppImage</a>
+            </div>
+          </div>
+
+          <div class="dl-pane" id="os-extension">
+            <h3 data-i18n="ext_h">浏览器插件 (Chrome / Edge / Brave / Safari)</h3>
+            <p class="dl-line" data-i18n="ext_1">解压 Releases 中的 <code>hy-dictionary-chromium-*.zip</code>，打开 <code>chrome://extensions</code> 开启开发者模式后「加载已解压的扩展程序」。Safari 打包见仓库 <code>extension/safari/README.md</code>。</p>
+            <div class="dl-btns">
+              <a class="btn btn-primary" href="https://github.com/LHYubiquitous/Hy-dictionary/releases" target="_blank" rel="noopener" data-i18n="btn_ext">下载插件压缩包</a>
+            </div>
+          </div>
+
+          <div class="dl-pane" id="os-mobile">
+            <h3 data-i18n="mob_h">Android / iOS / 微信小程序</h3>
+            <p class="dl-line" data-i18n="mob_1">
+              <strong>Android (arm64-v8a)</strong>：直接安装 Releases 中的 <code>.apk</code>。<br/>
+              <strong>iOS (arm64 unsigned)</strong>：下载 <code>.ipa</code> 通过 SideStore 或 Sideloadly 自签安装。<br/>
+              <strong>微信小程序</strong>：源码位于仓库 <code>miniprogram/</code>。
+            </p>
+            <div class="dl-btns">
+              <a class="btn btn-primary" href="https://github.com/LHYubiquitous/Hy-dictionary/releases" target="_blank" rel="noopener" data-i18n="btn_mob">下载 .apk / .ipa</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec" id="platforms">
+    <div class="wrap">
+      <div class="sec-head">
+        <h2 data-i18n="h_matrix">平台支持</h2>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th data-i18n="th_mod">模块</th>
+              <th>macOS</th>
+              <th>Windows</th>
+              <th>Linux</th>
+              <th>iOS / Android</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td data-i18n="r1">词典核心</td>
+              <td>MDX/MDD, HyDict, StarDict, DSL, CSV</td>
+              <td>MDX/MDD, HyDict, StarDict, DSL, CSV</td>
+              <td>MDX/MDD, HyDict, StarDict, DSL, CSV</td>
+              <td>MDX/MDD, HyDict, StarDict, DSL, CSV</td>
+            </tr>
+            <tr>
+              <td data-i18n="r2">密钥存储</td>
+              <td>macOS Keychain</td>
+              <td>Credential Manager</td>
+              <td>Secret Service</td>
+              <td>iOS Keychain / Android Keystore</td>
+            </tr>
+            <tr>
+              <td data-i18n="r3">离线 OCR</td>
+              <td>Apple Vision (EN/ZH/RU/DE)</td>
+              <td>WinRT OCR</td>
+              <td>VLM / AI Profile</td>
+              <td>Apple Vision (iOS) / VLM</td>
+            </tr>
+            <tr>
+              <td data-i18n="r4">离线翻译</td>
+              <td>Argos / Ollama</td>
+              <td>Argos / Ollama</td>
+              <td>Argos / Ollama</td>
+              <td>Online / VLM / AI Profile</td>
+            </tr>
+            <tr>
+              <td data-i18n="r5">安装包</td>
+              <td>.app / .dmg</td>
+              <td>.exe / .msi</td>
+              <td>.deb / .rpm / .AppImage</td>
+              <td>unsigned .ipa / .apk</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <div class="wrap foot">
+      <span>Hy-dictionary · MIT License</span>
+      <div class="foot-links">
+        <a href="https://github.com/LHYubiquitous/Hy-dictionary" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/LHYubiquitous/Hy-dictionary/releases" target="_blank" rel="noopener">Releases</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const i18n = {
+        zh: {
+          nav_preview: "界面预览", nav_features: "功能", nav_download: "下载", nav_platforms: "平台支持",
+          hero_h1: "本地 0ms 查词与双语阅读",
+          hero_sub: "支持离线词典、PDF 分屏对译、系统离线 OCR、浏览器划词脚标与按需 AI。无需登录，零广告，零弹窗。",
+          cta_dl: "下载安装包", cta_src: "GitHub 仓库",
+          platforms_line: "macOS · Windows · Linux · Chrome / Edge / Brave / Safari 插件 · Android · iOS · 微信小程序",
+          t_lookup: "查词 / 整句", t_ai: "AI Supplement", t_pdf: "PDF 分屏 &amp; OCR", t_ext: "浏览器划词脚标",
+          chip_sent: "整句对译",
+          h_features: "核心功能",
+          f1_t: "0ms 本地词典引擎", f1_d: "内置 4.5 万词 MIT 英汉词典，一键安装 12 个开源词包（CS、数学、AI、医学、金融、法律、ECDICT 77 万词），支持自备词典导入。",
+          f2_t: "多语种词句一体", f2_d: "统一输入框自动区分单词、短语与段落，支持词形还原、逐句双语卡片与多标签（Open in Tab ↗）不覆盖查询。",
+          f3_t: "按需触发 AI Supplement", f3_d: "查词默认不调用 AI，手动点击 Ask AI 后按选中的 Term / Context / Synonyms / Etymology / Sentence / Slang 流式输出。",
+          f4_t: "PDF 分屏 &amp; 离线 OCR", f4_d: "拖入 PDF / Markdown / TXT / HTML 同步分屏对译并支持点词即查；截图或拍照直接调用系统原生离线 OCR。",
+          f5_t: "浏览器插件 &amp; 桌面联动", f5_d: "Chrome / Edge / Brave / Safari 插件提供 Aa 整页双语、划词脚标小窗与侧边栏译图，回环直连桌面端本地词库。",
+          f5_s: "MV3 Extension · 划词脚标 · 剪贴板监听",
+          f6_t: "离线优先 · MIT 开源", f6_d: "无需账号登录，桌面端在线翻译默认关闭，可选 Argos 本地离线翻译包；代码全部开源，不捆绑商业词典。",
+          h_download: "下载安装", os_ext: "浏览器插件", os_mob: "Android / iOS / 小程序",
+          mac_1: "推荐一行命令安装（自动校验 SHA-256 并免浏览器 Gatekeeper 隔离提示）：", btn_copy: "复制",
+          mac_2: "如手动下载 <code>.dmg</code> 拖入 Applications，首次打开前执行一次 <code>xattr -cr /Applications/Hy-dictionary.app</code>。",
+          btn_rel: "前往 GitHub Releases",
+          win_1: "提供 <code>x64-setup.exe</code>（推荐，用户级 NSIS 安装包）与 <code>x64_en-US.msi</code>。", btn_win: "下载 .exe / .msi",
+          lin_1: "提供 <code>.deb</code>（Debian/Ubuntu）、<code>.rpm</code>（Fedora/openSUSE）与 <code>.AppImage</code>。", btn_lin: "下载 .deb / .rpm / .AppImage",
+          ext_h: "浏览器插件 (Chrome / Edge / Brave / Safari)",
+          ext_1: "解压 Releases 中的 <code>hy-dictionary-chromium-*.zip</code>，打开 <code>chrome://extensions</code> 开启开发者模式后「加载已解压的扩展程序」。Safari 打包见仓库 <code>extension/safari/README.md</code>。",
+          btn_ext: "下载插件压缩包",
+          mob_h: "Android / iOS / 微信小程序",
+          mob_1: "<strong>Android (arm64-v8a)</strong>：直接安装 Releases 中的 <code>.apk</code>。<br/><strong>iOS (arm64 unsigned)</strong>：下载 <code>.ipa</code> 通过 SideStore 或 Sideloadly 自签安装。<br/><strong>微信小程序</strong>：源码位于仓库 <code>miniprogram/</code>。",
+          btn_mob: "下载 .apk / .ipa",
+          h_matrix: "平台支持", th_mod: "模块", r1: "词典核心", r2: "密钥存储", r3: "离线 OCR", r4: "离线翻译", r5: "安装包"
+        },
+        en: {
+          nav_preview: "Preview", nav_features: "Features", nav_download: "Download", nav_platforms: "Platforms",
+          hero_h1: "Offline dictionary &amp; bilingual reader",
+          hero_sub: "0ms local lookup, split-view PDF, native offline OCR, browser selection badge, and manual-only AI. No login, no ads, no popups.",
+          cta_dl: "Download", cta_src: "GitHub",
+          platforms_line: "macOS · Windows · Linux · Chrome / Edge / Brave / Safari Extension · Android · iOS · WeChat Mini Program",
+          t_lookup: "Lookup / Sentence", t_ai: "AI Supplement", t_pdf: "PDF Split &amp; OCR", t_ext: "Browser Badge",
+          chip_sent: "Sentence Card",
+          h_features: "Features",
+          f1_t: "0ms Local Dictionary Engine", f1_d: "Bundled 45k MIT starter dict, 1-click Open Pack Center (12 packs incl. CS, Math, AI, Medicine, Finance, Law, ECDICT 770k), plus user-owned dict import.",
+          f2_t: "Multilingual &amp; Multi-Tab", f2_d: "One input for words, phrases, and passages with lemmatization, bilingual sentence cards, and Open in Tab ↗.",
+          f3_t: "Manual-Only AI Supplement", f3_d: "Dictionary first with zero auto-calls. Click Ask AI with Term / Context / Synonyms / Etymology / Sentence / Slang.",
+          f4_t: "Split PDF &amp; Offline OCR", f4_d: "Drop PDF / Markdown / TXT / HTML for split-view bilingual reading with click-to-lookup; photo/screenshot OCR runs offline.",
+          f5_t: "Browser Extension &amp; Bridge", f5_d: "Chrome / Edge / Brave / Safari MV3 extension with Aa full-page bilingual toggle, selection badge popover, and Side Panel image translate.",
+          f5_s: "MV3 Extension · Selection Badge · Clipboard Watch",
+          f6_t: "Offline-First · MIT", f6_d: "No account required, desktop online translation starts off, optional Argos offline packs, fully open source.",
+          h_download: "Download", os_ext: "Browser Extension", os_mob: "Android / iOS / Mini Program",
+          mac_1: "Recommended one-line install (verifies SHA-256 and avoids browser Gatekeeper quarantine):", btn_copy: "Copy",
+          mac_2: "If downloading <code>.dmg</code> via browser, run <code>xattr -cr /Applications/Hy-dictionary.app</code> once after dragging to Applications.",
+          btn_rel: "Open GitHub Releases",
+          win_1: "Available as <code>x64-setup.exe</code> (recommended per-user NSIS) or <code>x64_en-US.msi</code>.", btn_win: "Download .exe / .msi",
+          lin_1: "Available as <code>.deb</code> (Debian/Ubuntu), <code>.rpm</code> (Fedora/openSUSE), and <code>.AppImage</code>.", btn_lin: "Download .deb / .rpm / .AppImage",
+          ext_h: "Browser Extension (Chrome / Edge / Brave / Safari)",
+          ext_1: "Unzip <code>hy-dictionary-chromium-*.zip</code> from Releases and load via <code>chrome://extensions</code> → Developer mode → Load unpacked. Safari: <code>extension/safari/README.md</code>.",
+          btn_ext: "Download Extension ZIP",
+          mob_h: "Android / iOS / WeChat Mini Program",
+          mob_1: "<strong>Android (arm64-v8a)</strong>: install <code>.apk</code> from Releases.<br/><strong>iOS (arm64 unsigned)</strong>: sideload <code>.ipa</code> via SideStore or Sideloadly.<br/><strong>WeChat Mini Program</strong>: source in <code>miniprogram/</code>.",
+          btn_mob: "Download .apk / .ipa",
+          h_matrix: "Platform Support", th_mod: "Module", r1: "Dict Core", r2: "Key Storage", r3: "Offline OCR", r4: "Offline Translate", r5: "Packages"
+        }
+      };
+
+      let lang = "zh";
+      try {
+        lang = localStorage.getItem("hy_site_lang") || ((navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en");
+      } catch (_) {}
+
+      function applyLang(l) {
+        lang = l;
+        try { localStorage.setItem("hy_site_lang", l); } catch (_) {}
+        document.documentElement.lang = l === "zh" ? "zh-CN" : "en";
+        document.getElementById("langToggle").textContent = l === "zh" ? "EN" : "中文";
+        document.querySelectorAll("[data-i18n]").forEach((el) => {
+          const k = el.getAttribute("data-i18n");
+          if (i18n[l][k]) el.innerHTML = i18n[l][k];
+        });
+      }
+      document.getElementById("langToggle").addEventListener("click", () => applyLang(lang === "zh" ? "en" : "zh"));
+      applyLang(lang);
+
+      // Preview tabs
+      document.querySelectorAll(".seg-btn").forEach((b) => {
+        b.addEventListener("click", () => {
+          document.querySelectorAll(".seg-btn").forEach((x) => x.classList.remove("active"));
+          document.querySelectorAll(".showcase .pane").forEach((p) => p.classList.remove("active"));
+          b.classList.add("active");
+          document.getElementById(b.dataset.pane).classList.add("active");
+        });
+      });
+
+      // Lookup samples
+      const samples = {
+        resilience: {
+          q: "resilience",
+          html: `<div class="w-head"><span class="w-word">resilience</span><span class="w-ipa">/rɪˈzɪljəns/</span><span class="w-pos">n.</span></div>
+                 <ul class="senses">
+                   <li><b>1.</b><span>韧性；复原力（面对冲击、压力或故障后快速恢复的能力）</span></li>
+                   <li><b>2.</b><span>弹性；回弹力（材料受力变形后恢复原状的性质）</span></li>
+                 </ul>`
+        },
+        hedging: {
+          q: "hedging",
+          html: `<div class="w-head"><span class="w-word">hedging</span><span class="w-ipa">/ˈhedʒɪŋ/</span><span class="w-pos">n. / v.</span><span class="w-pos" style="background:#EFF6FF;color:#1D4ED8;">Finance Pack</span></div>
+                 <ul class="senses">
+                   <li><b>1.</b><span>套期保值；对冲（通过衍生品或反向仓位降低敞口风险）</span></li>
+                   <li><b>2.</b><span>模糊限制语；审慎措辞（学术论文中用于限定结论范围）</span></li>
+                 </ul>`
+        },
+        sentence: {
+          q: "Local dictionaries resolve in 0ms before any network call is ever considered.",
+          html: `<div style="display:grid;gap:8px;">
+                   <div style="font-size:12px;font-weight:700;color:#7E1322;font-family:var(--mono);">BILINGUAL SENTENCE · ARGOS OFFLINE</div>
+                   <div style="font-size:15px;color:#111827;font-weight:500;">Local dictionaries resolve in 0ms before any network call is ever considered.</div>
+                   <div style="font-size:14px;color:#4B5563;padding-top:8px;border-top:1px solid #F3F4F6;">在考虑发起任何网络请求之前，本地词典已于 0 毫秒内完成释义解析。</div>
+                 </div>`
+        }
+      };
+      function showSample(k) {
+        document.getElementById("qText").textContent = samples[k].q;
+        document.getElementById("qResult").innerHTML = samples[k].html;
+      }
+      showSample("resilience");
+      document.querySelectorAll(".chips .chip").forEach((c) => {
+        c.addEventListener("click", () => {
+          document.querySelectorAll(".chips .chip").forEach((x) => x.classList.remove("on"));
+          c.classList.add("on");
+          showSample(c.dataset.sample);
+        });
+      });
+
+      // AI Supplement
+      document.querySelectorAll("#aiChips .ai-chip").forEach((c) => c.addEventListener("click", () => c.classList.toggle("on")));
+      const aiMap = {
+        Term: "<strong>Term</strong>：金融语境下指通过期货/期权建立反向头寸以对冲价格波动风险。",
+        Context: "<strong>Context</strong>：学术写作中常指使用 may / suggest 等谨慎措辞，避免过度断言。",
+        Synonyms: "<strong>Synonyms</strong>：risk mitigation、offsetting、cautious language。",
+        Etymology: "<strong>Etymology</strong>：源自古英语 <em>hecg</em>（篱笆），引申为筑起边界以限制损失。",
+        Sentence: "<strong>Sentence</strong>：Airlines rely on fuel hedging to stabilize operating margins.",
+        Slang: "<strong>Slang</strong>：<em>hedge your bets</em>（两头下注、留条后路）。"
+      };
+      document.getElementById("askAiBtn").addEventListener("click", () => {
+        const sel = Array.from(document.querySelectorAll("#aiChips .ai-chip.on")).map((c) => c.dataset.chip);
+        const picks = sel.length ? sel : ["Term", "Context"];
+        document.getElementById("aiOut").innerHTML =
+          `<div class="ai-src">Ollama (127.0.0.1:11434) · ${picks.join(" + ")}</div>` +
+          picks.map((k) => `<div style="margin-bottom:3px;">${aiMap[k]}</div>`).join("");
+      });
+
+      // Download OS tabs
+      function setOs(os) {
+        document.querySelectorAll("#dlTabs .os-btn").forEach((t) => t.classList.toggle("active", t.dataset.os === os));
+        document.querySelectorAll(".dl-pane").forEach((p) => p.classList.toggle("active", p.id === "os-" + os));
+      }
+      document.querySelectorAll("#dlTabs .os-btn").forEach((t) => t.addEventListener("click", () => setOs(t.dataset.os)));
+      const ua = navigator.userAgent.toLowerCase();
+      if (ua.includes("win")) setOs("windows");
+      else if (ua.includes("linux") && !ua.includes("android")) setOs("linux");
+      else if (ua.includes("android") || ua.includes("iphone") || ua.includes("ipad")) setOs("mobile");
+
+      // Copy with fallback
+      document.querySelectorAll(".copy-btn").forEach((b) => {
+        b.addEventListener("click", async () => {
+          const text = document.getElementById(b.dataset.copy).textContent.trim();
+          try {
+            await navigator.clipboard.writeText(text);
+          } catch (_) {
+            const ta = document.createElement("textarea");
+            ta.value = text;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand("copy");
+            ta.remove();
+          }
+          const prev = b.textContent;
+          b.textContent = lang === "zh" ? "已复制" : "Copied";
+          setTimeout(() => (b.textContent = prev), 1500);
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
